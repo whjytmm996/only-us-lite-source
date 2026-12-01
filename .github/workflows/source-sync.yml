@@ -8,6 +8,17 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-      - run: "curl -fsSL 'https://aka.doubaocdn.com/s/xw6i2GmOcr' -o /tmp/source.zip && unzip -oq /tmp/source.zip -d /tmp/source && rsync -a --delete --exclude .git --exclude .github /tmp/source/ ./ && git config user.name 'Only Us Sync' && git config user.email 'sync@only-us.local' && git add -A && git commit -m 'chore: sync latest source' && git push"
+      - name: Download and apply source archive
+        run: |
+          set -euxo pipefail
+          curl -kfsSL --http1.1 --retry 5 --retry-all-errors --max-time 90 'https://only-us-source.pages.dev/source.zip' -o /tmp/source.zip
+          echo 'e8c78d56339d6a33ef2079b7822d122604764cfd752ca9e87d7ae30b79a52a36  /tmp/source.zip' | sha256sum -c -
+          unzip -oq /tmp/source.zip -d .
+          git config user.name 'Only Us Sync'
+          git config user.email 'sync@only-us.local'
+          git add -A
+          git diff --cached --quiet || git commit -m 'chore: sync latest source'
+          git push
