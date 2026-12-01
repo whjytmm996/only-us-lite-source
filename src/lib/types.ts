@@ -1,0 +1,58 @@
+export type SyncEvent =
+  | 'load'
+  | 'play'
+  | 'pause'
+  | 'seek'
+  | 'playbackRate'
+  | 'sourceChange'
+  | 'countdown'
+  | 'ready'
+  | 'leave'
+  | 'tick'
+  | 'idle'
+
+export type ReactionKind = 'laugh' | 'scared' | 'heart'
+
+export type ReactionPayload = {
+  id: string
+  kind: ReactionKind
+  emoji: string
+  at: number
+}
+
+export type RoomState = {
+  filmId: string
+  sourceId: string
+  url: string
+  title: string
+  paused: boolean
+  time: number
+  playbackRate: number
+  ts: number
+  /** 来源适配器类型，只用于接收端恢复真实来源身份，不含凭据。 */
+  sourceProvider?: 'manual' | 'm3u' | 'tmdb'
+  /** Lamport clock：显式操作 +1，与 seq 独立。 */
+  clock: number
+  /** 同一 actor 的事件序号，只用于重放检测。 */
+  seq: number
+  /** 本机客户端 ID，作为冲突裁决 actorId。 */
+  by: string
+  event: SyncEvent
+}
+
+export const EMPTY_STATE: RoomState = {
+  filmId: '',
+  sourceId: '',
+  url: '',
+  title: '',
+  paused: true,
+  time: 0,
+  playbackRate: 1,
+  ts: 0,
+  clock: 0,
+  seq: 0,
+  by: '',
+  event: 'idle',
+}
+
+export type RoomStatus = 'connecting' | 'waiting' | 'connected' | 'error'

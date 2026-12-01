@@ -1,0 +1,274 @@
+﻿import type {
+  CmsEpisode,
+  CmsFilm,
+  CmsLine,
+  CmsSearchResponse,
+  CmsSourceStatus,
+} from '../../src/lib/cms'
+import { createSigner, type HlsEnv, type HlsSigner } from './hls'
+import cmsSources from './cms-sources.json'
+
+/**
+ * 苹果CMS 采集站聚合（Pages Functions 侧）。
+ *
+ * 只请求各站 `ac=detail` 的 JSON 接口，取 vod_name / vod_year / vod_pic /
+ * vod_play_from / vod_play_url；多源并行、单源超时隔离、保留来源标识、同名去重。
+ */
+
+export type CmsSourceConfig = {
+  id: string
+  name: string
+  api: string
+}
+
+/** 采集站清单：只改 cms-sources.json，一行一个站；顺序即聚合展示顺序。 */
+export const CMS_SOURCES: CmsSourceConfig[] = cmsSources as CmsSourceConfig[]
+
+const SOURCE_TIMEOUT_MS = 4500
+const MAX_FILMS = 12
+const M3U8_RE = /\.m3u8(?:[?#]|$)/i
+
+type RawVod = {
+  vod_name?: unknown
+  vod_year?: unknown
+  type_name?: unknown
+  vod_remarks?: unknown
+  vod_pic?: unknown
+  vod_play_from?: unknown
+  vod_play_url?: unknown
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : value === undefined || value === null ? '' : String(value).trim()
+}
+
+/** 匹配用的标题归一化：忽略空格、标点与全半角差异。 */
+function normalizeName(name: string): string {
+  return name.toLowerCase().replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）[\]【】_/|]+/g, '')
+}
+
+/** 同一部片的判定键：归一化标题 + 年份。 */
+export function filmKey(name: string, year: string): string {
+  const raw = `${normalizeName(name)}|${year}`
+  let hash = 5381
+  for (let index = 0; index < raw.length; index += 1) {
+    hash = ((hash * 33) ^ raw.charCodeAt(index)) >>> 0
+  }
+  return hash.toString(36)
+}
+
+function m3u8Url(raw: string): string | null {
+  const value = raw.trim()
+  return /^https?:\/\//i.test(value) && M3U8_RE.test(value) ? value : null
+}
+
+/**
+ * 解析 vod_play_from + vod_play_url。
+ * $$$ 分线路、# 分剧集、$ 分集名和地址；只保留 http(s) 的 .m3u8，线路内按 URL 去重。
+ */
+export function parsePlayUrl(source: CmsSourceConfig, playFrom: unknown, playUrl: unknown): CmsLine[] {
+  const groups = text(playUrl).split('$$$')
+  const froms = text(playFrom).split('$$$')
+  const lines: CmsLine[] = []
+
+  groups.forEach((group, index) => {
+    const seen = new Set<string>()
+    const episodes: CmsEpisode[] = []
+
+    for (const item of group.split('#')) {
+      const entry = item.trim()
+      if (!entry) continue
+      const splitAt = entry.indexOf('$')
+      const name = splitAt >= 0 ? entry.slice(0, splitAt).trim() : ''
+      const url = m3u8Url(splitAt >= 0 ? entry.slice(splitAt + 1) : entry)
+      if (!url || seen.has(url)) continue
+      seen.add(url)
+      episodes.push({ name: name || `第${episodes.length + 1}集`, url })
+    }
+
+    if (episodes.length === 0) return
+    const from = froms[index]?.trim() || `line${index + 1}`
+    lines.push({ id: `${source.id}:${index}:${from}`, sourceId: source.id, sourceName: source.name, from, episodes })
+  })
+
+  return lines
+}
+
+async function fetchSource(
+  source: CmsSourceConfig,
+  query: string,
+): Promise<{ status: CmsSourceStatus; vods: RawVod[] }> {
+  const api = new URL(source.api)
+  api.searchParams.set('ac', 'detail')
+  api.searchParams.set('wd', query)
+
+  try {
+    const response = await fetch(api.toString(), {
+      headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' },
+      signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+    })
+    if (!response.ok) {
+      return { status: { id: source.id, name: source.name, ok: false, count: 0, error: `HTTP ${response.status}` }, vods: [] }
+    }
+    const body = (await response.json()) as { list?: unknown }
+    const vods = Array.isArray(body?.list) ? (body.list as RawVod[]) : []
+    return { status: { id: source.id, name: source.name, ok: true, count: vods.length }, vods }
+  } catch (error) {
+    const reason =
+      error instanceof Error && error.name === 'TimeoutError'
+        ? `${SOURCE_TIMEOUT_MS / 1000} 秒超时`
+        : error instanceof Error
+          ? error.message
+          : '请求失败'
+    return { status: { id: source.id, name: source.name, ok: false, count: 0, error: reason }, vods: [] }
+  }
+}
+
+const PROBE_TIMEOUT_MS = 1600
+const PROBE_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+
+type HostProbe = {
+  reachable: boolean
+  cors: boolean
+}
+
+type ProbeResult = {
+  ok: boolean
+  cors: boolean
+}
+
+async function fetchProbe(url: string, headers: Record<string, string>, origin?: string): Promise<ProbeResult> {
+  try {
+    const response = await fetch(url, {
+      headers,
+      redirect: 'follow',
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    })
+    const allowOrigin = response.headers.get('access-control-allow-origin') ?? ''
+    await response.body?.cancel()
+    return {
+      ok: response.ok,
+      cors: allowOrigin === '*' || (Boolean(origin) && allowOrigin === origin),
+    }
+  } catch {
+    return { ok: false, cors: false }
+  }
+}
+
+/**
+ * 每个源站只探一次，先按浏览器的方式探（带 Referer / Origin，因为不少 CDN 会按 Referer 拦），
+ * 被拒后再用 Worker 自己的身份探一次：
+ * - 浏览器能拿且带 CORS → 直连；
+ * - 浏览器被拒但 Worker 能拿 → 走代理（代理带的是源站自己的 Referer）；
+ * - 两边都拿不到 → 还是交给浏览器直连试（Cloudflare 出口可能被源站单独拦）。
+ */
+async function probeHost(url: string, origin?: string): Promise<HostProbe> {
+  const browserHeaders: Record<string, string> = { 'user-agent': PROBE_UA, accept: '*/*' }
+  if (origin) {
+    browserHeaders.referer = `${origin}/`
+    browserHeaders.origin = origin
+  }
+  const browserLike = await fetchProbe(url, browserHeaders, origin)
+  if (browserLike.ok) return { reachable: true, cors: browserLike.cors }
+
+  const workerLike = await fetchProbe(url, { 'user-agent': PROBE_UA, accept: '*/*' }, origin)
+  if (workerLike.ok) return { reachable: true, cors: false }
+
+  return { reachable: false, cors: false }
+}
+
+/**
+ * 决定每一集怎么播：
+ * - http 流：页面是 https，必须走站内代理；
+ * - 源站带 CORS：浏览器直连（省带宽，也不怕源站拦云机房）；
+ * - 源站没 CORS：走代理；
+ * - Worker 拉不到（多为云机房被拦）：交给浏览器直连试，失败时播放器会切下一条线路。
+ */
+async function prepareEpisodes(
+  lines: CmsLine[],
+  signer: HlsSigner,
+  probes: Map<string, Promise<HostProbe>>,
+  origin?: string,
+): Promise<CmsLine[]> {
+  for (const line of lines) {
+    for (const episode of line.episodes) {
+      if (!episode.url.startsWith('https://')) continue
+      const host = new URL(episode.url).hostname
+      if (!probes.has(host)) probes.set(host, probeHost(episode.url, origin))
+    }
+  }
+  // 整个搜索共用一张主机探测表：同一主机只探一次，后面 await 直接命中缓存。
+  const resolved = new Map<string, HostProbe>()
+  await Promise.all([...probes.entries()].map(async ([host, task]) => resolved.set(host, await task)))
+
+  return Promise.all(
+    lines.map(async line => ({
+      ...line,
+      episodes: await Promise.all(
+        line.episodes.map(async (episode: CmsEpisode) => {
+          // 代理地址永远备一份：直连被源站拒时，播放器会本地改走代理重试。
+          const proxy = await signer.path(episode.url)
+          if (episode.url.startsWith('http://')) return { ...episode, proxy, proxyOnly: true }
+          const probe = resolved.get(new URL(episode.url).hostname)
+          if (probe?.reachable && probe.cors) return { ...episode, proxy, direct: true }
+          if (probe?.reachable) return { ...episode, proxy, proxyOnly: true }
+          return { ...episode, proxy, direct: true }
+        }),
+      ),
+    })),
+  )
+}
+
+export async function searchCms(rawQuery: string, env: HlsEnv, origin?: string): Promise<CmsSearchResponse> {
+  const query = rawQuery.trim()
+  const signer = await createSigner(env)
+  const results = await Promise.all(CMS_SOURCES.map(source => fetchSource(source, query)))
+  const byKey = new Map<string, CmsFilm>()
+  const probes = new Map<string, Promise<HostProbe>>()
+
+  for (let index = 0; index < results.length; index += 1) {
+    const source = CMS_SOURCES[index]
+    for (const vod of results[index].vods) {
+      const name = text(vod.vod_name)
+      if (!name) continue
+      const lines = await prepareEpisodes(parsePlayUrl(source, vod.vod_play_from, vod.vod_play_url), signer, probes, origin)
+      if (lines.length === 0) continue
+
+      const year = text(vod.vod_year)
+      const key = filmKey(name, year)
+      const poster = text(vod.vod_pic)
+      const existing = byKey.get(key)
+
+      if (!existing) {
+        byKey.set(key, {
+          key,
+          name,
+          year,
+          type: text(vod.type_name),
+          remarks: text(vod.vod_remarks),
+          poster,
+          lines,
+        })
+        continue
+      }
+
+      for (const line of lines) {
+        const head = line.episodes[0]?.url
+        const duplicated = existing.lines.some(item => item.sourceId === line.sourceId && item.episodes[0]?.url === head)
+        if (!duplicated) existing.lines.push(line)
+      }
+      if (!existing.poster && poster) existing.poster = poster
+    }
+  }
+
+  const normalized = normalizeName(query)
+  const films = [...byKey.values()]
+    .sort((a, b) => {
+      const exact = Number(normalizeName(b.name) === normalized) - Number(normalizeName(a.name) === normalized)
+      return exact || b.lines.length - a.lines.length
+    })
+    .slice(0, MAX_FILMS)
+
+  return { query, sources: results.map(result => result.status), films }
+}

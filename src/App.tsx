@@ -1,0 +1,1416 @@
+﻿import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { Player } from './components/Player'
+import { SourceManager } from './components/SourceManager'
+import { DiscoverPanel } from './components/DiscoverPanel'
+import { SettingsSheet } from './components/SettingsSheet'
+import { APP_VERSION } from './version'
+import { DEMO_FILMS, defaultSource, filmUrl, sourcesOf, type Film, type FilmSource } from './lib/library'
+import { useRoom } from './lib/use-room'
+import {
+  isCmsApi,
+  parseHttpUrl,
+  titleFromUrl,
+} from './lib/sources'
+import {
+  addDiagnostic,
+  deleteFilm,
+  exportLibrary,
+  importLibrary,
+  listFilms,
+  listProgress,
+  migrateLegacySources,
+  replaceLibrary,
+  saveFilm,
+  saveProgress,
+  type DiagnosticRecord,
+  type PlaybackProgress,
+} from './lib/db'
+import {
+  clearCloudLastSync,
+  clearCloudSession,
+  cloudCode,
+  cloudPairLink,
+  consumeCloudSessionFromHash,
+  createCloudLibrary,
+  getCloudLastSync,
+  getCloudSession,
+  markCloudSynced,
+  parseCloudCode,
+  pullCloudLibrary,
+  pushCloudLibrary,
+  saveCloudSession,
+  type CloudSession,
+} from './lib/cloud'
+import type { SyncEvent } from './lib/types'
+import {
+  buildCmsPlayable,
+  cmsLineOptions,
+  findCmsEpisode,
+  parseCmsFilmId,
+  parseCmsSourceId,
+  alignLineIndex,
+  searchCms,
+} from './lib/cms'
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
+function makeCode(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(6))
+  return Array.from(bytes, byte => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join('')
+}
+
+function normalizeCode(value: string): string {
+  return value
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 6)
+}
+
+function copyText(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text)
+  return Promise.reject(new Error('clipboard unavailable'))
+}
+
+function makeSourceId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  return `s-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
+}
+
+function makeFilmId(): string {
+  if (typeof crypto.randomUUID === 'function') return `film-${crypto.randomUUID()}`
+  return `film-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
+}
+
+type CloudStatus = 'off' | 'connecting' | 'ready' | 'conflict' | 'error'
+
+// 配对链接的密钥放在 hash 中；读取后立刻从地址栏移除，再进入页面状态。
+const INITIAL_CLOUD_SESSION: CloudSession | null = (() => {
+  const fromPairLink = consumeCloudSessionFromHash()
+  if (fromPairLink) {
+    saveCloudSession(fromPairLink)
+    return fromPairLink
+  }
+  return getCloudSession()
+})()
+
+function localLatestTimestamp(films: Film[], progress: PlaybackProgress[]): number {
+  let latest = 0
+  for (const film of films) latest = Math.max(latest, Number(film.updatedAt) || 0)
+  for (const item of progress) latest = Math.max(latest, Number(item.updatedAt) || 0)
+  return latest
+}
+
+function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
+  const total = Math.floor(seconds)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`
+}
+
+function ContinueCard({
+  film,
+  time,
+  duration,
+  onContinue,
+}: {
+  film: Film
+  time: number
+  duration: number
+  onContinue: () => void
+}) {
+  const percent = duration > 0 ? Math.min(100, Math.max(0, (time / duration) * 100)) : 0
+  const [posterBroken, setPosterBroken] = useState(false)
+  return (
+    <button className="continue-card" type="button" onClick={onContinue}>
+      <span
+        className="continue-cover"
+        style={{ background: `linear-gradient(135deg, ${film.tone[0]}, ${film.tone[1]})` }}
+      >
+        {film.poster && !posterBroken ? (
+          <img src={film.poster} alt="" loading="lazy" decoding="async" onError={() => setPosterBroken(true)} />
+        ) : (
+          <span className="film-cover-fallback" aria-hidden="true">{film.title.slice(0, 1)}</span>
+        )}
+      </span>
+      <span className="continue-meta">
+        <strong>{film.title}</strong>
+        <span>{time >= 3 ? `看到 ${formatClock(time)}${duration > 0 ? ` / ${formatClock(duration)}` : ''}` : '已保存 · 从头播放'}</span>
+        <span className="continue-track"><i style={{ width: `${percent}%` }} /></span>
+      </span>
+    </button>
+  )
+}
+
+function App() {
+  const params = new URLSearchParams(window.location.search)
+  const initialCode = normalizeCode(params.get('room') ?? '')
+
+  // 邀请链接直接进房：?room=CODE 已携带房码，不再让用户多点一次“加入”。
+  const [view, setView] = useState<'landing' | 'room'>(initialCode.length === 6 ? 'room' : 'landing')
+  const [code, setCode] = useState(initialCode)
+  const [codeInput, setCodeInput] = useState(initialCode)
+  const [codeError, setCodeError] = useState('')
+  const [films, setFilms] = useState<Film[]>([])
+  const [libraryReady, setLibraryReady] = useState(false)
+  const [storageError, setStorageError] = useState('')
+  const [customUrl, setCustomUrl] = useState('')
+  const [urlError, setUrlError] = useState('')
+  const [sourceError, setSourceError] = useState('')
+  const [sourceNotice, setSourceNotice] = useState('')
+  const [importText, setImportText] = useState('')
+  const [copied, setCopied] = useState(false)
+  const [localSourceId, setLocalSourceId] = useState('')
+  const [progress, setProgress] = useState<PlaybackProgress[]>([])
+  const [pendingStart, setPendingStart] = useState<{ film: Film; source?: FilmSource; time: number } | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const playerTimeRef = useRef(0)
+  const playerDurationRef = useRef(0)
+  const lastProgressSaveRef = useRef<Record<string, number>>({})
+  const autoSavedRef = useRef<Set<string>>(new Set())
+  const cloudBootDoneRef = useRef(false)
+  const cloudPushChainRef = useRef<Promise<void>>(Promise.resolve())
+  const [cloudSession, setCloudSession] = useState<CloudSession | null>(INITIAL_CLOUD_SESSION)
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus>(INITIAL_CLOUD_SESSION ? 'connecting' : 'off')
+  const [cloudNotice, setCloudNotice] = useState('')
+  const [cloudError, setCloudError] = useState('')
+  const [cloudBusy, setCloudBusy] = useState(false)
+  const [cloudLastSyncAt, setCloudLastSyncAt] = useState(0)
+  const [cloudCodeInput, setCloudCodeInput] = useState('')
+  const [cloudCopied, setCloudCopied] = useState('')
+
+  const room = useRoom(view === 'room' ? code : null)
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const migrated = await migrateLegacySources()
+        const loaded = await listFilms()
+        const savedProgress = await listProgress()
+        if (cancelled) return
+        setFilms(loaded)
+        setProgress(savedProgress)
+        if (migrated) setSourceNotice(`已从旧版本迁移 ${migrated} 个片源`)
+      } catch (err) {
+        if (!cancelled) setStorageError(err instanceof Error ? err.message : '本地片库读取失败')
+      } finally {
+        if (!cancelled) setLibraryReady(true)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const refreshLocalLibrary = async () => {
+    const [loaded, savedProgress] = await Promise.all([listFilms(), listProgress()])
+    setFilms(loaded)
+    setProgress(savedProgress)
+    return { films: loaded, progress: savedProgress }
+  }
+
+  const queueCloudPush = (session: CloudSession): Promise<void> => {
+    const task = async () => {
+      const data = await exportLibrary()
+      await pushCloudLibrary(session, data.films, data.progress)
+      markCloudSynced(session)
+      setCloudLastSyncAt(Date.now())
+      setCloudError('')
+    }
+    const next = cloudPushChainRef.current.then(task, task)
+    const guarded = next.catch(err => {
+      setCloudError(err instanceof Error ? err.message : '云端备份失败')
+      throw err
+    })
+    // 链本身保留一个已消化的分支，避免自动同步的 rejection 变成未处理异常。
+    cloudPushChainRef.current = guarded.catch(() => undefined)
+    return guarded
+  }
+
+  useEffect(() => {
+    if (!libraryReady || !cloudSession || cloudBootDoneRef.current) return
+    cloudBootDoneRef.current = true
+    let cancelled = false
+    setCloudStatus('connecting')
+    setCloudNotice('正在读取云端片库…')
+    void (async () => {
+      try {
+        const cloud = await pullCloudLibrary(cloudSession)
+        if (cancelled) return
+        const localFilms = await listFilms()
+        const localProgress = await listProgress()
+        if (cancelled) return
+
+        if (!cloud.films.length && !cloud.progress.length) {
+          setCloudStatus('ready')
+          setCloudNotice('云端已连接 · 本机片库会自动加密备份')
+          return
+        }
+
+        if (!localFilms.length && !localProgress.length) {
+          await replaceLibrary(cloud.films, cloud.progress)
+          if (cancelled) return
+          const restored = await refreshLocalLibrary()
+          if (cancelled) return
+          markCloudSynced(cloudSession)
+          setCloudStatus('ready')
+          setCloudNotice(`已从云端恢复 ${restored.films.length} 部影片和 ${restored.progress.length} 条进度`)
+          setCloudLastSyncAt(Date.now())
+          return
+        }
+
+        const localLatest = localLatestTimestamp(localFilms, localProgress)
+        const lastSync = getCloudLastSync(cloudSession)
+        if (cloud.savedAt > localLatest) {
+          // 云端更新，且本机在上次同步之后没有改动：直接跟随云端，避免每次换设备都要求手选。
+          if (!lastSync || localLatest <= lastSync) {
+            await replaceLibrary(cloud.films, cloud.progress)
+            if (cancelled) return
+            const restored = await refreshLocalLibrary()
+            if (cancelled) return
+            markCloudSynced(cloudSession)
+            setCloudStatus('ready')
+            setCloudNotice(`云端有更新，已同步 ${restored.films.length} 部影片`)
+            setCloudLastSyncAt(Date.now())
+            return
+          }
+          setCloudStatus('conflict')
+          setCloudNotice('云端比本机新，而且本机也有未同步改动。先决定用哪一边覆盖。')
+          setCloudLastSyncAt(cloud.savedAt)
+          return
+        }
+
+        setCloudStatus('ready')
+        setCloudNotice('云端已连接 · 本机片库会自动加密备份')
+        setCloudLastSyncAt(cloud.savedAt)
+      } catch (err) {
+        if (cancelled) return
+        setCloudStatus('error')
+        setCloudError(err instanceof Error ? err.message : '云端片库读取失败')
+        setCloudNotice('')
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [libraryReady, cloudSession])
+
+  useEffect(() => {
+    if (!libraryReady || !cloudSession || cloudStatus !== 'ready') return
+    const timer = window.setTimeout(() => {
+      void queueCloudPush(cloudSession).catch(() => undefined)
+    }, 2500)
+    return () => window.clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [films, progress, libraryReady, cloudSession, cloudStatus])
+
+  const allFilms = useMemo(() => [...films, ...DEMO_FILMS], [films])
+
+  const active = useMemo<Film | null>(() => {
+    if (!room.state.url && !room.state.filmId) return null
+    if (room.state.filmId) {
+      const byId = allFilms.find(film => film.id === room.state.filmId)
+      if (byId) return byId
+    }
+    const byUrl = allFilms.find(film => sourcesOf(film).some(source => source.url === room.state.url))
+    if (byUrl) return byUrl
+    return {
+      id: 'custom',
+      title: room.state.title || '自定义片源',
+      subtitle: '外部直链',
+      url: room.state.url,
+      license: '外部片源',
+      note: '由房内成员加载',
+      tone: ['#64748b', '#334155'],
+    }
+  }, [allFilms, room.state.url, room.state.title, room.state.filmId])
+
+  const activeSource = useMemo<FilmSource | undefined>(() => {
+    if (!active) return undefined
+    const list = sourcesOf(active)
+    return list.find(source => source.id === room.state.sourceId) ?? defaultSource(active)
+  }, [active, room.state.sourceId])
+
+  const playingSourceId = useMemo(() => {
+    if (localSourceId && active && sourcesOf(active).some(source => source.id === localSourceId)) {
+      return localSourceId
+    }
+    return room.state.sourceId
+  }, [localSourceId, active, room.state.sourceId])
+
+  // 聚合片的地址会随源站策略变化（直连/代理）：进房时按索引重建一次，
+  // 旧片库里存的代理地址才不会一直 502。
+  const activeSources = useMemo<FilmSource[]>(() => {
+    if (!active) return []
+    if (active.cms && active.cmsEpisode) {
+      const playable = buildCmsPlayable(active.cms, active.cmsEpisode.lineId, active.cmsEpisode.index)
+      if (playable?.film.sources?.length) return playable.film.sources
+    }
+    return sourcesOf(active)
+  }, [active])
+
+  const progressByFilm = useMemo(() => {
+    const map = new Map<string, PlaybackProgress>()
+    for (const item of progress) {
+      if (item.completed || item.time < 3) continue
+      map.set(item.filmId, item)
+    }
+    return map
+  }, [progress])
+
+  const progressByFilmAll = useMemo(() => {
+    const map = new Map<string, PlaybackProgress>()
+    for (const item of progress) map.set(item.filmId, item)
+    return map
+  }, [progress])
+
+  // 本机片库里的所有影片都保留直链；按最近观看时间排在前面。
+  const savedFilms = useMemo(() => {
+    return [...films].sort((a, b) => {
+      const aProgress = progressByFilmAll.get(a.id)?.updatedAt ?? 0
+      const bProgress = progressByFilmAll.get(b.id)?.updatedAt ?? 0
+      return bProgress - aProgress || (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+    })
+  }, [films, progressByFilmAll])
+
+  // 房间加载的任何直链都会自动落进本机片库，B 端看过也不会丢源。
+  useEffect(() => {
+    if (view !== 'room' || !room.state.url) return
+    const parsed = parseHttpUrl(room.state.url)
+    if (!parsed || isCmsApi(parsed)) return
+    // 在线片源的真实地址由聚合结果自己落库（含线路/剧集索引），这里不再存一份重复的“自定义直链”。
+    if (parsed.pathname === '/api/hls') return
+    const normalized = parsed.toString()
+    if (autoSavedRef.current.has(normalized)) return
+    if (allFilms.some(film => sourcesOf(film).some(source => source.url === normalized))) return
+
+    autoSavedRef.current.add(normalized)
+    const now = Date.now()
+    const filmId = makeFilmId()
+    const source: FilmSource = {
+      id: makeSourceId(),
+      filmId,
+      name: '默认源',
+      url: normalized,
+      type: 'auto',
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+      lastCheckStatus: 'unknown',
+    }
+    const film: Film = {
+      id: filmId,
+      title: room.state.title || active?.title || titleFromUrl(parsed),
+      subtitle: '自动保存的直链',
+      url: normalized,
+      license: '我的片源',
+      note: '看过即保存，可直接重开',
+      tone: active?.tone ?? ['#8b7cff', '#5b8def'],
+      poster: active?.poster,
+      sources: [source],
+      defaultSourceId: source.id,
+      createdAt: now,
+      updatedAt: now,
+      tmdbId: active?.tmdbId,
+      mediaType: active?.mediaType,
+      originalTitle: active?.originalTitle,
+      year: active?.year,
+      overview: active?.overview,
+      backdrop: active?.backdrop,
+      genres: active?.genres,
+      runtime: active?.runtime,
+    }
+    void saveFilm(film)
+      .then(saved => {
+        setFilms(previous => [saved, ...previous.filter(item => item.id !== saved.id)])
+      })
+      .catch(err => {
+        setStorageError(err instanceof Error ? err.message : '直链自动保存失败')
+      })
+  }, [active, allFilms, room.state.title, room.state.url, view])
+
+  // B 端进房时本机没有这部聚合片的线路/剧集索引，按片名回查一次补全，房间页两边都能切线路、切集。
+  const cmsHydrateRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    if (view !== 'room') return
+    const parsed = parseCmsFilmId(room.state.filmId)
+    if (!parsed) return
+    if (allFilms.some(film => film.id === room.state.filmId && film.cms)) return
+    const title = room.state.title
+    if (!title || cmsHydrateRef.current.has(parsed.key)) return
+    cmsHydrateRef.current.add(parsed.key)
+
+    let cancelled = false
+    void searchCms(title)
+      .then(async result => {
+        if (cancelled) return
+        const hit = result.films.find(film => film.key === parsed.key)
+        const episode = hit ? findCmsEpisode(hit, parsed.episode) : null
+        if (!hit || !episode) return
+        const playable = buildCmsPlayable(hit, episode.line.id, episode.index)
+        if (!playable) return
+        const saved = await saveFilm(playable.film)
+        if (cancelled) return
+        setFilms(previous => [saved, ...previous.filter(item => item.id !== saved.id)])
+      })
+      .catch(() => undefined)
+
+    return () => {
+      cancelled = true
+    }
+  }, [allFilms, room.state.filmId, room.state.title, view])
+
+
+  const sortedFilms = useMemo(
+    () => [...films].sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite))),
+    [films],
+  )
+
+  const resumeTimeOf = (filmId: string): number => {
+    const saved = progressByFilm.get(filmId)
+    if (!saved) return 0
+    // 已经看到片尾附近就当看完，从头开始，不再往前 5 秒。
+    if (saved.duration > 0 && saved.time >= saved.duration - 5) return 0
+    return saved.time
+  }
+
+  const persistProgress = (filmId: string, sourceId: string | undefined, time: number, duration: number, force = false) => {
+    if (!filmId || filmId === 'custom' || time < 3 || !Number.isFinite(duration) || duration <= 0) return
+    const key = `${filmId}:${sourceId ?? ''}`
+    const now = Date.now()
+    if (!force && now - (lastProgressSaveRef.current[key] ?? 0) < 4500) return
+    lastProgressSaveRef.current[key] = now
+    const record: PlaybackProgress = {
+      filmId,
+      sourceId,
+      time,
+      duration,
+      updatedAt: now,
+      completed: duration > 0 && time >= duration - 3,
+    }
+    void saveProgress(record)
+      .then(() => {
+        setProgress(previous => [record, ...previous.filter(item => item.filmId !== record.filmId)])
+      })
+      .catch(err => {
+        setStorageError(err instanceof Error ? err.message : '播放进度写入失败')
+      })
+  }
+
+  const enterRoom = (nextCode: string): boolean => {
+    const normalized = normalizeCode(nextCode)
+    if (normalized.length !== 6) {
+      setCodeError('房码是 6 位字母或数字')
+      return false
+    }
+    setCodeError('')
+    setCode(normalized)
+    setView('room')
+    window.history.replaceState({}, '', `${window.location.pathname}?room=${normalized}`)
+    return true
+  }
+
+  const createRoom = () => {
+    const nextCode = makeCode()
+    setCodeInput(nextCode)
+    enterRoom(nextCode)
+  }
+
+  const leaveRoom = () => {
+    if (active) {
+      persistProgress(active.id, playingSourceId || activeSource?.id, playerTimeRef.current, playerDurationRef.current, true)
+    }
+    setView('landing')
+    setPendingStart(null)
+    setCopied(false)
+    setCustomUrl('')
+    setUrlError('')
+    setSourceError('')
+    setSourceNotice('')
+    setImportText('')
+    setLocalSourceId('')
+    setCodeError('')
+    setSettingsOpen(false)
+    window.history.replaceState({}, '', window.location.pathname)
+  }
+
+  const inviteLink = `${window.location.origin}${window.location.pathname}?room=${code}`
+
+  const copyInvite = async () => {
+    try {
+      await copyText(inviteLink)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  const upsertFilm = async (input: Film): Promise<Film> => {
+    const saved = await saveFilm(input)
+    setFilms(prev => [saved, ...prev.filter(film => film.id !== saved.id)])
+    return saved
+  }
+
+  const removeFilm = async (film: Film): Promise<void> => {
+    await deleteFilm(film.id)
+    setFilms(prev => prev.filter(item => item.id !== film.id))
+  }
+
+  const enableCloudLibrary = async () => {
+    if (cloudBusy) return
+    setCloudBusy(true)
+    setCloudError('')
+    setCloudNotice('')
+    try {
+      const data = await exportLibrary()
+      const session = await createCloudLibrary(data.films, data.progress)
+      markCloudSynced(session)
+      cloudBootDoneRef.current = true
+      setCloudSession(session)
+      setCloudStatus('ready')
+      setCloudNotice('云端片库已开启 · 片库、直链和进度会加密后自动备份')
+      setCloudLastSyncAt(Date.now())
+    } catch (err) {
+      setCloudStatus('error')
+      setCloudError(err instanceof Error ? err.message : '云端片库开启失败')
+    } finally {
+      setCloudBusy(false)
+    }
+  }
+
+  const connectCloudLibrary = async () => {
+    if (cloudBusy) return
+    const parsed = parseCloudCode(cloudCodeInput)
+    if (!parsed) {
+      setCloudError('同步码格式不对，需要粘贴完整同步码')
+      return
+    }
+    setCloudBusy(true)
+    setCloudError('')
+    setCloudNotice('正在连接云端…')
+    try {
+      const cloud = await pullCloudLibrary(parsed)
+      const localFilms = await listFilms()
+      const localProgress = await listProgress()
+      cloudBootDoneRef.current = true
+      saveCloudSession(parsed)
+      setCloudSession(parsed)
+      setCloudCodeInput('')
+      setCloudLastSyncAt(cloud.savedAt)
+
+      if (!cloud.films.length && !cloud.progress.length) {
+        markCloudSynced(parsed)
+        setCloudStatus('ready')
+        setCloudNotice('云端片库为空 · 本机片库会自动备份上去')
+        return
+      }
+      if (!localFilms.length && !localProgress.length) {
+        await replaceLibrary(cloud.films, cloud.progress)
+        const restored = await refreshLocalLibrary()
+        markCloudSynced(parsed)
+        setCloudStatus('ready')
+        setCloudNotice(`已从云端恢复 ${restored.films.length} 部影片和 ${restored.progress.length} 条进度`)
+        return
+      }
+      const localLatest = localLatestTimestamp(localFilms, localProgress)
+      if (cloud.savedAt > localLatest) {
+        setCloudStatus('conflict')
+        setCloudNotice('已连接，但云端比本机新。先选择用哪一边覆盖，再继续自动同步。')
+        return
+      }
+      markCloudSynced(parsed)
+      setCloudStatus('ready')
+      setCloudNotice('云端已连接 · 本机片库会自动加密备份')
+    } catch (err) {
+      setCloudStatus('error')
+      setCloudError(err instanceof Error ? err.message : '云端片库连接失败')
+      setCloudNotice('')
+    } finally {
+      setCloudBusy(false)
+    }
+  }
+
+  const backupCloudNow = async () => {
+    if (!cloudSession || cloudBusy) return
+    setCloudBusy(true)
+    setCloudError('')
+    try {
+      await queueCloudPush(cloudSession)
+      setCloudStatus('ready')
+      setCloudNotice('已加密备份到云端')
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : '云端备份失败')
+    } finally {
+      setCloudBusy(false)
+    }
+  }
+
+  const restoreFromCloud = async () => {
+    if (!cloudSession || cloudBusy) return
+    if (!window.confirm('从云端恢复会覆盖本机片库和观看进度，继续？')) return
+    setCloudBusy(true)
+    setCloudError('')
+    setCloudNotice('正在从云端恢复…')
+    try {
+      const cloud = await pullCloudLibrary(cloudSession)
+      await replaceLibrary(cloud.films, cloud.progress)
+      const restored = await refreshLocalLibrary()
+      markCloudSynced(cloudSession)
+      setCloudStatus('ready')
+      setCloudNotice(`已从云端恢复 ${restored.films.length} 部影片和 ${restored.progress.length} 条进度`)
+      setCloudLastSyncAt(cloud.savedAt)
+    } catch (err) {
+      setCloudStatus('error')
+      setCloudError(err instanceof Error ? err.message : '从云端恢复失败')
+      setCloudNotice('')
+    } finally {
+      setCloudBusy(false)
+    }
+  }
+
+  const disconnectCloud = () => {
+    if (cloudSession) clearCloudLastSync(cloudSession)
+    clearCloudSession()
+    cloudBootDoneRef.current = false
+    setCloudSession(null)
+    setCloudStatus('off')
+    setCloudNotice('本机已断开云端；云端的加密快照仍然保留')
+    setCloudError('')
+    setCloudLastSyncAt(0)
+  }
+
+  const copyCloudCode = async () => {
+    if (!cloudSession) return
+    try {
+      await copyText(cloudCode(cloudSession))
+      setCloudCopied('code')
+      window.setTimeout(() => setCloudCopied(''), 1800)
+    } catch {
+      setCloudError('复制失败，请手动选择同步码')
+    }
+  }
+
+  const copyCloudLink = async () => {
+    if (!cloudSession) return
+    try {
+      await copyText(cloudPairLink(cloudSession))
+      setCloudCopied('link')
+      window.setTimeout(() => setCloudCopied(''), 1800)
+    } catch {
+      setCloudError('复制失败，请手动复制同步码')
+    }
+  }
+
+  const cloudStatusText = {
+    off: '未开启',
+    connecting: '连接中…',
+    ready: '自动同步',
+    conflict: '待选择',
+    error: '连接异常',
+  }[cloudStatus]
+
+  const playFilm = (film: Film, explicitSource?: FilmSource, startTime?: number) => {
+    const source = explicitSource ?? defaultSource(film) ?? sourcesOf(film)[0]
+    if (!source) return
+    // 没有显式指定进度时，从本机保存的观看位置继续；双方都会跳到同一时间点。
+    const time = startTime ?? resumeTimeOf(film.id)
+    room.push({
+      filmId: film.id,
+      sourceId: source.id,
+      sourceProvider: source.provider,
+      url: source.url,
+      title: film.title,
+      paused: true,
+      time,
+      event: 'load',
+    })
+  }
+
+  const startRecent = (film: Film, time: number) => {
+    if (view === 'room') {
+      playFilm(film, undefined, time)
+      return
+    }
+    setPendingStart({ film, time })
+    createRoom()
+  }
+
+  // 首页点内置影片：建房间后自动加载这一部（原来只建房间、不选片）。
+  const startFilm = (film: Film, source?: FilmSource) => {
+    if (view === 'room') {
+      playFilm(film, source)
+      return
+    }
+    setPendingStart({ film, source, time: resumeTimeOf(film.id) })
+    createRoom()
+  }
+
+  useEffect(() => {
+    if (!pendingStart || view !== 'room' || !room.ready) return
+    playFilm(pendingStart.film, pendingStart.source, pendingStart.time)
+    setPendingStart(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingStart, view, room.ready])
+
+  const switchSource = (film: Film, source: FilmSource) => {
+    const time = playerTimeRef.current || room.state.time
+    room.push({
+      filmId: film.id,
+      sourceId: source.id,
+      sourceProvider: source.provider,
+      url: source.url,
+      title: film.title,
+      paused: room.state.paused,
+      time,
+      event: 'sourceChange',
+    })
+  }
+
+  // 房间里切线路 / 切集：走同一条 room.push 通道，两端一起换。
+  const cmsIndex = active?.cms
+  const cmsEpisodeInfo = active?.cmsEpisode
+  const cmsReference =
+    cmsIndex && cmsEpisodeInfo ? cmsIndex.lines.find(line => line.id === cmsEpisodeInfo.lineId) ?? cmsIndex.lines[0] : undefined
+  const cmsLineId = parseCmsSourceId(room.state.sourceId)?.lineId ?? cmsEpisodeInfo?.lineId
+  const cmsOptions =
+    cmsIndex && cmsReference && cmsEpisodeInfo ? cmsLineOptions(cmsIndex, cmsReference, cmsEpisodeInfo.index) : []
+  // 当前线路取自房间共享的 sourceId，B 端补全索引后也能定位到 A 正在用的那条线。
+  const cmsCurrentLine = cmsIndex?.lines.find(line => line.id === cmsLineId) ?? cmsReference
+  const cmsCurrentIndex =
+    cmsReference && cmsEpisodeInfo && cmsCurrentLine
+      ? cmsCurrentLine.id === cmsReference.id
+        ? cmsEpisodeInfo.index
+        : alignLineIndex(cmsCurrentLine, cmsReference, cmsEpisodeInfo.index)
+      : -1
+
+  const switchCmsLine = (nextLineId: string) => {
+    if (!active || !cmsIndex || !cmsEpisodeInfo || !cmsReference) return
+    const option = cmsLineOptions(cmsIndex, cmsReference, cmsEpisodeInfo.index).find(item => item.line.id === nextLineId)
+    if (!option) return
+    const playable = buildCmsPlayable(cmsIndex, option.line.id, option.index)
+    if (!playable) return
+    void upsertFilm({
+      ...active,
+      sources: playable.film.sources,
+      cmsEpisode: playable.film.cmsEpisode,
+      note: playable.film.note,
+    })
+      .then(saved => {
+        const source = saved.sources?.find(item => item.id === playable.source.id) ?? playable.source
+        switchSource(saved, source)
+      })
+      .catch(err => setStorageError(err instanceof Error ? err.message : '切换线路失败'))
+  }
+
+  const switchCmsEpisode = (index: number) => {
+    if (!cmsIndex || !cmsCurrentLine) return
+    const playable = buildCmsPlayable(cmsIndex, cmsCurrentLine.id, index)
+    if (!playable) return
+    void upsertFilm(playable.film)
+      .then(saved => {
+        const source = saved.sources?.find(item => item.id === playable.source.id) ?? playable.source
+        playFilm(saved, source)
+      })
+      .catch(err => setStorageError(err instanceof Error ? err.message : '切换集数失败'))
+  }
+
+  const handlePlayerEvent = (event: SyncEvent, time: number, paused: boolean, playbackRate?: number) => {
+    if (!active) return
+    // B 端没有该影片的本地副本时，active 会退化成 id='custom' 的外部直链。
+    // 控制事件必须保留房间已加载的影片/片源身份，否则 play/pause 会把共享状态改成 custom/default-custom，
+    // 导致双方重新解析到错误片源。本机故障切换只影响本地播放，不回写共享 sourceId。
+    room.push({
+      filmId: room.state.filmId || active.id,
+      sourceId: room.state.sourceId || activeSource?.id,
+      sourceProvider: room.state.sourceProvider || activeSource?.provider,
+      url: room.state.url || activeSource?.url || filmUrl(active),
+      title: room.state.title || active.title,
+      paused,
+      time,
+      playbackRate,
+      event,
+    })
+    if (event === 'pause' || event === 'seek') {
+      persistProgress(active.id, playingSourceId || activeSource?.id, time, playerDurationRef.current, true)
+    }
+  }
+
+  const loadCustomUrl = async (event: FormEvent) => {
+    event.preventDefault()
+    const url = parseHttpUrl(customUrl)
+    if (!url) {
+      setSourceNotice('')
+      setUrlError('链接格式不对，需要以 http:// 或 https:// 开头的直链')
+      return
+    }
+    if (isCmsApi(url)) {
+      setSourceNotice('')
+      setUrlError('不支持金鹰这类 CMS 采集 / 解析接口，只接受直接的 MP4 / m3u8 地址')
+      return
+    }
+
+    const normalized = url.toString()
+    const existingFilm = films.find(film => sourcesOf(film).some(source => source.url === normalized))
+    if (existingFilm) {
+      const existingSource = sourcesOf(existingFilm).find(source => source.url === normalized)
+      setCustomUrl('')
+      setUrlError('')
+      setSourceError('')
+      setSourceNotice('这条直链已在你的影片库里，直接播放')
+      setSettingsOpen(false)
+      startFilm(existingFilm, existingSource)
+      return
+    }
+
+    const now = Date.now()
+    const filmId = makeFilmId()
+    const source: FilmSource = {
+      id: makeSourceId(),
+      filmId,
+      name: '默认源',
+      url: normalized,
+      type: 'auto',
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+      lastCheckStatus: 'unknown',
+    }
+    const film: Film = {
+      id: filmId,
+      title: titleFromUrl(url),
+      subtitle: '本机保存的直链',
+      url: normalized,
+      license: '我的片源',
+      note: '添加后可在片源中心补更多备用源',
+      tone: ['#8b7cff', '#5b8def'],
+      sources: [source],
+      defaultSourceId: source.id,
+      createdAt: now,
+      updatedAt: now,
+    }
+
+    try {
+      const saved = await upsertFilm(film)
+      setCustomUrl('')
+      setUrlError('')
+      setSourceError('')
+      setSourceNotice('已保存到影片库')
+      setSettingsOpen(false)
+      startFilm(saved, saved.sources?.[0])
+    } catch (err) {
+      setSourceNotice('')
+      setSourceError(err instanceof Error ? err.message : '保存失败，未写入影片库')
+    }
+  }
+
+  const importSources = async () => {
+    const text = importText.trim()
+    if (!text) {
+      setSourceNotice('')
+      setSourceError('先粘贴 JSON 片单或导出的影片库 JSON')
+      return
+    }
+
+    try {
+      const result = await importLibrary(text)
+      const loaded = await listFilms()
+      const savedProgress = await listProgress()
+      setFilms(loaded)
+      setProgress(savedProgress)
+      setImportText('')
+      setSourceError('')
+      setSourceNotice(`已导入 ${result.films} 部影片${result.progress ? `、${result.progress} 条进度` : ''}`)
+    } catch (err) {
+      setSourceNotice('')
+      setSourceError(err instanceof Error ? err.message : '导入失败')
+    }
+  }
+
+  const exportSources = async () => {
+    try {
+      const data = await exportLibrary()
+      await copyText(JSON.stringify(data, null, 2))
+      setSourceError('')
+      setSourceNotice('已复制完整影片库 JSON 到剪贴板')
+    } catch (err) {
+      setSourceNotice('')
+      setSourceError(err instanceof Error ? err.message : '复制失败，请稍后重试')
+    }
+  }
+
+  const downloadLibrary = async () => {
+    try {
+      const data = await exportLibrary()
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `onlyus-library-${new Date().toISOString().slice(0, 10)}.json`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setSourceError('')
+      setSourceNotice(`已导出 ${data.films.length} 部影片到文件`)
+    } catch (err) {
+      setSourceNotice('')
+      setSourceError(err instanceof Error ? err.message : '导出失败')
+    }
+  }
+
+  const handleSourceStatus = (kind: 'notice' | 'error', message: string) => {
+    if (kind === 'error') {
+      setSourceNotice('')
+      setSourceError(message)
+    } else {
+      setSourceError('')
+      setSourceNotice(message)
+    }
+  }
+
+  const updateSourceHealth = async (health: {
+    sourceId: string
+    ok: boolean
+    stage?: string
+    reason?: string
+    httpStatus?: number
+  }) => {
+    const owner = films.find(film => sourcesOf(film).some(source => source.id === health.sourceId))
+    if (!owner) return
+    const now = Date.now()
+    const nextSources = sourcesOf(owner).map(source =>
+      source.id === health.sourceId
+        ? {
+            ...source,
+            lastCheckedAt: now,
+            lastCheckStatus: health.ok ? 'ok' as const : 'failed' as const,
+            lastFailureStage: health.ok ? undefined : health.stage,
+            lastFailureReason: health.ok ? undefined : health.reason,
+            updatedAt: now,
+          }
+        : source,
+    )
+    try {
+      const saved = await saveFilm({ ...owner, sources: nextSources, updatedAt: now })
+      setFilms(previous => previous.map(film => film.id === saved.id ? saved : film))
+    } catch (err) {
+      setStorageError(err instanceof Error ? err.message : '片源检测结果写入失败')
+    }
+  }
+
+  const recordDiagnostic = (diagnostic: {
+    sourceId: string
+    stage: string
+    reason: string
+    httpStatus?: number
+    at: number
+  }) => {
+    const stageMap: Record<string, DiagnosticRecord['stage']> = {
+      Probe: 'probe',
+      Manifest: 'manifest',
+      Playlist: 'playlist',
+      Fragment: 'fragment',
+      Key: 'key',
+      Decode: 'decode',
+      Native: 'native',
+      Network: 'network',
+    }
+    void addDiagnostic({
+      filmId: active?.id,
+      sourceId: diagnostic.sourceId,
+      stage: stageMap[diagnostic.stage] ?? 'network',
+      reason: diagnostic.reason,
+      httpStatus: diagnostic.httpStatus,
+      at: diagnostic.at,
+    }).catch(() => undefined)
+  }
+
+  const peerKey = Object.keys(room.peerPresence).sort().join(',')
+
+  // 对端刚加入 / 重连时，Leader 立即用播放器真实 currentTime 发一帧快照。
+  // room.state.time 只每 4 秒由 tick 更新，不能拿它当“当前进度”去招待新加入的人。
+  useEffect(() => {
+    if (!peerKey || !room.state.url || room.state.by !== room.selfPeerId) return
+    const video = document.querySelector('video')
+    if (!video || video.readyState < 1 || !Number.isFinite(video.duration)) return
+    room.push({
+      event: 'tick',
+      time: video.currentTime,
+      paused: video.paused,
+      playbackRate: video.playbackRate,
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [peerKey])
+
+  const statusText = {
+    connecting: '正在连接…',
+    waiting: '等待 TA 加入',
+    connected: `已连接 · ${room.peerCount + 1} 人${
+      room.partnerBuffering ? ' · TA 缓冲中' : room.partnerReady ? ' · TA 已就绪' : ''
+    }`,
+    error: '连接异常',
+  }[room.status]
+
+  return (
+    <div className="shell">
+      <header className="nav">
+        <button className="brand" type="button" onClick={leaveRoom}>
+          <span className="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="20" height="20">
+              <rect x="4" y="7" width="18" height="13" rx="3" fill="currentColor" opacity=".9" />
+              <rect x="20" y="13" width="8" height="12" rx="3" fill="currentColor" opacity=".55" />
+              <circle cx="9" cy="13.5" r="1.6" fill="#0a0b10" />
+              <circle cx="17" cy="13.5" r="1.6" fill="#0a0b10" />
+            </svg>
+          </span>
+          <span>一起看</span>
+          <span className="brand-en">ONLI US</span>
+        </button>
+        <div className="nav-tools">
+          {view === 'room' && <span className="nav-note">双人放映室</span>}
+          <button className="nav-settings" type="button" onClick={() => setSettingsOpen(true)} aria-label="设置">
+            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+              <path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z" fill="none" stroke="currentColor" strokeWidth="1.7" />
+              <path d="M19.4 13.6a7.6 7.6 0 0 0 0-3.2l2-1.2-2-3.4-2.1 1.2a7.7 7.7 0 0 0-2.8-1.6L14.2 3h-4.4l-.3 2.4a7.7 7.7 0 0 0-2.8 1.6l-2.1-1.2-2 3.4 2 1.2a7.6 7.6 0 0 0 0 3.2l-2 1.2 2 3.4 2.1-1.2a7.7 7.7 0 0 0 2.8 1.6l.3 2.4h4.4l.3-2.4a7.7 7.7 0 0 0 2.8-1.6l2.1 1.2 2-3.4-2-1.2Z" fill="none" stroke="currentColor" strokeWidth="1.5" />
+            </svg>
+            <span>设置</span>
+          </button>
+        </div>
+      </header>
+
+      {view === 'landing' ? (
+        <main className="landing">
+          <DiscoverPanel
+            films={films}
+            onPlay={startFilm}
+            onSaveFilm={upsertFilm}
+            librarySlot={savedFilms.length > 0 ? (
+              <section className="continue-strip home-recent home-library" aria-label="看过与已保存">
+                <div className="section-head">
+                  <div>
+                    <span className="kicker">看过 · 已保存</span>
+                    <h2>看过的片，直接重开</h2>
+                  </div>
+                  <span className="section-note">{savedFilms.length} 部 · {cloudSession ? '直链已在本机与云端，不用再输入' : '直链已在本机，不用再输入'}</span>
+                </div>
+                <div className="continue-grid">
+                  {savedFilms.map(film => {
+                    const saved = progressByFilmAll.get(film.id)
+                    return (
+                      <ContinueCard
+                        key={film.id}
+                        film={film}
+                        time={saved?.time ?? 0}
+                        duration={saved?.duration ?? 0}
+                        onContinue={() => startRecent(film, saved?.time ?? 0)}
+                      />
+                    )
+                  })}
+                </div>
+              </section>
+            ) : null}
+          />
+        </main>
+      ) : (
+        <main className="room-page">
+          <section className="room-bar">
+            <button className="back-btn" type="button" onClick={leaveRoom}>
+              <svg viewBox="0 0 24 24" width="16" height="16"><path d="M19 12H6m5-5-5 5 5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+              退出
+            </button>
+
+            <div className="room-code">
+              <span>房码</span>
+              <strong>{code}</strong>
+            </div>
+
+            <button className="copy-btn" type="button" onClick={copyInvite}>
+              {copied ? '已复制' : '复制邀请链接'}
+            </button>
+
+            <div className={`status-pill status-${room.status}`}>
+              <i />
+              {statusText}
+            </div>
+          </section>
+
+          {room.status === 'waiting' && (
+            <div className="invite-banner">
+              <span>把房码 <b>{code}</b> 发给 TA。对方打开链接、点加入，就能一起看。</span>
+              <button type="button" onClick={copyInvite}>{copied ? '链接已复制' : '复制链接'}</button>
+            </div>
+          )}
+
+          {room.error && <div className="error-bar">{room.error}</div>}
+
+          <section className="stage">
+            <div className="stage-head">
+              <div>
+                <span className="kicker">{active ? active.license : '放映室已就绪'}</span>
+                <h2>{active?.title ?? '等一部片，也等一个人'}</h2>
+                <p>{active?.subtitle ?? '回到首页搜一部片；选好源，两边会同时开始。'}</p>
+              </div>
+              {active && <span className="sync-pill"><i />实时同步</span>}
+            </div>
+
+            {cmsIndex && cmsReference && cmsEpisodeInfo && cmsOptions.length > 0 && (
+              <div className="cms-room-bar" aria-label="在线片源切换">
+                <span className="cms-room-kicker">在线片源</span>
+                <label>
+                  线路
+                  <select value={cmsLineId ?? cmsReference.id} onChange={event => switchCmsLine(event.target.value)}>
+                    {cmsOptions.map(option => (
+                      <option key={option.line.id} value={option.line.id}>
+                        {`${option.line.sourceName} · ${option.line.from}`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  集数
+                  <select
+                    value={String(Math.max(cmsCurrentIndex, 0))}
+                    onChange={event => switchCmsEpisode(Number(event.target.value))}
+                  >
+                    {(cmsCurrentLine ?? cmsReference).episodes.map((item, index) => (
+                      <option key={`${index}-${item.url}`} value={String(index)}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <span className="cms-room-note">
+                  {cmsOptions.length}/{cmsIndex.lines.length} 条线路 · 本线{' '}
+                  {(cmsCurrentLine ?? cmsReference).episodes.length} 集
+                </span>
+              </div>
+            )}
+
+            <Player
+              state={room.state}
+              selfPeerId={room.selfPeerId}
+              poster={active?.poster}
+              sources={activeSources}
+              partnerReaction={room.partnerReaction}
+              partnerBuffering={room.partnerBuffering}
+              onReaction={room.sendReaction}
+              onEvent={handlePlayerEvent}
+              onHealth={health => void updateSourceHealth(health)}
+              onDiagnostic={recordDiagnostic}
+              onLocalSourceChange={setLocalSourceId}
+              onPresence={patch => void room.setPresence(patch)}
+              onLocalTime={(time, duration) => {
+                playerTimeRef.current = time
+                playerDurationRef.current = duration
+                if (active) persistProgress(active.id, playingSourceId || activeSource?.id, time, duration)
+              }}
+            />
+
+            {active && (
+              <div className="now-playing">
+                <span className="now-index">NOW PLAYING</span>
+                <span>{active.title}</span>
+                <span className="now-sep">·</span>
+                <span>{active.license}</span>
+              </div>
+            )}
+          </section>
+</main>
+      )}
+
+      <SettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} version={APP_VERSION}>
+        <section className="settings-section" id="settings-join">
+          <div className="settings-section-head">
+            <div>
+              <h3>加入放映室</h3>
+              <p>对方发来房码时，在这里直接进。</p>
+            </div>
+          </div>
+          <form
+            className="join-form settings-join"
+            onSubmit={event => {
+              event.preventDefault()
+              if (enterRoom(codeInput)) setSettingsOpen(false)
+            }}
+          >
+            <input
+              value={codeInput}
+              onChange={event => setCodeInput(normalizeCode(event.target.value))}
+              placeholder="输入 6 位房码"
+              inputMode="text"
+              autoCapitalize="characters"
+              autoComplete="off"
+              maxLength={6}
+              aria-label="房码"
+            />
+            <button className="secondary" type="submit">加入</button>
+          </form>
+          {codeError && <p className="form-error">{codeError}</p>}
+        </section>
+
+        <section className="settings-section" id="settings-library">
+          <div className="settings-section-head">
+            <div>
+              <h3>本机片源</h3>
+              <p>默认保存在这台设备；云端加密备份在下方开启。</p>
+            </div>
+          </div>
+          {storageError && <p className="form-error storage-error">{storageError}</p>}
+          {!libraryReady && <p className="form-note">正在读取本机影片库…</p>}
+          {sourceError && <p className="form-error">{sourceError}</p>}
+          {sourceNotice && <p className="form-note">{sourceNotice}</p>}
+          <SourceManager
+            films={sortedFilms}
+            activeFilmId={room.state.filmId}
+            activeSourceId={playingSourceId}
+            onSave={async (film: Film) => {
+              await upsertFilm(film)
+            }}
+            onDelete={removeFilm}
+            onPlay={(film, source) => {
+              setSettingsOpen(false)
+              startFilm(film, source)
+            }}
+            onSwitch={(film, source) => {
+              setSettingsOpen(false)
+              if (view === 'room') switchSource(film, source)
+              else startFilm(film, source)
+            }}
+            onStatus={handleSourceStatus}
+          />
+
+          <form className="url-form settings-url-form" onSubmit={loadCustomUrl}>
+            <div className="url-form-head">
+              <strong>加载自己的直链</strong>
+              <span>MP4 / HLS · 保存后可直接开房</span>
+            </div>
+            <div className="url-row">
+              <input
+                value={customUrl}
+                onChange={event => setCustomUrl(event.target.value)}
+                placeholder="https://your-cdn.com/movie.mp4"
+                inputMode="url"
+                aria-label="视频直链"
+              />
+              <button className="secondary" type="submit">加载并保存</button>
+            </div>
+            {urlError && <p className="form-error">{urlError}</p>}
+          </form>
+        </section>
+
+        <section className="settings-section" id="settings-cloud">
+          <div className="settings-section-head">
+            <div>
+              <h3>云端片库</h3>
+              <p>默认只在本机；开启后片库、直链和进度会加密备份到服务器，换设备用同步码恢复。</p>
+            </div>
+            <span className={`cloud-badge cloud-${cloudStatus}`}>{cloudStatusText}</span>
+          </div>
+
+          {cloudError && <p className="form-error">{cloudError}</p>}
+
+          {!cloudSession ? (
+            <div className="cloud-panel">
+              <p className="cloud-hint">
+                服务器只存 AES-GCM 密文，不存直链明文；解密密钥不上传。同步码就是钥匙，只发给 TA。
+              </p>
+              <div className="cloud-actions">
+                <button className="secondary" type="button" onClick={() => void enableCloudLibrary()} disabled={cloudBusy}>
+                  {cloudBusy ? '处理中…' : '开启云端备份'}
+                </button>
+              </div>
+              <form
+                className="cloud-join"
+                onSubmit={event => {
+                  event.preventDefault()
+                  void connectCloudLibrary()
+                }}
+              >
+                <input
+                  value={cloudCodeInput}
+                  onChange={event => setCloudCodeInput(event.target.value)}
+                  placeholder="粘贴完整同步码"
+                  autoComplete="off"
+                  aria-label="云端同步码"
+                />
+                <button className="secondary" type="submit" disabled={cloudBusy}>连接已有云端</button>
+              </form>
+            </div>
+          ) : (
+            <div className="cloud-panel">
+              <div className="cloud-code-row">
+                <span>同步码</span>
+                <code>{cloudCode(cloudSession)}</code>
+              </div>
+              <div className="cloud-actions">
+                <button className="secondary" type="button" onClick={() => void copyCloudCode()}>
+                  {cloudCopied === 'code' ? '已复制' : '复制同步码'}
+                </button>
+                <button className="secondary" type="button" onClick={() => void copyCloudLink()}>
+                  {cloudCopied === 'link' ? '已复制' : '复制配对链接'}
+                </button>
+              </div>
+              <div className="cloud-actions">
+                <button className="secondary" type="button" onClick={() => void backupCloudNow()} disabled={cloudBusy}>
+                  {cloudBusy ? '处理中…' : '立即备份'}
+                </button>
+                <button className="ghost" type="button" onClick={() => void restoreFromCloud()} disabled={cloudBusy}>
+                  从云端恢复
+                </button>
+                {cloudStatus === 'conflict' && (
+                  <button className="secondary" type="button" onClick={() => void backupCloudNow()} disabled={cloudBusy}>
+                    用本机覆盖云端
+                  </button>
+                )}
+                <button className="ghost" type="button" onClick={disconnectCloud}>断开本机</button>
+              </div>
+              <p className="cloud-hint">
+                服务器只存密文，解密密钥不上传；同步码 / 配对链接等于钥匙，只发给 TA。恢复会覆盖本机片库和进度。
+              </p>
+            </div>
+          )}
+
+          {cloudNotice && <p className="form-note">{cloudNotice}</p>}
+          {cloudLastSyncAt > 0 && (
+            <p className="form-note">上次云端备份：{new Date(cloudLastSyncAt).toLocaleString('zh-CN')}</p>
+          )}
+        </section>
+
+        <section className="settings-section" id="settings-backup">
+          <div className="settings-section-head">
+            <div>
+              <h3>备份与迁移</h3>
+              <p>本机片库和观看进度可直接导出；云端备份在上一栏开启。</p>
+            </div>
+            <button className="ghost" type="button" onClick={() => void downloadLibrary()}>
+              备份到文件
+            </button>
+          </div>
+          <details className="import-box">
+            <summary>批量导入 / 导出完整影片库 JSON</summary>
+            <p className="import-hint">
+              可导入旧版数组片单（每项含 title 和 url），也可导入本应用导出的完整影片库；只接受 http/https 直链。
+            </p>
+            <textarea
+              value={importText}
+              onChange={event => setImportText(event.target.value)}
+              placeholder={'[{"title":"片名","url":"https://..."}]'}
+              aria-label="批量片源 JSON"
+            />
+            <div className="import-actions">
+              <button className="secondary" type="button" onClick={() => void importSources()}>导入</button>
+              <button className="secondary" type="button" onClick={() => void exportSources()}>复制完整影片库</button>
+              <button className="secondary" type="button" onClick={() => void downloadLibrary()}>导出文件</button>
+            </div>
+          </details>
+        </section>
+      </SettingsSheet>
+    </div>
+  )
+}
+
+export default App

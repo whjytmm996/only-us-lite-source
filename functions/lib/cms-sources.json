@@ -1,0 +1,17 @@
+[
+  {
+    "id": "jyzy",
+    "name": "金鹰资源",
+    "api": "http://jyzyapi.com/provide/vod/"
+  },
+  {
+    "id": "ffzy",
+    "name": "非凡资源",
+    "api": "http://api.ffzyapi.com/api.php/provide/vod/"
+  },
+  {
+    "id": "wujin",
+    "name": "无尽资源",
+    "api": "https://api.wujinapi.com/api.php/provide/vod/"
+  }
+]

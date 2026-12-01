@@ -1,0 +1,31 @@
+{
+  "name": "tvtogether-lite",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build && npm run build:worker",
+    "build:worker": "node scripts/build-worker.mjs",
+    "lint": "oxlint",
+    "check:cms": "node scripts/check-cms.mjs",
+    "preview": "vite preview",
+    "upload:qiniu": "node scripts/upload-qiniu.mjs"
+  },
+  "dependencies": {
+    "hls.js": "^1.7.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "oxlint": "^1.94.0",
+    "playwright-core": "^1.65.1",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.0",
+    "wrangler": "^4.169.0"
+  }
+}

@@ -1,0 +1,1606 @@
+import { useEffect, useRef, useState } from 'react'
+import type Hls from 'hls.js/light'
+import { getSetting, saveSetting } from '../lib/db'
+import type { FilmSource } from '../lib/library'
+import type { ReactionKind, ReactionPayload, RoomState, SyncEvent } from '../lib/types'
+
+const AUDIO_PREF_KEY = 'player.audio.v1'
+const SEEK_STEP_SECONDS = 5
+const REACTION_COOLDOWN_MS = 1500
+const CONTROLS_HIDE_MS = 2800
+const BUFFER_WAIT_MS = 2000
+
+const REACTIONS: Array<{ kind: ReactionKind; emoji: string; label: string }> = [
+  { kind: 'laugh', emoji: '😂', label: '笑死' },
+  { kind: 'scared', emoji: '😱', label: '怕了' },
+  { kind: 'heart', emoji: '🥹', label: '心动' },
+]
+
+function reactionLabel(kind: ReactionKind): string {
+  return REACTIONS.find(item => item.kind === kind)?.label ?? ''
+}
+
+type AudioPref = {
+  volume: number
+  muted: boolean
+}
+
+type PlayerActions = {
+  toggle: () => void
+  seekBy: (delta: number) => void
+  nudgeVolume: (delta: number) => void
+  toggleMute: () => void
+  toggleFullscreen: () => void
+  react: (kind: ReactionKind) => void
+}
+
+type FloatingReaction = {
+  id: string
+  emoji: string
+  label: string
+  side: 'self' | 'partner'
+  at: number
+}
+
+type WakeLockSentinelLike = {
+  release: () => Promise<void>
+}
+
+type WakeLockNavigator = Navigator & {
+  wakeLock?: {
+    request: (type: 'screen') => Promise<WakeLockSentinelLike>
+  }
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+type Diagnostic = {
+  stage: string
+  reason: string
+  httpStatus?: number
+  at: number
+}
+
+type SourceHealth = {
+  sourceId: string
+  ok: boolean
+  stage?: string
+  reason?: string
+  httpStatus?: number
+}
+
+type PlayerProps = {
+  state: RoomState
+  selfPeerId: string
+  poster?: string
+  sources?: FilmSource[]
+  partnerReaction?: ReactionPayload | null
+  partnerBuffering?: boolean
+  onReaction?: (reaction: ReactionPayload) => void
+  onEvent: (event: SyncEvent, time: number, paused: boolean, playbackRate?: number) => void
+  onLocalTime?: (time: number, duration: number) => void
+  onHealth?: (health: SourceHealth) => void
+  onDiagnostic?: (diagnostic: Diagnostic & { sourceId: string }) => void
+  onLocalSourceChange?: (sourceId: string) => void
+  onPresence?: (patch: { ready?: boolean; buffering?: boolean; filmId?: string; sourceId?: string }) => void
+}
+
+type HlsErrorData = {
+  fatal: boolean
+  type: string
+  details: string
+  reason?: string
+  response?: { code?: number; text?: string }
+}
+
+type LoadOptions = {
+  resumeTime?: number
+  play?: boolean
+  isRetry?: boolean
+  override?: boolean
+}
+
+function formatTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
+  const total = Math.floor(seconds)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+type DetectedKind = 'mp4' | 'hls' | 'unknown'
+
+function quickKind(url: string): 'mp4' | 'hls' | null {
+  if (/\.m3u8(?:[?#]|$)/i.test(url)) return 'hls'
+  if (/\.mp4(?:[?#]|$)/i.test(url)) return 'mp4'
+  return null
+}
+
+async function readPrefix(response: Response, maxBytes = 256): Promise<string> {
+  if (!response.body) return ''
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  try {
+    while (text.length < maxBytes) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const slice = value.subarray(0, maxBytes - text.length)
+      text += decoder.decode(slice, { stream: true })
+      if (text.trimStart().startsWith('#EXTM3U')) break
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined)
+  }
+  return text
+}
+
+async function detectKind(url: string): Promise<DetectedKind> {
+  const quick = quickKind(url)
+  if (quick) return quick
+
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), 3000)
+  try {
+    const response = await fetch(url, {
+      headers: { Range: 'bytes=0-127' },
+      signal: controller.signal,
+    })
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+    if (/mpegurl|m3u8|application\/x-mpegurl/.test(contentType)) return 'hls'
+    if (contentType.startsWith('video/')) return 'mp4'
+    // 部分源站忽略 Range 并返回完整视频；这里只读前 256 字节，随后主动 cancel。
+    const sample = await readPrefix(response)
+    if (sample.trimStart().startsWith('#EXTM3U')) return 'hls'
+  } catch {
+    // CORS / 超时 / 中止时不猜 MP4，交给播放器按原生视频尝试并保留手动类型兜底。
+  } finally {
+    window.clearTimeout(timeout)
+    controller.abort()
+  }
+  return 'unknown'
+}
+
+function stageFromDetails(details: string): string {
+  if (/manifest/i.test(details)) return 'Manifest'
+  if (/level|playlist/i.test(details)) return 'Playlist'
+  if (/frag/i.test(details)) return 'Fragment'
+  if (/key/i.test(details)) return 'Key'
+  if (/buffer|decode|append/i.test(details)) return 'Decode'
+  return 'Network'
+}
+
+function describeHlsError(data: HlsErrorData): Diagnostic & { retryable: boolean; keyError: boolean; mediaError: boolean } {
+  const stage = stageFromDetails(data.details)
+  const httpStatus = Number(data.response?.code) || undefined
+  const mediaError = data.type === 'mediaError'
+  const keyError = /key/i.test(data.details)
+  const authStatus = httpStatus === 401 || httpStatus === 403 || httpStatus === 404 || httpStatus === 410 || httpStatus === 444
+
+  let reason = data.reason || data.details
+  if (mediaError) reason = '视频编码或封装无法解码。'
+  else if (keyError) reason = '密钥加载失败，可能是鉴权、CORS 或密钥地址失效。'
+  else if (httpStatus === 444) reason = '源站关闭了请求（HTTP 444），可能与访问策略、请求环境或源站规则有关；具体原因需查看源站日志。'
+  else if (httpStatus === 403 || httpStatus === 401) reason = `源站拒绝访问（HTTP ${httpStatus}）。`
+  else if (httpStatus === 404 || httpStatus === 410) reason = `片源不存在（HTTP ${httpStatus}）。`
+  else if (httpStatus && httpStatus >= 500) reason = `源站服务异常（HTTP ${httpStatus}）。`
+  else if (httpStatus) reason = `请求失败（HTTP ${httpStatus}）。`
+  else if (data.type === 'networkError') reason = '网络失败：可能是 CORS、连接被重置或源站拒绝。'
+
+  const retryable =
+    data.type === 'networkError' &&
+    !authStatus &&
+    !keyError &&
+    !(httpStatus === 0 && /manifest|level/i.test(data.details)) &&
+    (httpStatus === undefined || httpStatus === 408 || httpStatus === 429 || httpStatus >= 500)
+
+  return { stage, reason, httpStatus, at: Date.now(), retryable, keyError, mediaError }
+}
+
+function nativeError(code: number | undefined): Diagnostic {
+  const messages: Record<number, string> = {
+    1: '加载被中止（可能切换了片源或浏览器取消请求）。',
+    2: '网络连接失败：服务器拒绝、断连或被跨域拦截。',
+    3: '视频解码失败，编码可能不被浏览器支持。',
+    4: '浏览器无法识别这个地址或媒体格式。',
+  }
+  return {
+    stage: 'Native',
+    reason: messages[code ?? 0] ?? '视频加载失败。',
+    at: Date.now(),
+  }
+}
+
+function syntheticSource(state: RoomState): FilmSource {
+  return {
+    id: state.sourceId || `state-${state.url}`,
+    filmId: state.filmId || 'external',
+    name: '当前片源',
+    url: state.url,
+    type: 'auto',
+    priority: 0,
+    createdAt: 0,
+    updatedAt: 0,
+    lastCheckStatus: 'unknown',
+  }
+}
+
+function resolveSource(sources: FilmSource[], state: RoomState): FilmSource | null {
+  if (!state.url) return null
+  const list = [...sources].sort((a, b) => a.priority - b.priority)
+  const byId = state.sourceId ? list.find(source => source.id === state.sourceId) : undefined
+  const byUrl = list.find(source => source.url === state.url)
+  return byId ?? byUrl ?? (list[0] || syntheticSource(state))
+}
+
+export function Player({
+  state,
+  selfPeerId,
+  poster,
+  sources = [],
+  partnerReaction = null,
+  partnerBuffering = false,
+  onReaction,
+  onEvent,
+  onLocalTime,
+  onHealth,
+  onDiagnostic,
+  onLocalSourceChange,
+  onPresence,
+}: PlayerProps) {
+  const shellRef = useRef<HTMLDivElement>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const hlsRef = useRef<Hls | null>(null)
+  const sourcesRef = useRef(sources)
+  const loadedKeyRef = useRef('')
+  const currentSourceRef = useRef<FilmSource | null>(null)
+  const overrideSourceRef = useRef<FilmSource | null>(null)
+  const lastRoomSourceKeyRef = useRef('')
+  const sourceIndexRef = useRef(0)
+  const pendingTimeRef = useRef<number | null>(null)
+  const pendingSetAtRef = useRef(0)
+  const pendingPlayRef = useRef(false)
+  const applyingUntilRef = useRef(0)
+  const lastSeqRef = useRef(0)
+  const lastRemoteActorRef = useRef('')
+  const lastTimeUiRef = useRef(0)
+  const loadTokenRef = useRef(0)
+  const retryCountRef = useRef(0)
+  const retryTimerRef = useRef<number | null>(null)
+  const failureDoneRef = useRef(false)
+  const reportedHealthRef = useRef('')
+  const failoverNoticeTimerRef = useRef<number | null>(null)
+  const loadSourceRef = useRef<(source: FilmSource, options?: LoadOptions) => Promise<void>>(async () => {})
+  const onEventRef = useRef(onEvent)
+  const onLocalTimeRef = useRef(onLocalTime)
+  const onHealthRef = useRef(onHealth)
+  const onDiagnosticRef = useRef(onDiagnostic)
+  const onLocalSourceChangeRef = useRef(onLocalSourceChange)
+  const onPresenceRef = useRef(onPresence)
+  const onReactionRef = useRef(onReaction)
+
+  const [currentTime, setCurrentTime] = useState(0)
+  const [duration, setDuration] = useState(0)
+  const [scrubbing, setScrubbing] = useState<number | null>(null)
+  const [needsGesture, setNeedsGesture] = useState(false)
+  const [muted, setMuted] = useState(false)
+  const [volume, setVolume] = useState(1)
+  const [playing, setPlaying] = useState(false)
+  const [buffering, setBuffering] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [stage, setStage] = useState('')
+  const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
+  const [failoverNotice, setFailoverNotice] = useState('')
+  const [qualityLevels, setQualityLevels] = useState<Array<{ index: number; label: string }>>([])
+  const [qualityLevel, setQualityLevel] = useState(-1)
+  const [controlsVisible, setControlsVisible] = useState(true)
+  const [countdown, setCountdown] = useState<number | null>(null)
+  const [pauseNotice, setPauseNotice] = useState<{ remote: boolean; time: number } | null>(null)
+  const [partnerWait, setPartnerWait] = useState(false)
+  const [floatingReactions, setFloatingReactions] = useState<FloatingReaction[]>([])
+  const [reactionReady, setReactionReady] = useState(true)
+  const [reactionOpen, setReactionOpen] = useState(false)
+  const audioPrefTimerRef = useRef<number | null>(null)
+  const controlsTimerRef = useRef<number | null>(null)
+  const countdownTimerRef = useRef<number | null>(null)
+  const countdownActiveRef = useRef(false)
+  const reactionReadyRef = useRef(true)
+  const reactionCooldownTimerRef = useRef<number | null>(null)
+  const reactionTimersRef = useRef<Map<string, number>>(new Map())
+  const reactionLauncherRef = useRef<HTMLDivElement>(null)
+  const lastPartnerReactionRef = useRef('')
+  const partnerWaitTimerRef = useRef<number | null>(null)
+  const partnerWaitRef = useRef(false)
+  const partnerWaitAutoResumeRef = useRef(false)
+  const wakeLockRef = useRef<WakeLockSentinelLike | null>(null)
+  const actionsRef = useRef<PlayerActions>({
+    toggle: () => undefined,
+    seekBy: () => undefined,
+    nudgeVolume: () => undefined,
+    toggleMute: () => undefined,
+    toggleFullscreen: () => undefined,
+    react: () => undefined,
+  })
+
+  useEffect(() => {
+    sourcesRef.current = sources
+  }, [sources])
+
+  useEffect(() => {
+    onEventRef.current = onEvent
+    onLocalTimeRef.current = onLocalTime
+    onHealthRef.current = onHealth
+    onDiagnosticRef.current = onDiagnostic
+    onLocalSourceChangeRef.current = onLocalSourceChange
+    onPresenceRef.current = onPresence
+    onReactionRef.current = onReaction
+  }, [onEvent, onLocalTime, onHealth, onDiagnostic, onLocalSourceChange, onPresence, onReaction])
+
+  // 音量 / 静音是纯本机偏好：存 IndexedDB 的 settings 表，刷新、换片后保持。
+  useEffect(() => {
+    let cancelled = false
+    void getSetting<AudioPref>(AUDIO_PREF_KEY)
+      .then(pref => {
+        if (cancelled || !pref) return
+        const rawVolume = Number(pref.volume)
+        const nextVolume = Number.isFinite(rawVolume) ? clamp(rawVolume, 0, 1) : 1
+        const nextMuted = Boolean(pref.muted)
+        const video = videoRef.current
+        if (video) {
+          video.volume = nextVolume
+          video.muted = nextMuted
+        }
+        setVolume(nextVolume)
+        setMuted(nextMuted)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+      if (audioPrefTimerRef.current !== null) window.clearTimeout(audioPrefTimerRef.current)
+    }
+  }, [])
+
+  // 键盘快捷键：只在房间页、且焦点不在输入控件里时生效。
+  useEffect(() => {
+    if (!state.url) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+      const target = event.target as HTMLElement | null
+      if (target) {
+        const tag = target.tagName
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return
+        // 空格 / 回车交给已聚焦的按钮自己处理，避免触发两次。
+        if (tag === 'BUTTON' && (event.key === ' ' || event.key === 'Enter')) return
+      }
+      if (!videoRef.current) return
+      const actions = actionsRef.current
+      switch (event.key) {
+        case ' ':
+        case 'k':
+        case 'K':
+          event.preventDefault()
+          actions.toggle()
+          break
+        case 'ArrowLeft':
+          event.preventDefault()
+          actions.seekBy(-SEEK_STEP_SECONDS)
+          break
+        case 'ArrowRight':
+          event.preventDefault()
+          actions.seekBy(SEEK_STEP_SECONDS)
+          break
+        case 'ArrowUp':
+          event.preventDefault()
+          actions.nudgeVolume(0.1)
+          break
+        case 'ArrowDown':
+          event.preventDefault()
+          actions.nudgeVolume(-0.1)
+          break
+        case 'm':
+        case 'M':
+          event.preventDefault()
+          actions.toggleMute()
+          break
+        case 'f':
+        case 'F':
+          event.preventDefault()
+          actions.toggleFullscreen()
+          break
+        case '1':
+          event.preventDefault()
+          actions.react('laugh')
+          break
+        case '2':
+          event.preventDefault()
+          actions.react('scared')
+          break
+        case '3':
+          event.preventDefault()
+          actions.react('heart')
+          break
+        default:
+          break
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [state.url])
+
+  const isApplying = () => Date.now() < applyingUntilRef.current
+
+  const clearRetry = () => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = null
+    }
+  }
+
+  const destroyHls = () => {
+    hlsRef.current?.destroy()
+    hlsRef.current = null
+  }
+
+  const reportHealth = (source: FilmSource, ok: boolean, detail?: Omit<SourceHealth, 'sourceId' | 'ok'>) => {
+    const key = `${source.id}:${loadTokenRef.current}:${ok ? 'ok' : 'failed'}`
+    if (reportedHealthRef.current === key) return
+    reportedHealthRef.current = key
+    onHealthRef.current?.({ sourceId: source.id, ok, ...detail })
+  }
+
+  const pushDiagnostic = (source: FilmSource, diagnostic: Diagnostic) => {
+    setDiagnostics(previous => [...previous.slice(-4), diagnostic])
+    setStage(diagnostic.stage)
+    setLoadError(diagnostic.reason)
+    onDiagnosticRef.current?.({ ...diagnostic, sourceId: source.id })
+  }
+
+  const failover = (source: FilmSource, diagnostic: Diagnostic) => {
+    if (failureDoneRef.current) return
+    failureDoneRef.current = true
+    clearRetry()
+    reportHealth(source, false, {
+      stage: diagnostic.stage,
+      reason: diagnostic.reason,
+      httpStatus: diagnostic.httpStatus,
+    })
+
+    const video = videoRef.current
+    const list = sourcesRef.current
+    const index = Math.max(0, list.findIndex(item => item.id === source.id))
+    const next = list[index + 1]
+    const resumeTime = pendingTimeRef.current ?? (video?.currentTime ?? state.time)
+    const shouldPlay = pendingPlayRef.current || Boolean(video && !video.paused)
+
+    if (next) {
+      setFailoverNotice(`「${source.name}」没加载成功，已切到备用源「${next.name}」`)
+      if (failoverNoticeTimerRef.current !== null) window.clearTimeout(failoverNoticeTimerRef.current)
+      failoverNoticeTimerRef.current = window.setTimeout(() => setFailoverNotice(''), 5000)
+      pendingTimeRef.current = Math.max(0, resumeTime)
+      pendingSetAtRef.current = Date.now()
+      pendingPlayRef.current = shouldPlay
+      failureDoneRef.current = false
+      void loadSourceRef.current(next, { resumeTime, play: shouldPlay, override: true })
+      return
+    }
+
+    setNeedsGesture(false)
+    setPlaying(false)
+    setBuffering(false)
+    setLoadError(`${diagnostic.reason} 所有 ${Math.max(list.length, 1)} 个片源都没有加载成功。`)
+    setStage('全部片源失败')
+    onPresenceRef.current?.({
+      ready: false,
+      buffering: false,
+      filmId: state.filmId,
+      sourceId: source.id,
+    })
+  }
+
+  const scheduleRetry = (source: FilmSource, diagnostic: Diagnostic) => {
+    if (retryTimerRef.current !== null || failureDoneRef.current) return
+    if (retryCountRef.current >= 3) {
+      failover(source, diagnostic)
+      return
+    }
+    retryCountRef.current += 1
+    const delay = [500, 1000, 2000][retryCountRef.current - 1] ?? 2000
+    const video = videoRef.current
+    const resumeTime = pendingTimeRef.current ?? (video?.currentTime ?? state.time)
+    const play = pendingPlayRef.current || Boolean(video && !video.paused)
+    setStage(`重试 ${retryCountRef.current}/3 · ${diagnostic.stage}`)
+    retryTimerRef.current = window.setTimeout(() => {
+      retryTimerRef.current = null
+      failureDoneRef.current = false
+      void loadSourceRef.current(source, { resumeTime, play, isRetry: true })
+    }, delay)
+  }
+
+  const proxyTriedRef = useRef<Set<string>>(new Set())
+
+  // 直连被源站拒（403/404）时，改走站内代理重试一次；代理也失败才进入正常重试/故障转移。
+  const retryViaProxy = (source: FilmSource): boolean => {
+    const proxyUrl = source.proxyUrl
+    if (!proxyUrl || proxyUrl === source.url) return false
+    const key = `${source.id}:${source.url}`
+    if (proxyTriedRef.current.has(key)) return false
+    proxyTriedRef.current.add(key)
+    const video = videoRef.current
+    const resumeTime = pendingTimeRef.current ?? (video?.currentTime ?? state.time)
+    const shouldPlay = pendingPlayRef.current || Boolean(video && !video.paused)
+    setStage('直连被源站拒绝 · 改走站内代理')
+    pendingTimeRef.current = Math.max(0, resumeTime)
+    pendingSetAtRef.current = Date.now()
+    pendingPlayRef.current = shouldPlay
+    void loadSourceRef.current({ ...source, url: proxyUrl }, { resumeTime, play: shouldPlay, isRetry: true })
+    return true
+  }
+
+  const handleHlsError = (source: FilmSource, data: HlsErrorData) => {
+    if (!data.fatal) return
+    const diagnostic = describeHlsError(data)
+    pushDiagnostic(source, diagnostic)
+
+    if (diagnostic.mediaError) {
+      const hls = hlsRef.current
+      if (hls) {
+        try {
+          hls.recoverMediaError()
+        } catch {
+          failover(source, diagnostic)
+        }
+        return
+      }
+    }
+
+    if (retryViaProxy(source)) return
+
+    if (diagnostic.retryable) scheduleRetry(source, diagnostic)
+    else failover(source, diagnostic)
+  }
+
+  const loadSource = async (source: FilmSource, options: LoadOptions = {}) => {
+    const video = videoRef.current
+    if (!video) return
+    clearRetry()
+    destroyHls()
+    failureDoneRef.current = false
+    reportedHealthRef.current = ''
+    const token = ++loadTokenRef.current
+    const key = `${source.id}:${source.url}`
+    loadedKeyRef.current = key
+    currentSourceRef.current = source
+    sourceIndexRef.current = Math.max(0, sourcesRef.current.findIndex(item => item.id === source.id))
+    if (options.override) overrideSourceRef.current = source
+    onLocalSourceChangeRef.current?.(source.id)
+    if (options.resumeTime !== undefined) {
+      pendingTimeRef.current = Math.max(0, options.resumeTime)
+      pendingSetAtRef.current = Date.now()
+    }
+    if (options.play !== undefined) pendingPlayRef.current = options.play
+    if (!options.isRetry) retryCountRef.current = 0
+    setNeedsGesture(false)
+    setLoadError('')
+    setStage('检测片源')
+    setDiagnostics([])
+    setQualityLevels([])
+    setQualityLevel(-1)
+    setBuffering(false)
+    setPlaying(false)
+    setDuration(0)
+    if (pendingTimeRef.current !== null) setCurrentTime(pendingTimeRef.current)
+
+    const kind = source.type === 'auto' ? quickKind(source.url) ?? (await detectKind(source.url)) : source.type
+    if (token !== loadTokenRef.current) return
+
+    let HlsClass: typeof import('hls.js/light').default | null = null
+    if (kind === 'hls') {
+      setStage('加载 HLS 播放模块')
+      try {
+        HlsClass = (await import('hls.js/light')).default
+      } catch {
+        if (token !== loadTokenRef.current) return
+        setStage('HLS 模块加载失败 · 按原生视频尝试')
+      }
+      if (token !== loadTokenRef.current) return
+    }
+
+    if (kind === 'hls' && HlsClass?.isSupported()) {
+      setStage('加载 Manifest')
+      const hls = new HlsClass({ enableWorker: true, lowLatencyMode: false, backBufferLength: 30 })
+      hlsRef.current = hls
+      hls.on(HlsClass.Events.MANIFEST_LOADING, () => setStage('Manifest 加载中'))
+      hls.on(HlsClass.Events.MANIFEST_LOADED, () => setStage('Manifest 已加载'))
+      hls.on(HlsClass.Events.LEVEL_LOADING, () => setStage('Playlist 加载中'))
+      hls.on(HlsClass.Events.LEVEL_LOADED, () => setStage('Playlist 已加载'))
+      hls.on(HlsClass.Events.FRAG_LOADING, () => setStage('Fragment 加载中'))
+      hls.on(HlsClass.Events.FRAG_LOADED, () => setStage('Fragment 已加载'))
+      hls.on(HlsClass.Events.KEY_LOADING, () => setStage('Key 加载中'))
+      hls.on(HlsClass.Events.KEY_LOADED, () => setStage('Key 已加载'))
+      hls.on(HlsClass.Events.MANIFEST_PARSED, () => {
+        setQualityLevels(
+          (hls.levels ?? []).map((level, index) => ({
+            index,
+            label: level.height ? `${level.height}p` : `${Math.round((level.bitrate || 0) / 1000)}k`,
+          })),
+        )
+        setQualityLevel(hls.currentLevel ?? -1)
+      })
+      hls.on(HlsClass.Events.LEVEL_SWITCHED, (_event, data) => {
+        setQualityLevel(data.level ?? -1)
+      })
+      hls.on(HlsClass.Events.ERROR, (_event, data) => {
+        if (token !== loadTokenRef.current) return
+        handleHlsError(source, data as HlsErrorData)
+      })
+      hls.loadSource(source.url)
+      hls.attachMedia(video)
+    } else {
+      setStage(kind === 'unknown' ? '类型未识别 · 按原生视频尝试' : '加载视频')
+      video.src = source.url
+      video.load()
+    }
+  }
+  loadSourceRef.current = loadSource
+
+  // 当前状态由谁发起，谁就当“时钟主”：每 4 秒发一次进度心跳；
+  // 对端只在偏差超过 0.6 秒时校准，避免频繁跳动。
+  useEffect(() => {
+    if (!state.url || state.paused || !selfPeerId || state.by !== selfPeerId) return
+    const timer = window.setInterval(() => {
+      const video = videoRef.current
+      if (!video || video.paused || !Number.isFinite(video.duration)) return
+      onEventRef.current('tick', video.currentTime, false)
+    }, 4000)
+    return () => window.clearInterval(timer)
+  }, [state.url, state.paused, state.by, selfPeerId])
+
+  const emit = (event: SyncEvent, time: number, paused: boolean, force = false, playbackRate?: number) => {
+    // force=true 用于用户显式操作（播放/暂停/拖进度/切源/倍速）：
+    // 即使用户在远端事件应用后的保护窗口内操作，也必须广播出去。
+    if (!force && isApplying()) return
+    onEvent(event, time, paused, playbackRate)
+  }
+
+  const revealControls = () => {
+    setControlsVisible(true)
+    if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current)
+    if (playing && !buffering && !reactionOpen) {
+      controlsTimerRef.current = window.setTimeout(() => setControlsVisible(false), CONTROLS_HIDE_MS)
+    }
+  }
+
+  const clearCountdown = () => {
+    if (countdownTimerRef.current !== null) {
+      window.clearInterval(countdownTimerRef.current)
+      countdownTimerRef.current = null
+    }
+    countdownActiveRef.current = false
+    setCountdown(null)
+  }
+
+  const startCountdown = (seconds: number, autoResume: boolean) => {
+    clearCountdown()
+    let left = seconds
+    setCountdown(left)
+    countdownTimerRef.current = window.setInterval(() => {
+      left -= 1
+      if (left > 0) {
+        setCountdown(left)
+        return
+      }
+      if (countdownTimerRef.current !== null) {
+        window.clearInterval(countdownTimerRef.current)
+        countdownTimerRef.current = null
+      }
+      countdownActiveRef.current = false
+      setCountdown(null)
+      if (!autoResume) return
+      const video = videoRef.current
+      if (!video) return
+      pendingPlayRef.current = true
+      void video
+        .play()
+        .then(() => emit('play', video.currentTime, false, true))
+        .catch(() => setNeedsGesture(true))
+    }, 1000)
+  }
+
+  const beginCountdown = () => {
+    if (countdownActiveRef.current) return
+    const video = videoRef.current
+    if (!video) return
+    countdownActiveRef.current = true
+    setPauseNotice(null)
+    setPartnerWait(false)
+    partnerWaitRef.current = false
+    emit('countdown', video.currentTime, true, true)
+    startCountdown(3, true)
+  }
+
+  const pushFloatingReaction = (item: FloatingReaction) => {
+    setFloatingReactions(previous => [...previous.slice(-2), item])
+    const previousTimer = reactionTimersRef.current.get(item.id)
+    if (previousTimer !== undefined) window.clearTimeout(previousTimer)
+    const timer = window.setTimeout(() => {
+      reactionTimersRef.current.delete(item.id)
+      setFloatingReactions(previous => previous.filter(reaction => reaction.id !== item.id))
+    }, 2100)
+    reactionTimersRef.current.set(item.id, timer)
+  }
+
+  const toggleReactionOpen = () => {
+    const next = !reactionOpen
+    setReactionOpen(next)
+    setControlsVisible(true)
+    if (controlsTimerRef.current !== null) {
+      window.clearTimeout(controlsTimerRef.current)
+      controlsTimerRef.current = null
+    }
+  }
+
+  const sendReaction = (kind: ReactionKind) => {
+    if (!reactionReadyRef.current) return
+    const option = REACTIONS.find(item => item.kind === kind)
+    if (!option) return
+    const payload: ReactionPayload = {
+      id: typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `r-${Date.now().toString(36)}`,
+      kind,
+      emoji: option.emoji,
+      at: Date.now(),
+    }
+    reactionReadyRef.current = false
+    setReactionReady(false)
+    if (reactionCooldownTimerRef.current !== null) window.clearTimeout(reactionCooldownTimerRef.current)
+    reactionCooldownTimerRef.current = window.setTimeout(() => {
+      reactionReadyRef.current = true
+      setReactionReady(true)
+    }, REACTION_COOLDOWN_MS)
+    onReactionRef.current?.(payload)
+    pushFloatingReaction({ ...payload, label: option.label, side: 'self' })
+    setReactionOpen(false)
+    if (typeof navigator.vibrate === 'function') navigator.vibrate(10)
+  }
+
+  useEffect(() => {
+    if (!reactionOpen) return
+    const closeOnOutside = (event: PointerEvent) => {
+      const launcher = reactionLauncherRef.current
+      if (launcher && event.target instanceof Node && launcher.contains(event.target)) return
+      setReactionOpen(false)
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      setReactionOpen(false)
+    }
+    document.addEventListener('pointerdown', closeOnOutside, true)
+    window.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutside, true)
+      window.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [reactionOpen])
+
+  useEffect(() => {
+    if (!partnerReaction || partnerReaction.id === lastPartnerReactionRef.current) return
+    lastPartnerReactionRef.current = partnerReaction.id
+    pushFloatingReaction({
+      ...partnerReaction,
+      label: reactionLabel(partnerReaction.kind),
+      side: 'partner',
+    })
+    // 对端表情只在本机渲染，不写 D1、不计数、不补发。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partnerReaction])
+
+  // 暂停礼仪：谁按的暂停、停在哪一帧，都直接显示；继续不自动恢复，走 3-2-1。
+  useEffect(() => {
+    if (!state.url) {
+      setPauseNotice(null)
+      return
+    }
+    if (state.event === 'pause' && state.paused) {
+      clearCountdown()
+      setPauseNotice({
+        remote: Boolean(state.by && selfPeerId && state.by !== selfPeerId),
+        time: state.time,
+      })
+      return
+    }
+    if (state.event === 'countdown') {
+      setPauseNotice(null)
+      return
+    }
+    if (state.event === 'play' || state.event === 'load' || state.event === 'sourceChange' || !state.paused) {
+      setPauseNotice(null)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.event, state.paused, state.time, state.by, state.seq, state.url, selfPeerId])
+
+  // 控制条只在播放时自动隐藏；用户一动鼠标 / 触摸 / 聚焦就重新出现。
+  useEffect(() => {
+    if (controlsTimerRef.current !== null) {
+      window.clearTimeout(controlsTimerRef.current)
+      controlsTimerRef.current = null
+    }
+    if (playing && !buffering && !reactionOpen) {
+      setControlsVisible(true)
+      controlsTimerRef.current = window.setTimeout(() => setControlsVisible(false), CONTROLS_HIDE_MS)
+    } else {
+      setControlsVisible(true)
+    }
+    return () => {
+      if (controlsTimerRef.current !== null) {
+        window.clearTimeout(controlsTimerRef.current)
+        controlsTimerRef.current = null
+      }
+    }
+  }, [playing, buffering, state.url, reactionOpen])
+
+  const requestWakeLock = async () => {
+    const wakeLock = (navigator as WakeLockNavigator).wakeLock
+    if (!wakeLock || document.visibilityState !== 'visible' || wakeLockRef.current) return
+    try {
+      wakeLockRef.current = await wakeLock.request('screen')
+    } catch {
+      wakeLockRef.current = null
+    }
+  }
+
+  const releaseWakeLock = async () => {
+    const current = wakeLockRef.current
+    wakeLockRef.current = null
+    if (!current) return
+    try {
+      await current.release()
+    } catch {
+      /* 浏览器可能已自动释放 */
+    }
+  }
+
+  useEffect(() => {
+    if (playing && state.url) void requestWakeLock()
+    else void releaseWakeLock()
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && playing && state.url) void requestWakeLock()
+      else void releaseWakeLock()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      void releaseWakeLock()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, state.url])
+
+  // 对端连续缓冲超过 2 秒：先把本机停在同一帧，等 TA 好了再进入 3-2-1。
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video || !state.url) return
+    if (partnerBuffering) {
+      if (partnerWaitTimerRef.current !== null) return
+      partnerWaitTimerRef.current = window.setTimeout(() => {
+        partnerWaitTimerRef.current = null
+        const current = videoRef.current
+        if (!current || current.paused) return
+        partnerWaitRef.current = true
+        partnerWaitAutoResumeRef.current = true
+        pendingPlayRef.current = false
+        setPartnerWait(true)
+        current.pause()
+        emit('pause', current.currentTime, true, true)
+      }, BUFFER_WAIT_MS)
+      return
+    }
+
+    if (partnerWaitTimerRef.current !== null) {
+      window.clearTimeout(partnerWaitTimerRef.current)
+      partnerWaitTimerRef.current = null
+    }
+    if (!partnerWaitRef.current) return
+    partnerWaitRef.current = false
+    setPartnerWait(false)
+    const shouldResume = partnerWaitAutoResumeRef.current
+    partnerWaitAutoResumeRef.current = false
+    if (shouldResume) beginCountdown()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partnerBuffering, state.url])
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video || !state.url) {
+      loadedKeyRef.current = ''
+      currentSourceRef.current = null
+      overrideSourceRef.current = null
+      lastRoomSourceKeyRef.current = ''
+      return
+    }
+
+    const roomKey = `${state.filmId}|${state.sourceId}|${state.url}`
+    const explicitSourceEvent = state.event === 'load' || state.event === 'sourceChange'
+    const roomSourceChanged = roomKey !== lastRoomSourceKeyRef.current
+
+    // 对方或本机只发 play/pause/seek/tick/playbackRate 时，不重新加载片源。
+    if (!explicitSourceEvent && !roomSourceChanged) return
+
+    lastRoomSourceKeyRef.current = roomKey
+    overrideSourceRef.current = null
+
+    const source = resolveSource(sourcesRef.current, state)
+    if (!source) return
+    const key = `${source.id}:${source.url}`
+
+    // 显式重新加载同一片源：只应用共享时间/播放意图，不销毁 HLS。
+    if (loadedKeyRef.current === key) {
+      lastSeqRef.current = state.seq
+      lastRemoteActorRef.current = state.by
+      applyingUntilRef.current = Date.now() + 1600
+      const resumeTime = Math.max(0, state.time)
+      pendingTimeRef.current = resumeTime
+      pendingSetAtRef.current = Date.now()
+      pendingPlayRef.current = !state.paused
+      setNeedsGesture(false)
+      setCurrentTime(resumeTime)
+      if (Number.isFinite(video.duration)) {
+        video.currentTime = resumeTime
+        if (state.paused) video.pause()
+        else void video.play().catch(() => setNeedsGesture(true))
+      }
+      return
+    }
+
+    loadedKeyRef.current = key
+    currentSourceRef.current = source
+    lastSeqRef.current = state.seq
+    lastRemoteActorRef.current = state.by
+    destroyHls()
+    clearRetry()
+    applyingUntilRef.current = Date.now() + 1600
+    const resumeTime = Math.max(0, state.time)
+    pendingTimeRef.current = resumeTime
+    pendingSetAtRef.current = Date.now()
+    pendingPlayRef.current = !state.paused
+    setNeedsGesture(false)
+    setCurrentTime(resumeTime)
+    setDuration(0)
+    setPlaying(false)
+    void loadSource(source, { resumeTime, play: !state.paused })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.url, state.sourceId, state.filmId, state.event, state.seq])
+
+  // 应用远端事件。只处理非本人写入、且序号更新的状态
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video || !state.url || state.event === 'idle') return
+    if (state.by && selfPeerId && state.by === selfPeerId) return
+    // seq 只在同一个 actor 内单调；不同 actor 的 seq 会撞号，不能跨 actor 直接丢弃。
+    // 跨 actor 的先后已经由 useRoom 的 (clock, actor) 全序裁决。
+    if (state.by === lastRemoteActorRef.current && state.seq <= lastSeqRef.current) return
+    lastRemoteActorRef.current = state.by
+    lastSeqRef.current = state.seq
+
+    applyingUntilRef.current = Date.now() + 1600
+    const target = Math.max(0, state.time)
+
+    if (state.event === 'countdown') {
+      setPauseNotice(null)
+      setPartnerWait(false)
+      partnerWaitRef.current = false
+      partnerWaitAutoResumeRef.current = false
+      startCountdown(3, false)
+      return
+    }
+
+    if (countdownTimerRef.current !== null) clearCountdown()
+
+    if (state.event === 'load' || state.event === 'sourceChange') {
+      pendingTimeRef.current = state.event === 'load' ? 0 : state.time
+      pendingSetAtRef.current = Date.now()
+      pendingPlayRef.current = !state.paused
+      video.pause()
+      if (Number.isFinite(video.duration)) video.currentTime = state.event === 'load' ? 0 : state.time
+      setCurrentTime(state.event === 'load' ? 0 : state.time)
+      return
+    }
+
+    if (state.event === 'playbackRate') {
+      const nextRate = Number(state.playbackRate) || 1
+      video.playbackRate = nextRate
+      return
+    }
+
+    // 直播流（duration = Infinity）没有可拖动的进度，只同步播放 / 暂停
+    if (!Number.isFinite(video.duration)) {
+      if (state.paused) video.pause()
+      else void video.play().catch(() => setNeedsGesture(true))
+      return
+    }
+
+    if (video.readyState < 1) {
+      pendingTimeRef.current = target
+      pendingSetAtRef.current = Date.now()
+      pendingPlayRef.current = !state.paused
+      return
+    }
+
+    if (state.event === 'tick') {
+      if (!video.paused && Math.abs(video.currentTime - target) > 0.6) {
+        video.currentTime = target
+        setCurrentTime(target)
+      }
+      return
+    }
+
+    if (state.event === 'pause') {
+      video.pause()
+      if (Math.abs(video.currentTime - state.time) > 0.4) video.currentTime = state.time
+      setCurrentTime(state.time)
+      return
+    }
+
+    if (Math.abs(video.currentTime - target) > 0.4) {
+      video.currentTime = target
+      setCurrentTime(target)
+    }
+
+    if (!state.paused) {
+      void video.play().catch(() => setNeedsGesture(true))
+    } else {
+      video.pause()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.seq, state.event, state.url, state.by, selfPeerId])
+
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video) return
+    const rate = Number(state.playbackRate) || 1
+    if (Math.abs(video.playbackRate - rate) > 0.01) video.playbackRate = rate
+  }, [state.playbackRate, state.url])
+
+  useEffect(() => {
+    return () => {
+      destroyHls()
+      clearRetry()
+      if (failoverNoticeTimerRef.current !== null) window.clearTimeout(failoverNoticeTimerRef.current)
+    }
+  }, [])
+
+  const handleLoadedMetadata = () => {
+    const video = videoRef.current
+    if (!video) return
+    setLoadError('')
+    setStage('可以播放')
+    setDuration(video.duration || 0)
+    const rate = Number(state.playbackRate) || 1
+    video.playbackRate = rate
+    const source = currentSourceRef.current
+
+    if (source) reportHealth(source, true, { stage: 'ready' })
+    onPresenceRef.current?.({
+      ready: true,
+      buffering: false,
+      filmId: state.filmId,
+      sourceId: source?.id,
+    })
+
+    // 直播流：没有固定进度可恢复，直接按播放意图起播
+    if (!Number.isFinite(video.duration)) {
+      pendingTimeRef.current = null
+      if (pendingPlayRef.current) {
+        pendingPlayRef.current = false
+        void video.play().catch(() => setNeedsGesture(true))
+      }
+      return
+    }
+
+    const pending = pendingTimeRef.current
+    if (pending !== null) {
+      const elapsed = pendingPlayRef.current ? (Date.now() - pendingSetAtRef.current) / 1000 : 0
+      const target = pending + Math.max(0, elapsed)
+      const max = Number.isFinite(video.duration) ? video.duration : target
+      video.currentTime = Math.min(Math.max(0, target), max)
+      pendingTimeRef.current = null
+      setCurrentTime(video.currentTime)
+    }
+
+    if (pendingPlayRef.current) {
+      pendingPlayRef.current = false
+      void video.play().catch(() => setNeedsGesture(true))
+    }
+  }
+
+  const handleNativeError = () => {
+    const video = videoRef.current
+    if (!video) return
+    const source = currentSourceRef.current
+    if (!source) return
+    const diagnostic = nativeError(video.error?.code)
+    pushDiagnostic(source, diagnostic)
+    if (video.error?.code === 2) scheduleRetry(source, diagnostic)
+    else failover(source, diagnostic)
+  }
+
+  const retryCurrent = () => {
+    const source = currentSourceRef.current
+    const video = videoRef.current
+    if (!source || !video) return
+    failureDoneRef.current = false
+    retryCountRef.current = 0
+    setLoadError('')
+    void loadSource(source, {
+      resumeTime: video.currentTime,
+      play: !video.paused,
+      override: overrideSourceRef.current?.id === source.id,
+    })
+  }
+
+  const toggle = () => {
+    const video = videoRef.current
+    if (!video) return
+    if (countdownActiveRef.current) {
+      clearCountdown()
+      pendingPlayRef.current = false
+      emit('pause', video.currentTime, true, true)
+      return
+    }
+    if (partnerWaitRef.current && partnerBuffering) return
+    if (video.paused) {
+      beginCountdown()
+    } else {
+      pendingPlayRef.current = false
+      clearCountdown()
+      video.pause()
+      emit('pause', video.currentTime, true, true)
+    }
+  }
+
+  const commitSeek = () => {
+    const video = videoRef.current
+    if (!video) return
+    setScrubbing(null)
+    onLocalTimeRef.current?.(video.currentTime, video.duration)
+    emit('seek', video.currentTime, video.paused, true)
+  }
+
+  const handleTimeUpdate = () => {
+    const video = videoRef.current
+    if (!video) return
+    if (scrubbing !== null) return
+    if (Math.abs(video.currentTime - lastTimeUiRef.current) < 0.25) return
+    lastTimeUiRef.current = video.currentTime
+    onLocalTimeRef.current?.(video.currentTime, video.duration)
+    setCurrentTime(video.currentTime)
+  }
+
+  const toggleMute = () => {
+    const video = videoRef.current
+    if (!video) return
+    video.muted = !video.muted
+    setMuted(video.muted)
+    persistAudioPref()
+  }
+
+  const toggleFullscreen = () => {
+    const shell = shellRef.current
+    const video = videoRef.current as (HTMLVideoElement & {
+      webkitEnterFullscreen?: () => void
+    }) | null
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null
+      webkitExitFullscreen?: () => void
+    }
+
+    if (document.fullscreenElement) {
+      void document.exitFullscreen()
+      return
+    }
+    if (doc.webkitFullscreenElement) {
+      doc.webkitExitFullscreen?.()
+      return
+    }
+
+    if (shell?.requestFullscreen) {
+      void shell.requestFullscreen().catch(() => {
+        video?.webkitEnterFullscreen?.()
+      })
+      return
+    }
+    video?.webkitEnterFullscreen?.()
+  }
+
+  const togglePictureInPicture = () => {
+    const video = videoRef.current
+    if (!video || !document.pictureInPictureEnabled) return
+    if (document.pictureInPictureElement) {
+      void document.exitPictureInPicture().catch(() => undefined)
+    } else {
+      void video.requestPictureInPicture().catch(() => undefined)
+    }
+  }
+
+  const changeRate = (rate: number) => {
+    const video = videoRef.current
+    if (!video) return
+    video.playbackRate = rate
+    emit('playbackRate', video.currentTime, video.paused, true, rate)
+  }
+
+  const changeQuality = (level: number) => {
+    const hls = hlsRef.current
+    if (!hls) return
+    hls.currentLevel = level
+    setQualityLevel(level)
+  }
+
+  // 音量拖动会高频触发，写库做 400ms 去抖。
+  const persistAudioPref = () => {
+    if (audioPrefTimerRef.current !== null) window.clearTimeout(audioPrefTimerRef.current)
+    audioPrefTimerRef.current = window.setTimeout(() => {
+      audioPrefTimerRef.current = null
+      const video = videoRef.current
+      if (!video) return
+      const pref: AudioPref = { volume: video.volume, muted: video.muted }
+      void saveSetting(AUDIO_PREF_KEY, pref).catch(() => undefined)
+    }, 400)
+  }
+
+  const changeVolume = (value: number) => {
+    const video = videoRef.current
+    if (!video) return
+    const next = clamp(value, 0, 1)
+    video.volume = next
+    if (next > 0 && video.muted) video.muted = false
+    setVolume(next)
+    setMuted(video.muted)
+    persistAudioPref()
+  }
+
+  const nudgeVolume = (delta: number) => {
+    const video = videoRef.current
+    if (!video) return
+    changeVolume(video.volume + delta)
+  }
+
+  const seekBy = (delta: number) => {
+    const video = videoRef.current
+    if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return
+    const next = clamp(video.currentTime + delta, 0, video.duration)
+    video.currentTime = next
+    lastTimeUiRef.current = next
+    setCurrentTime(next)
+    emit('seek', next, video.paused, true)
+  }
+
+  // 点击画面只唤回控制条，不再切换播放/暂停；暂停只由控制条按钮或快捷键触发。
+  // 双击画面仍保留全屏手势，方便桌面端快速放大。
+  const handleVideoDoubleClick = () => {
+    toggleFullscreen()
+  }
+
+  useEffect(() => {
+    actionsRef.current = { toggle, seekBy, nudgeVolume, toggleMute, toggleFullscreen, react: sendReaction }
+  })
+
+  useEffect(() => {
+    return () => {
+      if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current)
+      if (countdownTimerRef.current !== null) window.clearInterval(countdownTimerRef.current)
+      if (reactionCooldownTimerRef.current !== null) window.clearTimeout(reactionCooldownTimerRef.current)
+      if (partnerWaitTimerRef.current !== null) window.clearTimeout(partnerWaitTimerRef.current)
+      for (const timer of reactionTimersRef.current.values()) window.clearTimeout(timer)
+      reactionTimersRef.current.clear()
+    }
+  }, [])
+
+  const progress = duration > 0 ? (scrubbing ?? currentTime) : 0
+  const isEmpty = !state.url
+  const isLive = !Number.isFinite(duration)
+  const currentSource = currentSourceRef.current
+  const sourceCount = Math.max(sources.length, 1)
+
+  return (
+    <div
+      className={`player-shell${isEmpty ? ' is-empty' : ''}${!controlsVisible && !isEmpty ? ' is-controls-hidden' : ''}`}
+      ref={shellRef}
+      onPointerMove={revealControls}
+      onPointerDown={revealControls}
+      onFocusCapture={revealControls}
+    >
+      <video
+        ref={videoRef}
+        className="player-video"
+        playsInline
+        preload="metadata"
+        poster={poster}
+        onLoadedMetadata={handleLoadedMetadata}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onWaiting={() => {
+          setBuffering(true)
+          onPresenceRef.current?.({
+            buffering: true,
+            ready: false,
+            filmId: state.filmId,
+            sourceId: currentSourceRef.current?.id,
+          })
+        }}
+        onCanPlay={() => setBuffering(false)}
+        onPlaying={() => {
+          setBuffering(false)
+          setPlaying(true)
+          onPresenceRef.current?.({
+            ready: true,
+            buffering: false,
+            filmId: state.filmId,
+            sourceId: currentSourceRef.current?.id,
+          })
+        }}
+        onError={handleNativeError}
+        onTimeUpdate={handleTimeUpdate}
+        onDoubleClick={handleVideoDoubleClick}
+        onEnded={() => {
+          setPlaying(false)
+          emit('pause', videoRef.current?.duration ?? 0, true)
+        }}
+        onVolumeChange={() => {
+          const video = videoRef.current
+          if (!video) return
+          setMuted(video.muted)
+          setVolume(video.volume)
+        }}
+      />
+
+      {isEmpty && (
+        <div className="player-empty">
+          <div className="empty-orbit" aria-hidden="true">
+            <span />
+            <span />
+          </div>
+          <strong>选一部片，开始一起看</strong>
+          <p>房码已经建好。下面片库里的片子会同时出现在两个人的屏幕上。</p>
+        </div>
+      )}
+
+      {!isEmpty && !loadError && partnerWait && (
+        <div className="player-wait-veil" role="status" aria-live="polite">
+          <strong>等 TA 一下</strong>
+          <em>她在缓冲，马上继续</em>
+        </div>
+      )}
+
+      {!isEmpty && !loadError && countdown !== null && (
+        <div className="countdown-veil" role="status" aria-live="polite">
+          <strong>{countdown}</strong>
+          <em>一起继续</em>
+        </div>
+      )}
+
+      {!isEmpty && !loadError && pauseNotice && countdown === null && !partnerWait && (
+        <div className="pause-veil" role="status" aria-live="polite">
+          <strong>{pauseNotice.remote ? 'TA 暂停了' : '已暂停'} · {formatTime(pauseNotice.time)}</strong>
+          <em>按空格或点播放继续</em>
+        </div>
+      )}
+
+      {!isEmpty && floatingReactions.length > 0 && (
+        <div className="reaction-layer" aria-live="polite">
+          {floatingReactions.map(item => (
+            <span key={item.id} className={`reaction-bubble is-${item.side}`}>
+              <b>{item.emoji}</b>
+              <small>{item.side === 'partner' ? 'TA ' : ''}{item.label}</small>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {needsGesture && !isEmpty && (
+        <button className="gesture-btn" type="button" onClick={() => {
+          setNeedsGesture(false)
+          const video = videoRef.current
+          if (!video) return
+          void video
+            .play()
+            .then(() => emit('play', video.currentTime, false, true))
+            .catch(() => setNeedsGesture(true))
+        }}>
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+            <path d="M8 5v14l11-7z" fill="currentColor" />
+          </svg>
+          点击继续播放
+        </button>
+      )}
+
+      {failoverNotice && !isEmpty && (
+        <div className="player-toast">{failoverNotice}</div>
+      )}
+
+      {loadError && !isEmpty && (
+        <div className="player-error">
+          <strong>这个片源没加载成功</strong>
+          <p>{loadError}</p>
+          {diagnostics.length > 0 && (
+            <div className="diagnostic-list">
+              {diagnostics.slice(-3).map((item, index) => (
+                <span key={`${item.at}-${index}`}>
+                  {item.stage}{item.httpStatus ? ` HTTP ${item.httpStatus}` : ''} · {item.reason}
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="player-error-actions">
+            <button type="button" onClick={retryCurrent}>重试当前源</button>
+            <a href={state.url} target="_blank" rel="noreferrer">在新标签打开直链</a>
+          </div>
+          <span className="player-error-meta">
+            已尝试 {Math.min(sourceIndexRef.current + 1, sourceCount)} / {sourceCount} 个片源
+            {stage ? ` · ${stage}` : ''}
+          </span>
+        </div>
+      )}
+
+      {!isEmpty && (
+        <div className={`player-controls${controlsVisible ? ' is-visible' : ''}`}>
+          <button
+            className="control-btn"
+            type="button"
+            onClick={toggle}
+            aria-label={playing ? '暂停' : '播放'}
+            aria-keyshortcuts="Space"
+            title={playing ? '暂停（空格）' : '播放（空格）'}
+          >
+            {playing ? (
+              <svg viewBox="0 0 24 24" width="20" height="20"><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor" /></svg>
+            ) : (
+              <svg viewBox="0 0 24 24" width="20" height="20"><path d="M8 5v14l11-7z" fill="currentColor" /></svg>
+            )}
+          </button>
+
+          {isLive ? (
+            <span className="live-pill"><i />LIVE {buffering && <em>缓冲中</em>}</span>
+          ) : (
+            <>
+              <span className="time-label">{formatTime(progress)}</span>
+
+              <input
+                className="seek-bar"
+                type="range"
+                min={0}
+                max={Math.max(duration, 0.1)}
+                step={0.1}
+                value={Math.min(progress, Math.max(duration, 0.1))}
+                onChange={event => {
+                  const value = Number(event.target.value)
+                  setScrubbing(value)
+                  if (videoRef.current) videoRef.current.currentTime = value
+                }}
+                onPointerUp={commitSeek}
+                onKeyUp={commitSeek}
+                onTouchEnd={commitSeek}
+                aria-label="播放进度"
+              />
+
+              <span className="time-label">{formatTime(duration)}</span>
+            </>
+          )}
+
+          {buffering && !isLive && <span className="buffering-pill">缓冲中</span>}
+
+          <select
+            className="rate-select"
+            value={String(state.playbackRate || 1)}
+            onChange={event => changeRate(Number(event.target.value))}
+            aria-label="播放倍速"
+          >
+            {[0.5, 0.75, 1, 1.25, 1.5, 2].map(rate => (
+              <option key={rate} value={rate}>{rate}x</option>
+            ))}
+          </select>
+
+          {qualityLevels.length > 1 && (
+            <select
+              className="rate-select quality-select"
+              value={qualityLevel}
+              onChange={event => changeQuality(Number(event.target.value))}
+              aria-label="清晰度"
+            >
+              <option value={-1}>自动</option>
+              {qualityLevels.map(level => (
+                <option key={level.index} value={level.index}>{level.label}</option>
+              ))}
+            </select>
+          )}
+
+          {document.pictureInPictureEnabled && (
+            <button className="control-btn small" type="button" onClick={togglePictureInPicture} aria-label="画中画">
+              <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 5h16v11H4zM9 10h9v4H9z" fill="none" stroke="currentColor" strokeWidth="1.7" /></svg>
+            </button>
+          )}
+
+          <input
+            className="volume-bar"
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={volume}
+            onChange={event => changeVolume(Number(event.target.value))}
+            aria-label="音量"
+          />
+
+          <button
+            className="control-btn small mute-btn"
+            type="button"
+            onClick={toggleMute}
+            aria-label={muted ? '取消静音' : '静音'}
+            aria-keyshortcuts="M"
+            title={muted ? '取消静音（M）' : '静音（M）'}
+          >
+            {muted ? (
+              <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9v6h4l5 4V5L8 9H4zm12.5 3 2.5 2.5-1 1L15.5 13 13 15.5l-1-1L14.5 12 12 9.5l1-1L15.5 11l2.5-2.5 1 1z" fill="currentColor" /></svg>
+            ) : (
+              <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9v6h4l5 4V5L8 9H4zm11.5-1.5a6 6 0 0 1 0 9l-1-1a4.5 4.5 0 0 0 0-7z" fill="currentColor" /></svg>
+            )}
+          </button>
+
+          <div className="reaction-launcher" ref={reactionLauncherRef}>
+            <button
+              className={`control-btn small reaction-trigger${reactionOpen ? ' is-open' : ''}`}
+              type="button"
+              onClick={toggleReactionOpen}
+              aria-label="表情"
+              aria-haspopup="true"
+              aria-expanded={reactionOpen}
+              aria-controls="player-reaction-menu"
+              title="表情（1 / 2 / 3）"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
+                <circle cx="9.2" cy="10.2" r="1.15" fill="currentColor" />
+                <circle cx="14.8" cy="10.2" r="1.15" fill="currentColor" />
+                <path d="M8.4 14.1c.95 1.3 2.1 2 3.6 2s2.65-.7 3.6-2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </button>
+            {reactionOpen && (
+              <div className="reaction-popover" id="player-reaction-menu" role="group" aria-label="选择表情">
+                {REACTIONS.map((item, index) => (
+                  <button
+                    key={item.kind}
+                    className="reaction-option"
+                    type="button"
+                    onClick={() => sendReaction(item.kind)}
+                    disabled={!reactionReady}
+                    aria-label={`${item.label}，发给 TA（快捷键 ${index + 1}）`}
+                    title={`${item.label}（${index + 1}）`}
+                  >
+                    <span aria-hidden="true">{item.emoji}</span>
+                    <em>{item.label}</em>
+                    <kbd>{index + 1}</kbd>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            className="control-btn small fullscreen-btn"
+            type="button"
+            onClick={toggleFullscreen}
+            aria-label="全屏"
+            aria-keyshortcuts="F"
+            title="全屏（F）"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 4h6v2H6v4H4V4zm10 0h6v6h-2V6h-4V4zM4 14h2v4h4v2H4v-6zm14 0h2v6h-6v-2h4v-4z" fill="currentColor" /></svg>
+          </button>
+        </div>
+      )}
+      {!isEmpty && currentSource && (
+        <span className="player-source-label">{currentSource.name}</span>
+      )}
+    </div>
+  )
+}

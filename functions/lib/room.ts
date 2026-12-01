@@ -1,0 +1,306 @@
+/**
+ * 房间同步中转：用 Cloudflare D1 保存极小的播放状态，不涉及 WebRTC / TURN / 信令。
+ *
+ * 这是本项目的“最后一公里”方案：视频仍由各自浏览器直接拉流，只有
+ * 播放/暂停/进度这类 < 8KB 的状态通过 HTTPS 在双端之间同步。
+ * 严格 NAT、企业防火墙、代理、VPN 都不会影响它，因为双方只需要能打开本站。
+ */
+
+export type RoomStatement = {
+  bind: (...values: unknown[]) => RoomStatement
+  first: <T = unknown>() => Promise<T | null>
+  run: () => Promise<{ success?: boolean }>
+  all: <T = unknown>() => Promise<{ results?: T[] }>
+}
+
+export type RoomDatabase = {
+  prepare: (query: string) => RoomStatement
+  batch: (statements: RoomStatement[]) => Promise<unknown>
+}
+
+export type RoomEnv = {
+  ROOM_DB?: RoomDatabase
+}
+
+type RoomRow = {
+  version: number
+  state: string | null
+  updated_at: number
+}
+
+type PresenceRow = {
+  client_id: string
+  payload: string
+  updated_at: number
+}
+
+type RoomBody = {
+  clientId?: unknown
+  state?: unknown
+  presence?: unknown
+  leave?: unknown
+}
+
+type Presence = {
+  ready: boolean
+  buffering: boolean
+  filmId?: string
+  sourceId?: string
+  updatedAt: number
+}
+
+const CODE_RE = /^[A-Z0-9]{6}$/
+const CLIENT_RE = /^[A-Za-z0-9_-]{16,64}$/
+const MAX_BODY_BYTES = 24 * 1024
+const MAX_STATE_CHARS = 12 * 1024
+const PRESENCE_TTL_MS = 30_000
+const PRESENCE_KEEP_MS = 60_000
+const MAX_PEERS = 10
+
+export class RoomError extends Error {
+  status: number
+  code: string
+
+  constructor(message: string, status = 400, code = 'invalid_request') {
+    super(message)
+    this.status = status
+    this.code = code
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function cleanText(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  return trimmed.slice(0, max)
+}
+
+function normalizePresence(value: unknown, now: number): Presence {
+  if (!isRecord(value)) throw new RoomError('presence 必须是对象')
+  return {
+    ready: Boolean(value.ready),
+    buffering: Boolean(value.buffering),
+    filmId: cleanText(value.filmId, 120),
+    sourceId: cleanText(value.sourceId, 120),
+    updatedAt: now,
+  }
+}
+
+type StateMeta = {
+  json: string
+  clock: number
+  actor: string
+  seq: number
+}
+
+function normalizeState(value: unknown): StateMeta | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) throw new RoomError('state 必须是对象')
+  let serialized: string
+  try {
+    serialized = JSON.stringify(value)
+  } catch {
+    throw new RoomError('state 无法序列化')
+  }
+  if (serialized.length > MAX_STATE_CHARS) throw new RoomError('state 过大', 413, 'state_too_large')
+  return {
+    json: serialized,
+    clock: Number(value.clock) || 0,
+    actor: cleanText(value.by, 64) ?? '',
+    seq: Number(value.seq) || 0,
+  }
+}
+
+async function readBody(request: Request): Promise<RoomBody> {
+  const text = await request.text()
+  if (!text) return {}
+  if (text.length > MAX_BODY_BYTES) throw new RoomError('请求体过大', 413, 'body_too_large')
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (!isRecord(parsed)) throw new RoomError('请求体必须是 JSON 对象')
+    return parsed as RoomBody
+  } catch (error) {
+    if (error instanceof RoomError) throw error
+    throw new RoomError('请求体不是合法 JSON')
+  }
+}
+
+function requireClientId(value: unknown): string {
+  if (typeof value !== 'string' || !CLIENT_RE.test(value)) {
+    throw new RoomError('clientId 无效', 400, 'invalid_client')
+  }
+  return value
+}
+
+function parseState(row: RoomRow | null): unknown {
+  if (!row?.state) return null
+  try {
+    return JSON.parse(row.state) as unknown
+  } catch {
+    return null
+  }
+}
+
+function parsePresence(row: PresenceRow): Presence | null {
+  try {
+    const parsed: unknown = JSON.parse(row.payload)
+    if (!isRecord(parsed)) return null
+    return {
+      ready: Boolean(parsed.ready),
+      buffering: Boolean(parsed.buffering),
+      filmId: cleanText(parsed.filmId, 120),
+      sourceId: cleanText(parsed.sourceId, 120),
+      updatedAt: Number(parsed.updatedAt) || row.updated_at,
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function handleRoomRequest(
+  request: Request,
+  env: RoomEnv,
+  code: string,
+  url: URL,
+): Promise<{ status: number; body: unknown }> {
+  if (!CODE_RE.test(code)) {
+    return { status: 400, body: { error: '房码格式无效', code: 'invalid_room_code' } }
+  }
+  const db = env.ROOM_DB
+  if (!db) {
+    return { status: 503, body: { error: '房间中转未配置', code: 'room_relay_unavailable' } }
+  }
+
+  const now = Date.now()
+
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    const since = Number(url.searchParams.get('since') ?? '0') || 0
+    const room = await db
+      .prepare('SELECT version, state, updated_at FROM rooms WHERE code = ?')
+      .bind(code)
+      .first<RoomRow>()
+    const presenceRows = await db
+      .prepare(
+        'SELECT client_id, payload, updated_at FROM presence WHERE code = ? AND updated_at >= ? ORDER BY updated_at DESC LIMIT ?',
+      )
+      .bind(code, now - PRESENCE_TTL_MS, MAX_PEERS)
+      .all<PresenceRow>()
+
+    const presence: Record<string, Presence> = {}
+    for (const row of presenceRows.results ?? []) {
+      const payload = parsePresence(row)
+      if (payload) presence[row.client_id] = payload
+    }
+
+    const version = Number(room?.version) || 0
+    return {
+      status: 200,
+      body: {
+        version,
+        // 没有新版本就不重复下发完整状态，减少移动网络的轮询体积。
+        state: room && version > since ? parseState(room) : null,
+        updatedAt: Number(room?.updated_at) || 0,
+        presence,
+      },
+    }
+  }
+
+  if (request.method !== 'POST') {
+    return { status: 405, body: { error: '只支持 GET / POST', code: 'method_not_allowed' } }
+  }
+
+  const body = await readBody(request)
+  const clientId = requireClientId(body.clientId)
+  const state = normalizeState(body.state)
+  const presence = body.presence === undefined ? undefined : normalizePresence(body.presence, now)
+  const leave = Boolean(body.leave)
+
+  // 双人房间的硬上限：第三个客户端不能把双方的状态通道挤掉。
+  // 只统计 TTL 内的心跳；同一 clientId 重连/刷新始终放行。
+  const activePeers = await db
+    .prepare('SELECT client_id FROM presence WHERE code = ? AND updated_at >= ? LIMIT 3')
+    .bind(code, now - PRESENCE_TTL_MS)
+    .all<{ client_id: string }>()
+  const activeIds = (activePeers.results ?? []).map(row => row.client_id)
+  if (!leave && !activeIds.includes(clientId) && activeIds.length >= 2) {
+    return { status: 409, body: { error: '房间已满，最多 2 人', code: 'room_full' } }
+  }
+
+  const statements: RoomStatement[] = []
+
+  // 清理同一房间内已过期的心跳，避免 D1 表无限增长。
+  statements.push(
+    db
+      .prepare('DELETE FROM presence WHERE code = ? AND updated_at < ?')
+      .bind(code, now - PRESENCE_KEEP_MS),
+  )
+
+  if (state !== undefined) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO rooms (code, version, state, clock, actor, seq, updated_at)
+           VALUES (?, 1, ?, ?, ?, ?, ?)
+           ON CONFLICT(code) DO UPDATE SET
+             version = rooms.version + 1,
+             state = excluded.state,
+             clock = excluded.clock,
+             actor = excluded.actor,
+             seq = excluded.seq,
+             updated_at = excluded.updated_at
+           WHERE excluded.clock > rooms.clock
+              OR (excluded.clock = rooms.clock AND excluded.actor > rooms.actor)
+              OR (excluded.clock = rooms.clock AND excluded.actor = rooms.actor AND excluded.seq > rooms.seq)`,
+        )
+        .bind(code, state.json, state.clock, state.actor, state.seq, now),
+    )
+  } else {
+    // 仅心跳/进房时创建房间，不推进版本。
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO rooms (code, version, state, updated_at)
+           VALUES (?, 0, NULL, ?)
+           ON CONFLICT(code) DO UPDATE SET updated_at = excluded.updated_at`,
+        )
+        .bind(code, now),
+    )
+  }
+
+  if (leave) {
+    statements.push(db.prepare('DELETE FROM presence WHERE code = ? AND client_id = ?').bind(code, clientId))
+  } else if (presence) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO presence (code, client_id, payload, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(code, client_id) DO UPDATE SET
+             payload = excluded.payload,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(code, clientId, JSON.stringify(presence), now),
+    )
+  }
+
+  await db.batch(statements)
+
+  const room = await db
+    .prepare('SELECT version, state, updated_at FROM rooms WHERE code = ?')
+    .bind(code)
+    .first<RoomRow>()
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      version: Number(room?.version) || 0,
+      state: parseState(room),
+      updatedAt: Number(room?.updated_at) || now,
+    },
+  }
+}

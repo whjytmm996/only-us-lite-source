@@ -1,0 +1,199 @@
+import { CatalogError, detailTmdb, searchTmdb, trendingTmdb, type CatalogEnv } from '../lib/tmdb'
+import type { CatalogMediaType } from '../../src/lib/catalog'
+import { handleRoomRequest, RoomError, type RoomEnv } from '../lib/room'
+import { searchCms } from '../lib/cms'
+import { hlsSecret, proxyHls, type HlsEnv } from '../lib/hls'
+import {
+  CloudError,
+  createCloudLibrary,
+  handleCloudLibraryRequest,
+  type CloudEnv,
+} from '../lib/cloud-library'
+
+type Ctx = {
+  request: Request
+  env: CatalogEnv & RoomEnv & CloudEnv & HlsEnv & { ROOM_WS?: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } } }
+  waitUntil: (promise: Promise<unknown>) => void
+}
+
+const CACHE_TTL = 300
+
+function json(body: unknown, init: ResponseInit = {}): Response {
+  return new Response(JSON.stringify(body), {
+    ...init,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...(init.headers ?? {}),
+    },
+  })
+}
+
+function fail(error: unknown): Response {
+  if (error instanceof CatalogError) {
+    return json({ error: error.message, code: error.code }, { status: error.status })
+  }
+  return json(
+    { error: error instanceof Error ? error.message : '聚合 API 内部错误', code: 'internal_error' },
+    { status: 500 },
+  )
+}
+
+async function cachedJson(ctx: Ctx, url: URL, producer: () => Promise<unknown>, ttl = CACHE_TTL): Promise<Response> {
+  const cacheKey = new Request(url.toString(), { method: 'GET' })
+  const cache = typeof caches !== 'undefined' ? caches.default : undefined
+  if (cache) {
+    const hit = await cache.match(cacheKey)
+    if (hit) {
+      const response = new Response(hit.body, hit)
+      response.headers.set('x-catalog-cache', 'hit')
+      return response
+    }
+  }
+
+  const data = await producer()
+  const response = json(data, {
+    headers: {
+      'cache-control': `public, max-age=${ttl}, s-maxage=${ttl}`,
+      'x-catalog-cache': 'miss',
+    },
+  })
+  if (cache) ctx.waitUntil(cache.put(cacheKey, response.clone()))
+  return response
+}
+
+export async function onRequest(ctx: Ctx): Promise<Response> {
+  const url = new URL(ctx.request.url)
+  const path = url.pathname.replace(/^\/api/, '') || '/'
+  const method = ctx.request.method
+
+  try {
+    const isRoom = /^\/room\/[A-Z0-9]{6}$/.test(path)
+    const isLibraryRoot = path === '/library'
+    const isLibraryItem = /^\/library\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(path)
+    if (method !== 'GET' && method !== 'HEAD' && !isRoom && !isLibraryRoot && !isLibraryItem) {
+      return json({ error: '只支持 GET / HEAD / POST / PUT', code: 'method_not_allowed' }, { status: 405 })
+    }
+
+    if (path === '/health') {
+      return json({
+        ok: true,
+        tmdbConfigured: Boolean(ctx.env.TMDB_API_KEY || ctx.env.TMDB_BEARER_TOKEN || ctx.env.CATALOG_MOCK === '1'),
+        mock: ctx.env.CATALOG_MOCK === '1',
+        region: ctx.env.DEFAULT_REGION ?? 'CN',
+        roomRelayConfigured: Boolean(ctx.env.ROOM_DB),
+        roomSocketConfigured: Boolean(ctx.env.ROOM_WS),
+        cloudLibraryConfigured: Boolean(ctx.env.ROOM_DB),
+        hlsSigned: Boolean(hlsSecret(ctx.env)),
+      })
+    }
+
+    if (path === '/cms/search') {
+      const query = (url.searchParams.get('wd') ?? '').trim()
+      if (!query) return json({ error: '请输入片名', code: 'invalid_query' }, { status: 400 })
+      if (query.length > 40) return json({ error: '搜索词不能超过 40 个字符', code: 'invalid_query' }, { status: 400 })
+      // 采集站慢时一次搜索要几秒：按「查询词 + 来源」缓存两分钟，重复打开同一部片秒开。
+      const origin = ctx.request.headers.get('origin') ?? ''
+      const cacheUrl = new URL(url)
+      cacheUrl.searchParams.set('o', origin)
+      return await cachedJson(ctx, cacheUrl, () => searchCms(query, ctx.env, origin || undefined), 120)
+    }
+
+    // m3u8 / 分片代理：跨域、响应头、HTTPS 页面播 HTTP 流都在这里兜住。
+    if (path === '/hls') {
+      return await proxyHls(ctx.request, url, ctx.env)
+    }
+
+    if (isLibraryRoot) {
+      try {
+        const result = await createCloudLibrary(ctx.request, ctx.env)
+        return json(result, { status: 201 })
+      } catch (error) {
+        if (error instanceof CloudError) {
+          return json({ error: error.message, code: error.code }, { status: error.status })
+        }
+        throw error
+      }
+    }
+
+    if (isLibraryItem) {
+      try {
+        const result = await handleCloudLibraryRequest(ctx.request, ctx.env, path.slice('/library/'.length))
+        return json(result.body, { status: result.status })
+      } catch (error) {
+        if (error instanceof CloudError) {
+          return json({ error: error.message, code: error.code }, { status: error.status })
+        }
+        throw error
+      }
+    }
+
+    const roomSocketPath = path.match(/^\/room\/([A-Z0-9]{6})\/ws$/)
+    if (roomSocketPath) {
+      if (!ctx.env.ROOM_WS) {
+        return json({ error: '实时通道不可用', code: 'room_socket_unavailable' }, { status: 503 })
+      }
+      const stub = ctx.env.ROOM_WS.get(ctx.env.ROOM_WS.idFromName(roomSocketPath[1]))
+      const socketUrl = new URL(ctx.request.url)
+      socketUrl.pathname = '/ws'
+      socketUrl.searchParams.set('code', roomSocketPath[1])
+      return await stub.fetch(new Request(socketUrl.toString(), ctx.request))
+    }
+
+    const roomPath = path.match(/^\/room\/([A-Z0-9]{6})$/)
+    if (roomPath) {
+      try {
+        const result = await handleRoomRequest(ctx.request, ctx.env, roomPath[1], url)
+        return json(result.body, { status: result.status })
+      } catch (error) {
+        if (error instanceof RoomError) {
+          return json({ error: error.message, code: error.code }, { status: error.status })
+        }
+        throw error
+      }
+    }
+
+    if (path === '/catalog/trending') {
+      const page = Math.min(10, Math.max(1, Number(url.searchParams.get('page') ?? '1') || 1))
+      return await cachedJson(ctx, url, () =>
+        trendingTmdb(ctx.env, url.searchParams.get('language'), page),
+      )
+    }
+
+    if (path === '/catalog/search') {
+      const query = (url.searchParams.get('q') ?? '').trim()
+      if (!query) return json({ error: '请输入片名', code: 'invalid_query' }, { status: 400 })
+      if (query.length > 80) return json({ error: '搜索词不能超过 80 个字符', code: 'invalid_query' }, { status: 400 })
+      const page = Math.min(20, Math.max(1, Number(url.searchParams.get('page') ?? '1') || 1))
+      return await cachedJson(ctx, url, () =>
+        searchTmdb(
+          ctx.env,
+          query,
+          url.searchParams.get('language'),
+          page,
+          url.searchParams.get('region'),
+        ),
+      )
+    }
+
+    const detail = path.match(/^\/catalog\/film\/(\d+)$/)
+    if (detail) {
+      const tmdbId = Number(detail[1])
+      if (!Number.isSafeInteger(tmdbId) || tmdbId <= 0) {
+        return json({ error: '影片 ID 无效', code: 'invalid_id' }, { status: 400 })
+      }
+      const mediaTypeRaw = url.searchParams.get('mediaType') ?? 'movie'
+      if (mediaTypeRaw !== 'movie' && mediaTypeRaw !== 'tv') {
+        return json({ error: 'mediaType 必须是 movie 或 tv', code: 'invalid_media_type' }, { status: 400 })
+      }
+      const mediaType: CatalogMediaType = mediaTypeRaw
+      return await cachedJson(ctx, url, () =>
+        detailTmdb(ctx.env, tmdbId, mediaType, url.searchParams.get('language'), url.searchParams.get('region')),
+      )
+    }
+
+    return json({ error: '接口不存在', code: 'not_found' }, { status: 404 })
+  } catch (error) {
+    return fail(error)
+  }
+}

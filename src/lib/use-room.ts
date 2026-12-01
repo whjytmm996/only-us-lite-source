@@ -1,0 +1,792 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { EMPTY_STATE, type ReactionPayload, type RoomState, type RoomStatus, type SyncEvent } from './types'
+
+const CLIENT_KEY = 'onlyus.lite.clientId'
+const POLL_MS = 500
+const POLL_MS_SOCKET = 350
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim() ?? ''
+const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() ?? ''
+const HEARTBEAT_MS = 5_000
+const STATE_RETRY_MS = 900
+const JOIN_RETRY_MS = 1_500
+const SOCKET_RETRY_MS = 500
+const SOCKET_RETRY_MAX_MS = 5_000
+const CLIENT_RE = /^[A-Za-z0-9_-]{16,64}$/
+
+export type PeerPresence = {
+  ready: boolean
+  buffering: boolean
+  filmId?: string
+  sourceId?: string
+  updatedAt: number
+}
+
+const EMPTY_PRESENCE: PeerPresence = {
+  ready: false,
+  buffering: false,
+  updatedAt: 0,
+}
+
+const REACTION_KINDS = new Set(['laugh', 'scared', 'heart'])
+
+function isReactionPayload(value: unknown): value is ReactionPayload {
+  if (!value || typeof value !== 'object') return false
+  const item = value as Partial<ReactionPayload>
+  return (
+    typeof item.id === 'string' &&
+    item.id.length > 0 &&
+    item.id.length <= 64 &&
+    REACTION_KINDS.has(String(item.kind)) &&
+    typeof item.emoji === 'string' &&
+    item.emoji.length > 0 &&
+    item.emoji.length <= 8 &&
+    typeof item.at === 'number'
+  )
+}
+
+type RoomGet = {
+  version?: number
+  state?: RoomState | null
+  presence?: Record<string, PeerPresence>
+}
+
+type RoomPost = {
+  ok?: boolean
+  version?: number
+  state?: RoomState | null
+}
+
+type PostInput = {
+  state?: RoomState
+  presence?: PeerPresence
+  leave?: boolean
+}
+
+type Transport = {
+  pushState: (state: RoomState) => void
+  setPresence: (presence: PeerPresence) => void
+  leave: (presence: PeerPresence) => void
+}
+
+function makeClientId(): string {
+  try {
+    const existing = window.sessionStorage.getItem(CLIENT_KEY)
+    if (existing && CLIENT_RE.test(existing)) return existing
+    const generated =
+      typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+    window.sessionStorage.setItem(CLIENT_KEY, generated)
+    return generated
+  } catch {
+    return `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+  }
+}
+
+function samePresence(a: Record<string, PeerPresence>, b: Record<string, PeerPresence>): boolean {
+  const aKeys = Object.keys(a)
+  const bKeys = Object.keys(b)
+  if (aKeys.length !== bKeys.length) return false
+  return aKeys.every(key => {
+    const left = a[key]
+    const right = b[key]
+    return (
+      Boolean(right) &&
+      left.ready === right.ready &&
+      left.buffering === right.buffering &&
+      left.filmId === right.filmId &&
+      left.sourceId === right.sourceId
+    )
+  })
+}
+
+export type PushInput = Partial<
+  Pick<RoomState, 'filmId' | 'sourceId' | 'url' | 'title' | 'paused' | 'time' | 'playbackRate' | 'clock' | 'sourceProvider'>
+> & {
+  event: SyncEvent
+}
+
+type UseRoomResult = {
+  state: RoomState
+  status: RoomStatus
+  error: string
+  peerCount: number
+  selfPeerId: string
+  selfUserId: string
+  ready: boolean
+  peerPresence: Record<string, PeerPresence>
+  partnerReady: boolean
+  partnerBuffering: boolean
+  partnerReaction: ReactionPayload | null
+  setPresence: (patch: Partial<PeerPresence>) => Promise<void>
+  push: (patch: PushInput) => void
+  sendReaction: (reaction: ReactionPayload) => void
+}
+
+/**
+ * 一个房码 = 一个 Cloudflare D1 房间。
+ *
+ * 视频仍由各自浏览器直接拉流，只有播放/暂停/进度这类极小的状态走 HTTPS 中转。
+ * 因此不再需要 WebRTC、Nostr 信令或 TURN：严格 NAT、企业防火墙、代理和 VPN
+ * 都不会阻断同步，只要双方能打开本站即可。
+ */
+export function useRoom(code: string | null): UseRoomResult {
+  const [state, setState] = useState<RoomState>(EMPTY_STATE)
+  const [status, setStatus] = useState<RoomStatus>('connecting')
+  const [error, setError] = useState('')
+  const [peerCount, setPeerCount] = useState(0)
+  const [selfPeerId, setSelfPeerId] = useState('')
+  const [selfUserId, setSelfUserId] = useState('')
+  const [ready, setReady] = useState(false)
+  const [peerPresence, setPeerPresence] = useState<Record<string, PeerPresence>>({})
+  const [partnerReaction, setPartnerReaction] = useState<ReactionPayload | null>(null)
+
+  const stateRef = useRef<RoomState>(EMPTY_STATE)
+  const clockRef = useRef(0)
+  const seqRef = useRef(0)
+  const selfIdRef = useRef('')
+  const currentPresenceRef = useRef<PeerPresence>(EMPTY_PRESENCE)
+  const presenceMapRef = useRef<Record<string, PeerPresence>>({})
+  const transportRef = useRef<Transport | null>(null)
+  const reactionSenderRef = useRef<((reaction: ReactionPayload) => void) | null>(null)
+  const reactionTimerRef = useRef<number | undefined>(undefined)
+  const lastPartnerReactionRef = useRef('')
+
+  useEffect(() => {
+    if (!code) {
+      transportRef.current = null
+      reactionSenderRef.current = null
+      setPartnerReaction(null)
+      setStatus('connecting')
+      setReady(false)
+      return
+    }
+
+    let cancelled = false
+    let joined = false
+    let joinAttempts = 0
+    let polling = false
+    let flushing = false
+    let stateDirty = false
+    let pollTimer: number | undefined
+    let heartbeatTimer: number | undefined
+    let joinTimer: number | undefined
+    let retryTimer: number | undefined
+    let socket: WebSocket | null = null
+    let socketRetryTimer: number | undefined
+    let socketAttempts = 0
+    let socketConnected = false
+    let realtimeSocket: WebSocket | null = null
+    let realtimeRetryTimer: number | undefined
+    let realtimeHeartbeatTimer: number | undefined
+    let realtimeAttempts = 0
+    let realtimeConnected = false
+    let realtimeRef = 0
+
+    const clientId = makeClientId()
+    const endpoint = `/api/room/${code}`
+
+    setStatus('connecting')
+    setError('')
+    setState(EMPTY_STATE)
+    stateRef.current = EMPTY_STATE
+    clockRef.current = 0
+    seqRef.current = 0
+    selfIdRef.current = clientId
+    currentPresenceRef.current = { ...EMPTY_PRESENCE }
+    presenceMapRef.current = {}
+    setPeerCount(0)
+    setReady(false)
+    setSelfPeerId(clientId)
+    setSelfUserId(clientId)
+    setPeerPresence({})
+    setPartnerReaction(null)
+    lastPartnerReactionRef.current = ''
+
+    const post = async (input: PostInput, keepalive = false): Promise<RoomPost> => {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ clientId, ...input }),
+        cache: 'no-store',
+        keepalive,
+      })
+      if (!response.ok) {
+        let message = `房间同步服务返回 ${response.status}`
+        let code = 'http_error'
+        try {
+          const body = (await response.json()) as { error?: string; code?: string }
+          if (body.error) message = body.error
+          if (body.code) code = body.code
+        } catch {
+          /* 非 JSON 错误体 */
+        }
+        throw Object.assign(new Error(message), { code })
+      }
+      return (await response.json()) as RoomPost
+    }
+
+    const applyRemote = (next: RoomState) => {
+      const current = stateRef.current
+      // 第一次同步必须接受 tick，否则晚加入的人会停在空房间，看不到对方正在播放的片。
+      const initialSync = !current.url
+      // tick 不能在“对方已经暂停”的状态上把播放恢复起来。
+      if (next.event === 'tick' && !initialSync && (current.paused || next.paused)) return
+      // Lamport clock + actorId 全序；clock 相同才由 actorId 字典序决定，seq 只处理同一 actor 的重放。
+      if (next.clock !== current.clock) {
+        if (next.clock < current.clock) return
+      } else {
+        const nextActor = next.by || ''
+        const currentActor = current.by || ''
+        if (nextActor !== currentActor) {
+          if (nextActor < currentActor) return
+        } else if (next.seq <= current.seq) {
+          return
+        }
+      }
+      seqRef.current = Math.max(seqRef.current, next.seq)
+      clockRef.current = Math.max(clockRef.current, next.clock)
+      stateRef.current = next
+      setState(next)
+    }
+
+    let knownPeers = new Set<string>()
+    let requestFlush: (() => void) | null = null
+
+    const updatePresence = (map: Record<string, PeerPresence>) => {
+      const others: Record<string, PeerPresence> = {}
+      for (const [id, presence] of Object.entries(map)) {
+        if (id !== clientId) others[id] = presence
+      }
+      const nextIds = Object.keys(others)
+      const peerJoined = nextIds.some(id => !knownPeers.has(id))
+      knownPeers = new Set(nextIds)
+      presenceMapRef.current = others
+      setPeerPresence(previous => (samePresence(previous, others) ? previous : others))
+      const count = nextIds.length
+      setPeerCount(previous => (previous === count ? previous : count))
+      if (joined) setStatus(count > 0 ? 'connected' : 'waiting')
+      // 对端刚加入时立即把当前播放状态推过去，不能等下一个 4 秒 tick；
+      // 否则重连后的第二端最多会落后一个 tick 周期。
+      if (peerJoined && joined && stateRef.current.url) {
+        requestFlush?.()
+      }
+    }
+
+    const lastVersionRef = { current: 0 }
+
+    const acceptReaction = (reaction: unknown) => {
+      if (!isReactionPayload(reaction)) return
+      lastPartnerReactionRef.current = reaction.id
+      setPartnerReaction(reaction)
+      window.clearTimeout(reactionTimerRef.current)
+      reactionTimerRef.current = window.setTimeout(() => {
+        setPartnerReaction(current => (current?.id === reaction.id ? null : current))
+      }, 2200)
+    }
+
+    const poll = async () => {
+      if (cancelled || polling) return
+      polling = true
+      try {
+        const response = await fetch(`${endpoint}?since=${lastVersionRef.current}`, {
+          headers: { accept: 'application/json' },
+          cache: 'no-store',
+        })
+        if (!response.ok) throw new Error(`房间同步服务返回 ${response.status}`)
+        const body = (await response.json()) as RoomGet
+        if (cancelled) return
+        const version = Number(body.version) || 0
+        lastVersionRef.current = Math.max(lastVersionRef.current, version)
+        if (body.state) applyRemote(body.state)
+        updatePresence(body.presence ?? {})
+        if (joined) setError('')
+      } catch {
+        if (!cancelled && joined) setError('同步连接中断，正在自动重连…')
+      } finally {
+        polling = false
+        if (!cancelled) pollTimer = window.setTimeout(() => void poll(), socketConnected ? POLL_MS_SOCKET : POLL_MS)
+      }
+    }
+
+    const flushState = async () => {
+      if (cancelled || flushing || !joined) return
+      flushing = true
+      let failed = false
+      const snapshot = stateRef.current
+      try {
+        const body = await post({ state: snapshot, presence: currentPresenceRef.current })
+        if (!cancelled) {
+          lastVersionRef.current = Math.max(lastVersionRef.current, Number(body.version) || 0)
+          if (body.state) applyRemote(body.state)
+          stateDirty = stateRef.current !== snapshot
+          if (!stateDirty) setError('')
+        }
+      } catch (err) {
+        stateDirty = true
+        failed = true
+        if (!cancelled) setError(err instanceof Error ? err.message : '同步状态失败')
+      } finally {
+        flushing = false
+        if (stateDirty && !cancelled) {
+          window.clearTimeout(retryTimer)
+          // 成功但期间又产生了新状态：立刻续发，不要白等 900ms；只有失败才退避。
+          retryTimer = window.setTimeout(() => void flushState(), failed ? STATE_RETRY_MS : 0)
+        }
+      }
+    }
+
+    requestFlush = () => {
+      if (cancelled || !joined) return
+      stateDirty = true
+      void flushState()
+    }
+
+    const sendSocket = (message: unknown) => {
+      if (!socketConnected || socket?.readyState !== WebSocket.OPEN) return false
+      try {
+        socket.send(JSON.stringify(message))
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    const realtimeTopic = `realtime:room:${code}`
+
+    const sendRealtime = (event: string, payload: unknown) => {
+      if (!realtimeConnected || realtimeSocket?.readyState !== WebSocket.OPEN) return false
+      try {
+        realtimeSocket.send(
+          JSON.stringify({
+            topic: realtimeTopic,
+            event: 'broadcast',
+            payload: { type: 'broadcast', event, payload },
+            ref: String(++realtimeRef),
+          }),
+        )
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    const handleRealtimeMessage = (event: MessageEvent) => {
+      let message: {
+        event?: string
+        topic?: string
+        payload?: { status?: string; event?: string; payload?: Record<string, unknown> }
+      }
+      try {
+        message = JSON.parse(String(event.data))
+      } catch {
+        return
+      }
+      if (!message || typeof message !== 'object') return
+      if (message.event === 'phx_reply') {
+        if (message.topic === realtimeTopic && message.payload?.status === 'ok') {
+          realtimeConnected = true
+          realtimeAttempts = 0
+          sendRealtime('presence', { clientId, presence: currentPresenceRef.current })
+          if (stateRef.current.url) sendRealtime('state', { state: stateRef.current })
+          sendRealtime('hello', { clientId })
+          void poll()
+        } else if (message.topic === realtimeTopic && message.payload?.status !== 'ok') {
+          try {
+            realtimeSocket?.close()
+          } catch {
+            /* already closed */
+          }
+        }
+        return
+      }
+      if (message.event !== 'broadcast') return
+      const kind = message.payload?.event
+      const data = message.payload?.payload
+      if (!kind || !data || typeof data !== 'object') return
+      if (kind === 'state' && data.state) {
+        applyRemote(data.state as RoomState)
+        return
+      }
+      if (kind === 'presence' && typeof data.clientId === 'string') {
+        applySocketPresence(data.clientId, data.presence as PeerPresence | undefined)
+        return
+      }
+      if (kind === 'reaction') {
+        if (data.clientId !== clientId) acceptReaction(data.reaction)
+        return
+      }
+      if (kind === 'sync-request' || kind === 'hello') {
+        if (typeof data.clientId === 'string') {
+          sendRealtime('presence', { clientId, presence: currentPresenceRef.current })
+        }
+        if (stateRef.current.url) sendRealtime('state', { state: stateRef.current })
+      }
+    }
+
+    const scheduleRealtimeReconnect = () => {
+      if (cancelled || !joined) return
+      window.clearTimeout(realtimeRetryTimer)
+      const delay = Math.min(SOCKET_RETRY_MAX_MS, SOCKET_RETRY_MS * 2 ** realtimeAttempts)
+      realtimeAttempts += 1
+      realtimeRetryTimer = window.setTimeout(() => void connectRealtime(), delay)
+    }
+
+    const connectRealtime = () => {
+      if (cancelled || !joined || !SUPABASE_URL || !SUPABASE_ANON_KEY) return
+      if (realtimeSocket && (realtimeSocket.readyState === WebSocket.OPEN || realtimeSocket.readyState === WebSocket.CONNECTING)) {
+        return
+      }
+      let url: URL
+      try {
+        url = new URL(`${SUPABASE_URL.replace(/^https:/, 'wss:')}/realtime/v1/websocket`)
+        url.searchParams.set('apikey', SUPABASE_ANON_KEY)
+        url.searchParams.set('vsn', '1.0.0')
+      } catch {
+        return
+      }
+      let ws: WebSocket
+      try {
+        ws = new WebSocket(url)
+      } catch {
+        scheduleRealtimeReconnect()
+        return
+      }
+      realtimeSocket = ws
+      ws.onopen = () => {
+        if (cancelled || realtimeSocket !== ws) {
+          ws.close()
+          return
+        }
+        ws.send(
+          JSON.stringify({
+            topic: realtimeTopic,
+            event: 'phx_join',
+            payload: { config: { broadcast: { self: false }, presence: { key: clientId } } },
+            ref: 'join',
+          }),
+        )
+        window.clearInterval(realtimeHeartbeatTimer)
+        realtimeHeartbeatTimer = window.setInterval(() => {
+          if (ws.readyState !== WebSocket.OPEN) return
+          try {
+            ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(++realtimeRef) }))
+          } catch {
+            /* 下一轮重连处理 */
+          }
+        }, 25_000)
+      }
+      ws.onmessage = handleRealtimeMessage
+      ws.onclose = () => {
+        if (realtimeSocket === ws) {
+          realtimeSocket = null
+          realtimeConnected = false
+        }
+        window.clearInterval(realtimeHeartbeatTimer)
+        if (!cancelled && joined) {
+          void poll()
+          scheduleRealtimeReconnect()
+        }
+      }
+      ws.onerror = () => {
+        try {
+          ws.close()
+        } catch {
+          /* already closed */
+        }
+      }
+    }
+
+    const applySocketPresence = (id: string, presence?: PeerPresence) => {
+      if (id === clientId) return
+      const next = { ...presenceMapRef.current }
+      if (presence) next[id] = presence
+      else delete next[id]
+      updatePresence(next)
+    }
+
+    const handleSocketMessage = (event: MessageEvent) => {
+      let message: {
+        type?: string
+        clientId?: string
+        state?: RoomState
+        presence?: PeerPresence
+        reaction?: ReactionPayload
+      }
+      try {
+        message = JSON.parse(String(event.data))
+      } catch {
+        return
+      }
+      if (!message || typeof message !== 'object') return
+      if (message.type === 'state' && message.state) {
+        applyRemote(message.state)
+        return
+      }
+      if (message.type === 'presence' && message.clientId) {
+        applySocketPresence(message.clientId, message.presence)
+        return
+      }
+      if (message.type === 'peer-left' && message.clientId) {
+        applySocketPresence(message.clientId, undefined)
+        return
+      }
+      if (message.type === 'reaction' && message.clientId !== clientId) {
+        acceptReaction(message.reaction)
+        return
+      }
+      if (message.type === 'peer-joined' && message.clientId) {
+        // 新对端一上线就收到当前快照；D1 仍作为持久化与断线兜底。
+        if (stateRef.current.url) sendSocket({ type: 'state', state: stateRef.current })
+        return
+      }
+      if (message.type === 'sync-request') {
+        // 对端刚连上、握手早于 peer-joined 时，主动补一份当前快照。
+        if (stateRef.current.url) sendSocket({ type: 'state', state: stateRef.current })
+        return
+      }
+      if (message.type === 'ready') {
+        sendSocket({ type: 'presence', presence: currentPresenceRef.current })
+        sendSocket({ type: 'sync' })
+        // 连接建立后补一次 D1 快照，防止 WebSocket 重连期间漏掉状态。
+        void poll()
+      }
+    }
+
+    const scheduleSocketReconnect = () => {
+      if (cancelled || !joined) return
+      window.clearTimeout(socketRetryTimer)
+      const delay = Math.min(SOCKET_RETRY_MAX_MS, SOCKET_RETRY_MS * 2 ** socketAttempts)
+      socketAttempts += 1
+      socketRetryTimer = window.setTimeout(() => void connectSocket(), delay)
+    }
+
+    const connectSocket = () => {
+      if (cancelled || !joined) return
+      if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return
+      let url: URL
+      try {
+        url = new URL(`${endpoint}/ws`, window.location.href)
+        url.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+        url.searchParams.set('clientId', clientId)
+      } catch {
+        return
+      }
+      let ws: WebSocket
+      try {
+        ws = new WebSocket(url)
+      } catch {
+        scheduleSocketReconnect()
+        return
+      }
+      socket = ws
+      ws.onopen = () => {
+        if (cancelled || socket !== ws) {
+          ws.close()
+          return
+        }
+        socketConnected = true
+        socketAttempts = 0
+        sendSocket({ type: 'presence', presence: currentPresenceRef.current })
+        void poll()
+      }
+      ws.onmessage = handleSocketMessage
+      ws.onclose = () => {
+        if (socket === ws) {
+          socketConnected = false
+          socket = null
+        }
+        if (!cancelled && joined) {
+          void poll()
+          scheduleSocketReconnect()
+        }
+      }
+      ws.onerror = () => {
+        try {
+          ws.close()
+        } catch {
+          /* already closed */
+        }
+      }
+    }
+
+    const join = async () => {
+      if (cancelled) return
+      try {
+        const body = await post({ presence: currentPresenceRef.current })
+        if (cancelled) return
+        joined = true
+        joinAttempts = 0
+        lastVersionRef.current = Math.max(lastVersionRef.current, Number(body.version) || 0)
+        if (body.state) applyRemote(body.state)
+        setReady(true)
+        setError('')
+        setStatus('waiting')
+        updatePresence({})
+        void poll()
+        connectSocket()
+        connectRealtime()
+        heartbeatTimer = window.setInterval(() => {
+          if (cancelled || !joined) return
+          void post({ presence: currentPresenceRef.current }).catch(() => undefined)
+        }, HEARTBEAT_MS)
+        if (stateDirty) void flushState()
+      } catch (err) {
+        if (cancelled) return
+        joinAttempts += 1
+        const failureCode = (err as { code?: string }).code
+        if (
+          failureCode === 'room_relay_unavailable' ||
+          failureCode === 'invalid_room_code' ||
+          failureCode === 'room_full'
+        ) {
+          setStatus('error')
+          setError(err instanceof Error ? err.message : '房间同步服务不可用')
+          return
+        }
+        if (joinAttempts >= 2) {
+          setError('房间同步服务连接失败，正在自动重试…')
+        }
+        joinTimer = window.setTimeout(() => void join(), JOIN_RETRY_MS)
+      }
+    }
+
+    transportRef.current = {
+      pushState: next => {
+        if (cancelled) return
+        if (!joined) {
+          stateDirty = true
+          return
+        }
+        // 先走 WebSocket / Supabase Realtime 让对端立刻应用；D1 仍负责持久化与断线兜底。
+        sendSocket({ type: 'state', state: next })
+        sendRealtime('state', { state: next })
+        stateDirty = true
+        void flushState()
+      },
+      setPresence: presence => {
+        if (cancelled || !joined) return
+        sendSocket({ type: 'presence', presence })
+        sendRealtime('presence', { clientId, presence })
+        void post({ presence }).catch(() => undefined)
+      },
+      leave: presence => {
+        if (cancelled) return
+        void post({ presence, leave: true }, true).catch(() => undefined)
+      },
+    }
+
+    reactionSenderRef.current = reaction => {
+      if (cancelled || !joined) return
+      sendSocket({ type: 'reaction', reaction })
+      sendRealtime('reaction', { clientId, reaction })
+    }
+
+    const onPageHide = (event: PageTransitionEvent) => {
+      // 进入 bfcache 不算离场；真正关闭 / 刷新时才清 Presence，避免 30 秒 TTL 挡住重连。
+      if (event.persisted) return
+      const body = JSON.stringify({ clientId, presence: currentPresenceRef.current, leave: true })
+      try {
+        if (navigator.sendBeacon?.(endpoint, new Blob([body], { type: 'application/json' }))) return
+      } catch {
+        /* sendBeacon 失败时走 keepalive fetch */
+      }
+      void post({ presence: currentPresenceRef.current, leave: true }, true).catch(() => undefined)
+    }
+    window.addEventListener('pagehide', onPageHide)
+
+    void join()
+
+    return () => {
+      cancelled = true
+      transportRef.current = null
+      reactionSenderRef.current = null
+      window.clearTimeout(reactionTimerRef.current)
+      window.removeEventListener('pagehide', onPageHide)
+      window.clearTimeout(pollTimer)
+      window.clearTimeout(joinTimer)
+      window.clearTimeout(retryTimer)
+      window.clearTimeout(socketRetryTimer)
+      window.clearTimeout(realtimeRetryTimer)
+      window.clearInterval(realtimeHeartbeatTimer)
+      window.clearInterval(heartbeatTimer)
+      socketConnected = false
+      realtimeConnected = false
+      if (socket) {
+        try {
+          socket.close()
+        } catch {
+          /* already closed */
+        }
+        socket = null
+      }
+      if (realtimeSocket) {
+        try {
+          realtimeSocket.close()
+        } catch {
+          /* already closed */
+        }
+        realtimeSocket = null
+      }
+      if (joined) {
+        void post({ presence: currentPresenceRef.current, leave: true }, true).catch(() => undefined)
+      }
+    }
+  }, [code])
+
+  const setPresence = useCallback(async (patch: Partial<PeerPresence>) => {
+    const next = { ...currentPresenceRef.current, ...patch, updatedAt: Date.now() }
+    currentPresenceRef.current = next
+    transportRef.current?.setPresence(next)
+  }, [])
+
+  const push = useCallback((patch: PushInput) => {
+    const prev = stateRef.current
+    // tick 只作为时钟主的心跳，不推进 Lamport clock；显式操作才 clock+1。
+    const isTick = patch.event === 'tick'
+    const nextClock = isTick
+      ? Math.max(clockRef.current, prev.clock ?? 0, patch.clock ?? 0)
+      : Math.max(clockRef.current, prev.clock ?? 0, patch.clock ?? 0) + 1
+    const nextSeq = Math.max(prev.seq, seqRef.current) + 1
+    clockRef.current = nextClock
+    seqRef.current = nextSeq
+    const next: RoomState = {
+      ...prev,
+      ...patch,
+      playbackRate: patch.playbackRate ?? prev.playbackRate ?? 1,
+      by: selfIdRef.current,
+      ts: Date.now(),
+      clock: nextClock,
+      seq: nextSeq,
+    }
+    stateRef.current = next
+    setState(next)
+    transportRef.current?.pushState(next)
+  }, [])
+
+  const sendReaction = useCallback((reaction: ReactionPayload) => {
+    reactionSenderRef.current?.(reaction)
+  }, [])
+
+  return {
+    state,
+    status,
+    error,
+    peerCount,
+    selfPeerId,
+    selfUserId,
+    ready,
+    peerPresence,
+    partnerReady: Object.entries(peerPresence).some(([userId, presence]) => userId !== selfUserId && presence.ready),
+    partnerBuffering: Object.entries(peerPresence).some(
+      ([userId, presence]) => userId !== selfUserId && Boolean(presence.buffering),
+    ),
+    partnerReaction,
+    setPresence,
+    push,
+    sendReaction,
+  }
+}

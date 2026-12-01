@@ -1,0 +1,27 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "only-us-room-ws",
+  "main": "index.js",
+  "compatibility_date": "2026-11-27",
+  "workers_dev": true,
+  "vars": {
+    "ALLOWED_ORIGIN": "https://your-project.pages.dev"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "ROOM_SOCKET",
+        "class_name": "RoomSocket"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["RoomSocket"]
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

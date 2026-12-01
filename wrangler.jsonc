@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "only-us-lite",
+  "compatibility_date": "2026-11-27",
+  "pages_build_output_dir": "./dist",
+  "d1_databases": [
+    {
+      "binding": "ROOM_DB",
+      "database_name": "only-us-rooms-apac",
+      "database_id": "<YOUR_D1_DATABASE_ID>"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "ROOM_WS",
+        "class_name": "RoomSocket",
+        "script_name": "only-us-room-ws"
+      }
+    ]
+  },
+  "observability": {
+    "enabled": true
+  }
+}
