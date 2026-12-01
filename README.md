@@ -2,16 +2,19 @@
 
 > 只服务两个人的私人放映室。一个房码，两台设备，同一部片。
 
-**版本：V0.0.1** · **个人自用项目，非商业产品，非公开视频服务。** 源码公开仅供学习、研究与自用部署。使用前请阅读 [LICENSE](LICENSE) 与 [DISCLAIMER.md](DISCLAIMER.md)。
+**版本：V0.0.1 · 2026-12-01 更新** · **个人自用项目，非商业产品，非公开视频服务。** 源码公开仅供学习、研究与自用部署。使用前请阅读 [LICENSE](LICENSE) 与 [DISCLAIMER.md](DISCLAIMER.md)。
 
 ## 功能
 
 - **双人房码**：房间硬上限 2 人，不设公开房间，不设账号体系。
-- **同步放映**：播放、暂停、拖动、倍速、切线路 / 集数双端同步；暂停礼仪 + 3-2-1 继续。
+- **同步放映**：播放、暂停、拖动、倍速、切线路 / 集数双端同步；暂停礼仪保留，继续不倒计时。
+- **不误暂停**：点画面只唤回控制条；播放 / 暂停只由控制条按钮或空格触发。
 - **在线片源**：苹果 CMS 多站聚合，按片名搜索，线路与集数可选，支持故障转移。
 - **同源代理**：HLS 播放列表与分片走站内代理，解决跨域、混合内容与缺失响应头。
 - **本地 / 加密片库**：本机 IndexedDB 保存影片、直链与进度；可选云端快照，AES-GCM 加密后上传，服务端不存直链明文。
 - **轻量互动**：三个临时表情，1.5 秒冷却，不记录、不计数、不补发。
+- **投屏**：浏览器原生 RemotePlayback / AirPlay；MP4、原生 HLS 可投，hls.js 分片流会被明确拦截。
+- **快速通道**：WebRTC DataChannel 优先，失败回退 WebSocket / Supabase Realtime / D1。
 
 ## 边界
 
@@ -19,7 +22,7 @@
 
 ## 技术栈
 
-React 19 + TypeScript + Vite；原生 `<video>` + `hls.js/light`；Cloudflare Pages / Functions / D1 / Durable Object；Supabase Realtime；IndexedDB。
+React 19 + TypeScript + Vite；原生 `<video>` + `hls.js/light`；Cloudflare Pages / Functions / D1 / Durable Object；Supabase Realtime；WebRTC；IndexedDB。
 
 ## 运行
 

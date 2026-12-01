@@ -17,34 +17,26 @@ function allowedOrigin(request, env) {
     const url = new URL(origin)
     if (url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost')) return true
     if (url.protocol !== 'https:') return false
-    const allowed = String(env?.ALLOWED_ORIGIN || '')
+    const allow = String(env?.ALLOWED_ORIGIN || '')
       .split(',')
       .map(item => item.trim())
       .filter(Boolean)
-    return allowed.some(item => {
-      try {
-        const allowedUrl = new URL(item)
-        return allowedUrl.protocol === 'https:' && allowedUrl.host === url.host
-      } catch {
-        return false
-      }
-    })
+    return allow.includes(url.origin)
   } catch {
     return false
   }
 }
 
 export class RoomSocket {
-  constructor(ctx, env) {
+  constructor(ctx) {
     this.ctx = ctx
-    this.env = env
     this.sessions = new Map()
   }
 
   async fetch(request) {
     const url = new URL(request.url)
     if (url.pathname !== '/ws') return json({ error: 'not_found' }, 404)
-    if (!allowedOrigin(request, this.env)) return json({ error: 'origin_not_allowed' }, 403)
+    if (!allowedOrigin(request, this.ctx.env)) return json({ error: 'origin_not_allowed' }, 403)
 
     const upgrade = request.headers.get('Upgrade')
     if (upgrade !== 'websocket') return json({ error: 'upgrade_required' }, 426)
@@ -111,6 +103,17 @@ export class RoomSocket {
         if (typeof reaction.emoji !== 'string' || !reaction.emoji || reaction.emoji.length > 8) return
         if (typeof reaction.at !== 'number') return
         this.broadcast({ type: 'reaction', clientId, reaction }, clientId)
+        return
+      }
+
+      if (message.type === 'signal') {
+        if (typeof message.target !== 'string' || !CLIENT_RE.test(message.target)) return
+        if (!message.signal || typeof message.signal !== 'object') return
+        if (JSON.stringify(message.signal).length > MAX_STATE_BYTES) return
+        const target = this.sessions.get(message.target)
+        if (target) {
+          target.send(JSON.stringify({ type: 'signal', clientId, signal: message.signal }))
+        }
         return
       }
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Film, PlaybackSource } from '../lib/library'
 import { buildCmsPlayable, searchCms, type CmsFilm, type CmsLine, type CmsSearchResponse } from '../lib/cms'
+import { prefetchHls } from '../lib/hls-prefetch'
 
 type Props = {
   /** 详情页片名；聚合接口按这个名字查。 */
@@ -51,16 +52,17 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
 
   useEffect(() => {
     let cancelled = false
+    const controller = new AbortController()
     const hit = cache.get(cacheKey)
     if (hit && reloadKey === 0) {
       setData(hit)
       setLoading(false)
-      return
+      return () => controller.abort()
     }
 
     setLoading(true)
     setError('')
-    void searchCms(title)
+    void searchCms(title, controller.signal)
       .then(result => {
         if (cancelled) return
         if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value as string)
@@ -78,6 +80,7 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
 
     return () => {
       cancelled = true
+      controller.abort()
     }
   }, [cacheKey, reloadKey, title])
 
@@ -93,6 +96,7 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
     }
     setBusyLineId(line.id)
     setError('')
+    prefetchHls(playable.source)
     try {
       const saved = await onSaveFilm(playable.film)
       const source = saved.sources?.find(item => item.id === playable.source.id) ?? playable.source

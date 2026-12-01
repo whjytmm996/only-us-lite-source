@@ -1,10 +1,11 @@
-﻿import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Player } from './components/Player'
 import { SourceManager } from './components/SourceManager'
 import { DiscoverPanel } from './components/DiscoverPanel'
 import { SettingsSheet } from './components/SettingsSheet'
 import { APP_VERSION } from './version'
 import { DEMO_FILMS, defaultSource, filmUrl, sourcesOf, type Film, type FilmSource } from './lib/library'
+import { prefetchHls } from './lib/hls-prefetch'
 import { useRoom } from './lib/use-room'
 import {
   isCmsApi,
@@ -187,8 +188,7 @@ function App() {
     void (async () => {
       try {
         const migrated = await migrateLegacySources()
-        const loaded = await listFilms()
-        const savedProgress = await listProgress()
+        const [loaded, savedProgress] = await Promise.all([listFilms(), listProgress()])
         if (cancelled) return
         setFilms(loaded)
         setProgress(savedProgress)
@@ -213,8 +213,9 @@ function App() {
 
   const queueCloudPush = (session: CloudSession): Promise<void> => {
     const task = async () => {
-      const data = await exportLibrary()
-      await pushCloudLibrary(session, data.films, data.progress)
+      // 云端只需要 films / progress；不要再把 diagnostics、settings 一起读出来。
+      const [films, progress] = await Promise.all([listFilms(), listProgress()])
+      await pushCloudLibrary(session, films, progress)
       markCloudSynced(session)
       setCloudLastSyncAt(Date.now())
       setCloudError('')
@@ -239,8 +240,7 @@ function App() {
       try {
         const cloud = await pullCloudLibrary(cloudSession)
         if (cancelled) return
-        const localFilms = await listFilms()
-        const localProgress = await listProgress()
+        const [localFilms, localProgress] = await Promise.all([listFilms(), listProgress()])
         if (cancelled) return
 
         if (!cloud.films.length && !cloud.progress.length) {
@@ -302,10 +302,23 @@ function App() {
     if (!libraryReady || !cloudSession || cloudStatus !== 'ready') return
     const timer = window.setTimeout(() => {
       void queueCloudPush(cloudSession).catch(() => undefined)
-    }, 2500)
+    }, 15000)
     return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [films, progress, libraryReady, cloudSession, cloudStatus])
+
+  // 播放中 progress 每 4.5 秒写一次，15 秒防抖永远等不到；补一条低频兜底，
+  // 把云端备份从「每 7 秒全量加密上传」压到「每分钟一次」。
+  useEffect(() => {
+    if (!libraryReady || !cloudSession || cloudStatus !== 'ready') return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void queueCloudPush(cloudSession).catch(() => undefined)
+      }
+    }, 60000)
+    return () => window.clearInterval(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [libraryReady, cloudSession, cloudStatus])
 
   const allFilms = useMemo(() => [...films, ...DEMO_FILMS], [films])
 
@@ -594,8 +607,7 @@ function App() {
     setCloudNotice('正在连接云端…')
     try {
       const cloud = await pullCloudLibrary(parsed)
-      const localFilms = await listFilms()
-      const localProgress = await listProgress()
+      const [localFilms, localProgress] = await Promise.all([listFilms(), listProgress()])
       cloudBootDoneRef.current = true
       saveCloudSession(parsed)
       setCloudSession(parsed)
@@ -716,6 +728,7 @@ function App() {
   const playFilm = (film: Film, explicitSource?: FilmSource, startTime?: number) => {
     const source = explicitSource ?? defaultSource(film) ?? sourcesOf(film)[0]
     if (!source) return
+    prefetchHls(source)
     // 没有显式指定进度时，从本机保存的观看位置继续；双方都会跳到同一时间点。
     const time = startTime ?? resumeTimeOf(film.id)
     room.push({
@@ -731,6 +744,7 @@ function App() {
   }
 
   const startRecent = (film: Film, time: number) => {
+    prefetchHls(defaultSource(film) ?? sourcesOf(film)[0])
     if (view === 'room') {
       playFilm(film, undefined, time)
       return
@@ -741,6 +755,7 @@ function App() {
 
   // 首页点内置影片：建房间后自动加载这一部（原来只建房间、不选片）。
   const startFilm = (film: Film, source?: FilmSource) => {
+    prefetchHls(source ?? defaultSource(film) ?? sourcesOf(film)[0])
     if (view === 'room') {
       playFilm(film, source)
       return
@@ -757,6 +772,7 @@ function App() {
   }, [pendingStart, view, room.ready])
 
   const switchSource = (film: Film, source: FilmSource) => {
+    prefetchHls(source)
     const time = playerTimeRef.current || room.state.time
     room.push({
       filmId: film.id,

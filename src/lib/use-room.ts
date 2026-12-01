@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { PeerLink, type PeerSignal } from './p2p'
 import { EMPTY_STATE, type ReactionPayload, type RoomState, type RoomStatus, type SyncEvent } from './types'
 
 const CLIENT_KEY = 'onlyus.lite.clientId'
 const POLL_MS = 500
-const POLL_MS_SOCKET = 350
+const POLL_WATCHDOG_MS = 30_000
+const POLL_TIMEOUT_MS = 8_000
+const POST_TIMEOUT_MS = 10_000
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim() ?? ''
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() ?? ''
 const HEARTBEAT_MS = 5_000
@@ -126,9 +129,9 @@ type UseRoomResult = {
 /**
  * 一个房码 = 一个 Cloudflare D1 房间。
  *
- * 视频仍由各自浏览器直接拉流，只有播放/暂停/进度这类极小的状态走 HTTPS 中转。
- * 因此不再需要 WebRTC、Nostr 信令或 TURN：严格 NAT、企业防火墙、代理和 VPN
- * 都不会阻断同步，只要双方能打开本站即可。
+ * 视频仍由各自浏览器直接拉流，只有播放/暂停/进度这类极小的状态走同步通道。
+ * 优先用 WebRTC DataChannel 直连；NAT / 防火墙阻断时自动回退到
+ * WebSocket、Supabase Realtime 和 D1，不依赖单一中转。
  */
 export function useRoom(code: string | null): UseRoomResult {
   const [state, setState] = useState<RoomState>(EMPTY_STATE)
@@ -148,6 +151,7 @@ export function useRoom(code: string | null): UseRoomResult {
   const currentPresenceRef = useRef<PeerPresence>(EMPTY_PRESENCE)
   const presenceMapRef = useRef<Record<string, PeerPresence>>({})
   const transportRef = useRef<Transport | null>(null)
+  const p2pRef = useRef<PeerLink | null>(null)
   const reactionSenderRef = useRef<((reaction: ReactionPayload) => void) | null>(null)
   const reactionTimerRef = useRef<number | undefined>(undefined)
   const lastPartnerReactionRef = useRef('')
@@ -213,6 +217,8 @@ export function useRoom(code: string | null): UseRoomResult {
         body: JSON.stringify({ clientId, ...input }),
         cache: 'no-store',
         keepalive,
+        // 页面卸载时的 keepalive 请求不挂 signal；正常同步 10 秒不返回就重试，避免 flushing 永久卡死。
+        ...(keepalive ? {} : { signal: AbortSignal.timeout(POST_TIMEOUT_MS) }),
       })
       if (!response.ok) {
         let message = `房间同步服务返回 ${response.status}`
@@ -274,6 +280,10 @@ export function useRoom(code: string | null): UseRoomResult {
       if (peerJoined && joined && stateRef.current.url) {
         requestFlush?.()
       }
+      if (peerJoined) {
+        const peerId = nextIds.find(id => id !== clientId)
+        if (peerId) p2pRef.current?.ensure(peerId)
+      }
     }
 
     const lastVersionRef = { current: 0 }
@@ -288,6 +298,12 @@ export function useRoom(code: string | null): UseRoomResult {
       }, 2200)
     }
 
+    const requestPoll = (delay = 0) => {
+      if (cancelled) return
+      window.clearTimeout(pollTimer)
+      pollTimer = window.setTimeout(() => void poll(), delay)
+    }
+
     const poll = async () => {
       if (cancelled || polling) return
       polling = true
@@ -295,6 +311,7 @@ export function useRoom(code: string | null): UseRoomResult {
         const response = await fetch(`${endpoint}?since=${lastVersionRef.current}`, {
           headers: { accept: 'application/json' },
           cache: 'no-store',
+          signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
         })
         if (!response.ok) throw new Error(`房间同步服务返回 ${response.status}`)
         const body = (await response.json()) as RoomGet
@@ -302,13 +319,18 @@ export function useRoom(code: string | null): UseRoomResult {
         const version = Number(body.version) || 0
         lastVersionRef.current = Math.max(lastVersionRef.current, version)
         if (body.state) applyRemote(body.state)
-        updatePresence(body.presence ?? {})
+        // 有实时通道时，presence 以 WS / Realtime 为准；D1 里的 30 秒 TTL 幽灵会短暂把已离开的人刷回来。
+        if (!socketConnected && !realtimeConnected) updatePresence(body.presence ?? {})
         if (joined) setError('')
       } catch {
         if (!cancelled && joined) setError('同步连接中断，正在自动重连…')
       } finally {
         polling = false
-        if (!cancelled) pollTimer = window.setTimeout(() => void poll(), socketConnected ? POLL_MS_SOCKET : POLL_MS)
+        // 实时通道在线时只保留 30 秒一次 D1 看门狗，防止 WebSocket 静默假死；
+        // 两路都断线才切回 500ms 高频回退。
+        if (!cancelled) {
+          requestPoll(socketConnected || realtimeConnected ? POLL_WATCHDOG_MS : POLL_MS)
+        }
       }
     }
 
@@ -393,7 +415,7 @@ export function useRoom(code: string | null): UseRoomResult {
           sendRealtime('presence', { clientId, presence: currentPresenceRef.current })
           if (stateRef.current.url) sendRealtime('state', { state: stateRef.current })
           sendRealtime('hello', { clientId })
-          void poll()
+          requestPoll(0)
         } else if (message.topic === realtimeTopic && message.payload?.status !== 'ok') {
           try {
             realtimeSocket?.close()
@@ -407,11 +429,18 @@ export function useRoom(code: string | null): UseRoomResult {
       const kind = message.payload?.event
       const data = message.payload?.payload
       if (!kind || !data || typeof data !== 'object') return
+      if (kind === 'signal') {
+        if (typeof data.clientId === 'string' && data.clientId !== clientId && data.target === clientId && data.signal) {
+          p2pRef.current?.handleSignal(data.clientId, data.signal as PeerSignal)
+        }
+        return
+      }
       if (kind === 'state' && data.state) {
         applyRemote(data.state as RoomState)
         return
       }
       if (kind === 'presence' && typeof data.clientId === 'string') {
+        if (data.clientId !== clientId) p2pRef.current?.ensure(data.clientId)
         applySocketPresence(data.clientId, data.presence as PeerPresence | undefined)
         return
       }
@@ -421,6 +450,7 @@ export function useRoom(code: string | null): UseRoomResult {
       }
       if (kind === 'sync-request' || kind === 'hello') {
         if (typeof data.clientId === 'string') {
+          if (data.clientId !== clientId) p2pRef.current?.ensure(data.clientId)
           sendRealtime('presence', { clientId, presence: currentPresenceRef.current })
         }
         if (stateRef.current.url) sendRealtime('state', { state: stateRef.current })
@@ -487,7 +517,7 @@ export function useRoom(code: string | null): UseRoomResult {
         }
         window.clearInterval(realtimeHeartbeatTimer)
         if (!cancelled && joined) {
-          void poll()
+          requestPoll(0)
           scheduleRealtimeReconnect()
         }
       }
@@ -508,13 +538,35 @@ export function useRoom(code: string | null): UseRoomResult {
       updatePresence(next)
     }
 
+    const p2p = new PeerLink({
+      selfId: clientId,
+      sendSignal: (target, signal) => {
+        sendSocket({ type: 'signal', target, signal })
+        sendRealtime('signal', { clientId, target, signal })
+      },
+      handlers: {
+        onState: state => applyRemote(state as RoomState),
+        onPresence: (peerId, presence) => {
+          applySocketPresence(peerId, presence as PeerPresence)
+        },
+        onReaction: acceptReaction,
+        onOpen: () => {
+          p2pRef.current?.send({ type: 'presence', presence: currentPresenceRef.current })
+          if (stateRef.current.url) p2pRef.current?.send({ type: 'state', state: stateRef.current })
+        },
+      },
+    })
+    p2pRef.current = p2p
+
     const handleSocketMessage = (event: MessageEvent) => {
       let message: {
         type?: string
         clientId?: string
+        peers?: string[]
         state?: RoomState
         presence?: PeerPresence
         reaction?: ReactionPayload
+        signal?: PeerSignal
       }
       try {
         message = JSON.parse(String(event.data))
@@ -530,6 +582,10 @@ export function useRoom(code: string | null): UseRoomResult {
         applySocketPresence(message.clientId, message.presence)
         return
       }
+      if (message.type === 'signal' && message.clientId && message.signal) {
+        if (message.clientId !== clientId) p2pRef.current?.handleSignal(message.clientId, message.signal)
+        return
+      }
       if (message.type === 'peer-left' && message.clientId) {
         applySocketPresence(message.clientId, undefined)
         return
@@ -540,19 +596,26 @@ export function useRoom(code: string | null): UseRoomResult {
       }
       if (message.type === 'peer-joined' && message.clientId) {
         // 新对端一上线就收到当前快照；D1 仍作为持久化与断线兜底。
+        if (message.clientId !== clientId) p2pRef.current?.ensure(message.clientId)
         if (stateRef.current.url) sendSocket({ type: 'state', state: stateRef.current })
         return
       }
       if (message.type === 'sync-request') {
         // 对端刚连上、握手早于 peer-joined 时，主动补一份当前快照。
+        if (message.clientId && message.clientId !== clientId) p2pRef.current?.ensure(message.clientId)
         if (stateRef.current.url) sendSocket({ type: 'state', state: stateRef.current })
         return
       }
       if (message.type === 'ready') {
+        if (message.peers) {
+          for (const peerId of message.peers) {
+            if (peerId !== clientId) p2pRef.current?.ensure(peerId)
+          }
+        }
         sendSocket({ type: 'presence', presence: currentPresenceRef.current })
         sendSocket({ type: 'sync' })
         // 连接建立后补一次 D1 快照，防止 WebSocket 重连期间漏掉状态。
-        void poll()
+        requestPoll(0)
       }
     }
 
@@ -591,7 +654,7 @@ export function useRoom(code: string | null): UseRoomResult {
         socketConnected = true
         socketAttempts = 0
         sendSocket({ type: 'presence', presence: currentPresenceRef.current })
-        void poll()
+        requestPoll(0)
       }
       ws.onmessage = handleSocketMessage
       ws.onclose = () => {
@@ -600,7 +663,7 @@ export function useRoom(code: string | null): UseRoomResult {
           socket = null
         }
         if (!cancelled && joined) {
-          void poll()
+          requestPoll(0)
           scheduleSocketReconnect()
         }
       }
@@ -626,7 +689,7 @@ export function useRoom(code: string | null): UseRoomResult {
         setError('')
         setStatus('waiting')
         updatePresence({})
-        void poll()
+        requestPoll(0)
         connectSocket()
         connectRealtime()
         heartbeatTimer = window.setInterval(() => {
@@ -661,7 +724,8 @@ export function useRoom(code: string | null): UseRoomResult {
           stateDirty = true
           return
         }
-        // 先走 WebSocket / Supabase Realtime 让对端立刻应用；D1 仍负责持久化与断线兜底。
+        // WebRTC 直连优先；失败或未建立时继续走 WebSocket / Supabase，D1 负责持久化与断线兜底。
+        p2pRef.current?.send({ type: 'state', state: next })
         sendSocket({ type: 'state', state: next })
         sendRealtime('state', { state: next })
         stateDirty = true
@@ -669,9 +733,12 @@ export function useRoom(code: string | null): UseRoomResult {
       },
       setPresence: presence => {
         if (cancelled || !joined) return
+        p2pRef.current?.send({ type: 'presence', presence })
         sendSocket({ type: 'presence', presence })
         sendRealtime('presence', { clientId, presence })
         void post({ presence }).catch(() => undefined)
+        const peerId = Object.keys(presenceMapRef.current).find(id => id !== clientId)
+        if (peerId) p2pRef.current?.ensure(peerId)
       },
       leave: presence => {
         if (cancelled) return
@@ -681,6 +748,7 @@ export function useRoom(code: string | null): UseRoomResult {
 
     reactionSenderRef.current = reaction => {
       if (cancelled || !joined) return
+      p2pRef.current?.send({ type: 'reaction', reaction })
       sendSocket({ type: 'reaction', reaction })
       sendRealtime('reaction', { clientId, reaction })
     }
@@ -703,6 +771,8 @@ export function useRoom(code: string | null): UseRoomResult {
     return () => {
       cancelled = true
       transportRef.current = null
+      p2pRef.current?.close()
+      p2pRef.current = null
       reactionSenderRef.current = null
       window.clearTimeout(reactionTimerRef.current)
       window.removeEventListener('pagehide', onPageHide)

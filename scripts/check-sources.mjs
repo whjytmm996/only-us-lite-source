@@ -12,8 +12,7 @@ const SOURCES = [
   { title: 'Blender 频道直播 HLS', url: 'https://ireplay.tv/test/hd_blender.m3u8' },
 ]
 
-// 仅用于检查第三方源的 CORS；改成自己的站点或本机地址均可。
-const ORIGIN = process.env.CHECK_ORIGIN || 'http://localhost:5173'
+const ORIGIN = process.env.CHECK_ORIGIN || 'https://example.com'
 
 async function check(source) {
   const isHls = /\.m3u8(\?|$)/i.test(source.url)

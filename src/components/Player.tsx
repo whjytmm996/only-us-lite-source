@@ -52,6 +52,19 @@ type WakeLockNavigator = Navigator & {
   }
 }
 
+type CastRemote = {
+  state?: 'disconnected' | 'connecting' | 'connected'
+  prompt?: () => Promise<void>
+  addEventListener: (type: string, listener: () => void) => void
+  removeEventListener: (type: string, listener: () => void) => void
+}
+
+type CastVideo = HTMLVideoElement & {
+  remote?: CastRemote
+  webkitShowPlaybackTargetPicker?: () => void
+  webkitCurrentPlaybackTargetIsWireless?: boolean
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
@@ -115,8 +128,14 @@ function formatTime(seconds: number): string {
 type DetectedKind = 'mp4' | 'hls' | 'unknown'
 
 function quickKind(url: string): 'mp4' | 'hls' | null {
-  if (/\.m3u8(?:[?#]|$)/i.test(url)) return 'hls'
-  if (/\.mp4(?:[?#]|$)/i.test(url)) return 'mp4'
+  let value = url
+  try {
+    value = decodeURIComponent(url)
+  } catch {
+    /* 非法转义就按原串判断 */
+  }
+  if (/\.m3u8(?:[?#&]|$)/i.test(value)) return 'hls'
+  if (/\.mp4(?:[?#&]|$)/i.test(value)) return 'mp4'
   return null
 }
 
@@ -298,15 +317,20 @@ export function Player({
   const [qualityLevels, setQualityLevels] = useState<Array<{ index: number; label: string }>>([])
   const [qualityLevel, setQualityLevel] = useState(-1)
   const [controlsVisible, setControlsVisible] = useState(true)
+  // 仅保留给旧客户端发来的 countdown 事件做兼容；新客户端不再显示倒计时。
   const [countdown, setCountdown] = useState<number | null>(null)
   const [pauseNotice, setPauseNotice] = useState<{ remote: boolean; time: number } | null>(null)
   const [partnerWait, setPartnerWait] = useState(false)
   const [floatingReactions, setFloatingReactions] = useState<FloatingReaction[]>([])
   const [reactionReady, setReactionReady] = useState(true)
   const [reactionOpen, setReactionOpen] = useState(false)
+  const [castSupported, setCastSupported] = useState(false)
+  const [castState, setCastState] = useState<'idle' | 'connecting' | 'connected'>('idle')
+  const [castNotice, setCastNotice] = useState('')
   const audioPrefTimerRef = useRef<number | null>(null)
   const controlsTimerRef = useRef<number | null>(null)
   const countdownTimerRef = useRef<number | null>(null)
+  const castNoticeTimerRef = useRef<number | null>(null)
   const countdownActiveRef = useRef(false)
   const reactionReadyRef = useRef(true)
   const reactionCooldownTimerRef = useRef<number | null>(null)
@@ -611,16 +635,21 @@ export function Player({
 
     if (kind === 'hls' && HlsClass?.isSupported()) {
       setStage('加载 Manifest')
-      const hls = new HlsClass({ enableWorker: true, lowLatencyMode: false, backBufferLength: 30 })
+      const hls = new HlsClass({
+        enableWorker: true,
+        lowLatencyMode: false,
+        backBufferLength: 30,
+        maxBufferLength: 30,
+        maxMaxBufferLength: 60,
+        capLevelToPlayerSize: true,
+        startLevel: -1,
+      })
       hlsRef.current = hls
       hls.on(HlsClass.Events.MANIFEST_LOADING, () => setStage('Manifest 加载中'))
       hls.on(HlsClass.Events.MANIFEST_LOADED, () => setStage('Manifest 已加载'))
       hls.on(HlsClass.Events.LEVEL_LOADING, () => setStage('Playlist 加载中'))
       hls.on(HlsClass.Events.LEVEL_LOADED, () => setStage('Playlist 已加载'))
-      hls.on(HlsClass.Events.FRAG_LOADING, () => setStage('Fragment 加载中'))
-      hls.on(HlsClass.Events.FRAG_LOADED, () => setStage('Fragment 已加载'))
-      hls.on(HlsClass.Events.KEY_LOADING, () => setStage('Key 加载中'))
-      hls.on(HlsClass.Events.KEY_LOADED, () => setStage('Key 已加载'))
+      // FRAG 事件每个分片都会触发，播放中持续 setState 只会白烧渲染；加载态看 Manifest / Playlist 足够。
       hls.on(HlsClass.Events.MANIFEST_PARSED, () => {
         setQualityLevels(
           (hls.levels ?? []).map((level, index) => ({
@@ -666,6 +695,21 @@ export function Player({
     onEvent(event, time, paused, playbackRate)
   }
 
+  // 3-2-1 已砍：暂停后继续、首次起播、缓冲恢复都直接播。
+  // 双方都在同一帧，没有需要“藏”的启动延迟；多等 3 秒只会让暂停恢复变钝。
+  const resumeNow = () => {
+    const video = videoRef.current
+    if (!video) return
+    pendingPlayRef.current = false
+    void video
+      .play()
+      .then(() => {
+        if (video.paused) return
+        emit('play', video.currentTime, false, true)
+      })
+      .catch(() => setNeedsGesture(true))
+  }
+
   const revealControls = () => {
     setControlsVisible(true)
     if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current)
@@ -673,6 +717,65 @@ export function Player({
       controlsTimerRef.current = window.setTimeout(() => setControlsVisible(false), CONTROLS_HIDE_MS)
     }
   }
+
+  const showCastNotice = (text: string) => {
+    setCastNotice(text)
+    if (castNoticeTimerRef.current !== null) window.clearTimeout(castNoticeTimerRef.current)
+    castNoticeTimerRef.current = window.setTimeout(() => {
+      castNoticeTimerRef.current = null
+      setCastNotice('')
+    }, 4500)
+  }
+
+  // 投屏走浏览器原生 RemotePlayback（Chrome Cast / Safari AirPlay），不接第三方 SDK。
+  // 只改变媒体输出端，房间同步状态仍由本机播放器命令驱动；没有设备时按钮会给出可恢复提示。
+  useEffect(() => {
+    const video = videoRef.current as CastVideo | null
+    if (!video) return
+    video.setAttribute('x-webkit-airplay', 'allow')
+
+    const remote = video.remote
+    if (remote && typeof remote.prompt === 'function') {
+      setCastSupported(true)
+      const sync = () => {
+        setCastState(
+          remote.state === 'connected' ? 'connected' : remote.state === 'connecting' ? 'connecting' : 'idle',
+        )
+      }
+      const onConnect = () => {
+        sync()
+        showCastNotice('已投到电视')
+      }
+      const onDisconnect = () => {
+        sync()
+        showCastNotice('投屏已断开')
+      }
+      remote.addEventListener('connecting', sync)
+      remote.addEventListener('connect', onConnect)
+      remote.addEventListener('disconnect', onDisconnect)
+      sync()
+      return () => {
+        remote.removeEventListener('connecting', sync)
+        remote.removeEventListener('connect', onConnect)
+        remote.removeEventListener('disconnect', onDisconnect)
+      }
+    }
+
+    if (typeof video.webkitShowPlaybackTargetPicker === 'function') {
+      setCastSupported(true)
+      const sync = () => {
+        setCastState(video.webkitCurrentPlaybackTargetIsWireless ? 'connected' : 'idle')
+      }
+      const onState = () => {
+        sync()
+        showCastNotice(video.webkitCurrentPlaybackTargetIsWireless ? '已投到电视' : '投屏已断开')
+      }
+      video.addEventListener('webkitplaybacktargetstatechanged', onState)
+      sync()
+      return () => video.removeEventListener('webkitplaybacktargetstatechanged', onState)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const clearCountdown = () => {
     if (countdownTimerRef.current !== null) {
@@ -708,18 +811,6 @@ export function Player({
         .then(() => emit('play', video.currentTime, false, true))
         .catch(() => setNeedsGesture(true))
     }, 1000)
-  }
-
-  const beginCountdown = () => {
-    if (countdownActiveRef.current) return
-    const video = videoRef.current
-    if (!video) return
-    countdownActiveRef.current = true
-    setPauseNotice(null)
-    setPartnerWait(false)
-    partnerWaitRef.current = false
-    emit('countdown', video.currentTime, true, true)
-    startCountdown(3, true)
   }
 
   const pushFloatingReaction = (item: FloatingReaction) => {
@@ -798,7 +889,7 @@ export function Player({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [partnerReaction])
 
-  // 暂停礼仪：谁按的暂停、停在哪一帧，都直接显示；继续不自动恢复，走 3-2-1。
+  // 暂停礼仪：谁按的暂停、停在哪一帧，都直接显示；继续直接播，不再倒数。
   useEffect(() => {
     if (!state.url) {
       setPauseNotice(null)
@@ -878,7 +969,7 @@ export function Player({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, state.url])
 
-  // 对端连续缓冲超过 2 秒：先把本机停在同一帧，等 TA 好了再进入 3-2-1。
+  // 对端连续缓冲超过 2 秒：先把本机停在同一帧，等 TA 好了直接恢复。
   useEffect(() => {
     const video = videoRef.current
     if (!video || !state.url) return
@@ -907,7 +998,7 @@ export function Player({
     setPartnerWait(false)
     const shouldResume = partnerWaitAutoResumeRef.current
     partnerWaitAutoResumeRef.current = false
-    if (shouldResume) beginCountdown()
+    if (shouldResume) resumeNow()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [partnerBuffering, state.url])
   useEffect(() => {
@@ -1150,7 +1241,7 @@ export function Player({
     }
     if (partnerWaitRef.current && partnerBuffering) return
     if (video.paused) {
-      beginCountdown()
+      resumeNow()
     } else {
       pendingPlayRef.current = false
       clearCountdown()
@@ -1211,6 +1302,55 @@ export function Player({
       return
     }
     video?.webkitEnterFullscreen?.()
+  }
+
+  const openCast = () => {
+    const video = videoRef.current as CastVideo | null
+    if (!video) return
+    if (state.url.startsWith('blob:') || state.url.startsWith('data:')) {
+      showCastNotice('本地文件只在当前设备上，电视打不开；换成在线片源再投。')
+      return
+    }
+
+    // HLS 经 hls.js 会变成 blob MSE，电视端拿不到这个 blob；必须换 MP4 / 原生 HLS。
+    const currentSrc = video.currentSrc || video.src
+    if (currentSrc.startsWith('blob:')) {
+      showCastNotice('当前是 HLS 分片流，浏览器转码后电视端不认；先换 MP4 或原生 HLS 再投。')
+      return
+    }
+
+    const remote = video.remote
+    if (remote && typeof remote.prompt === 'function') {
+      if (castState === 'connecting') return
+      setCastState('connecting')
+      void remote
+        .prompt()
+        .then(() => {
+          if (remote.state === 'connected') {
+            setCastState('connected')
+            showCastNotice('已投到电视')
+          } else if (remote.state !== 'connecting') {
+            setCastState('idle')
+          }
+        })
+        .catch(error => {
+          setCastState(remote.state === 'connected' ? 'connected' : 'idle')
+          const name = error instanceof DOMException ? error.name : ''
+          showCastNotice(
+            name === 'NotAllowedError'
+              ? '投屏请求被浏览器拦住了，再点一次「投屏」；还不行就确认电视和这台设备在同一 Wi-Fi。'
+              : '没有找到可投屏的电视。确认电视和这台设备在同一 Wi-Fi，且浏览器支持 Cast / AirPlay。',
+          )
+        })
+      return
+    }
+
+    if (typeof video.webkitShowPlaybackTargetPicker === 'function') {
+      video.webkitShowPlaybackTargetPicker()
+      return
+    }
+
+    showCastNotice('当前浏览器不支持原生投屏。试试 Chrome / Edge 或 iPhone 的 AirPlay。')
   }
 
   const togglePictureInPicture = () => {
@@ -1290,6 +1430,7 @@ export function Player({
     return () => {
       if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current)
       if (countdownTimerRef.current !== null) window.clearInterval(countdownTimerRef.current)
+      if (castNoticeTimerRef.current !== null) window.clearTimeout(castNoticeTimerRef.current)
       if (reactionCooldownTimerRef.current !== null) window.clearTimeout(reactionCooldownTimerRef.current)
       if (partnerWaitTimerRef.current !== null) window.clearTimeout(partnerWaitTimerRef.current)
       for (const timer of reactionTimersRef.current.values()) window.clearTimeout(timer)
@@ -1415,8 +1556,8 @@ export function Player({
         </button>
       )}
 
-      {failoverNotice && !isEmpty && (
-        <div className="player-toast">{failoverNotice}</div>
+      {(failoverNotice || castNotice) && !isEmpty && (
+        <div className="player-toast">{castNotice || failoverNotice}</div>
       )}
 
       {loadError && !isEmpty && (
@@ -1600,6 +1741,23 @@ export function Player({
       )}
       {!isEmpty && currentSource && (
         <span className="player-source-label">{currentSource.name}</span>
+      )}
+      {!isEmpty && castSupported && (
+        <button
+          className={`cast-btn cast-float${castState !== 'idle' ? ' is-active' : ''}`}
+          type="button"
+          onClick={openCast}
+          aria-label={castState === 'connected' ? '投屏到电视，当前已连接' : '投屏到电视'}
+          aria-pressed={castState === 'connected'}
+          title={castState === 'connected' ? '已投到电视，点击更换设备' : '投屏到电视'}
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <rect x="3" y="4.5" width="18" height="11.5" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+            <path d="M8 20h8M12 16v4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            <path d="M3.5 12.5a7 7 0 0 1 7 7M3.5 9.5a10 10 0 0 1 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+          <span>{castState === 'connected' ? '投屏中' : castState === 'connecting' ? '连接中' : '投屏'}</span>
+        </button>
       )}
     </div>
   )

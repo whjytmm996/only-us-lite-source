@@ -49,6 +49,37 @@ function localMatches(query: string, films: Film[]): Film[] {
     .slice(0, 12)
 }
 
+function LocalFilmGrid({
+  films,
+  onPlay,
+  title,
+}: {
+  films: Film[]
+  onPlay: (film: Film) => void
+  title: string
+}) {
+  return (
+    <div className="catalog-section">
+      <h3>{title}</h3>
+      <div className="film-grid">
+        {films.map(film => (
+          <button className="film-card" type="button" key={film.id} onClick={() => onPlay(film)}>
+            <span className="film-cover" style={{ background: `linear-gradient(135deg, ${film.tone[0]}, ${film.tone[1]})` }}>
+              {film.poster && <img src={film.poster} alt="" loading="lazy" decoding="async" />}
+              <span className="film-license">{film.license}</span>
+            </span>
+            <span className="film-meta">
+              <strong>{film.title}</strong>
+              <span>{film.subtitle}</span>
+              <em>{sourcesOf(film).length} 个片源</em>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function offerLabel(type: string): string {
   if (type === 'flatrate') return '订阅'
   if (type === 'free') return '免费'
@@ -599,9 +630,10 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
 
   useEffect(() => {
     let cancelled = false
+    const controller = new AbortController()
     setTrendingLoading(true)
     setTrendingError('')
-    void getTrendingCatalog({ language: 'zh-CN' })
+    void getTrendingCatalog({ language: 'zh-CN', signal: controller.signal })
       .then(response => {
         if (cancelled) return
         setTrendingRaw(response.results)
@@ -620,6 +652,7 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
       })
     return () => {
       cancelled = true
+      controller.abort()
     }
   }, [])
 
@@ -650,7 +683,10 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
     setDetailStatus('ready')
     setDetailError('')
     setResults([])
-    setLocalResults([])
+
+    // 本机匹配是零网络延迟的：先把它摆出来，远程目录慢也不会让搜索看起来像卡死。
+    const immediate = localMatches(text, films)
+    setLocalResults(immediate)
 
     const catalogPromise = searchCatalog(text, { language: 'zh-CN', signal: controller.signal }).then(
       response => ({ ok: true as const, response }),
@@ -666,9 +702,7 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
       const mapped = catalog.response.results.map(item => attachLocalSources(item, mergedFilms))
       setResults(mapped)
       setMode('remote')
-      if (mapped.length === 0) {
-        setLocalResults(localMatches(text, films))
-      }
+      setLocalResults(mapped.length === 0 ? immediate : [])
       return
     }
 
@@ -784,7 +818,7 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
           <div className="catalog-trending-head">
             <div>
               <h3>正在搜索「{submitted}」</h3>
-              <p>先返回元数据，再匹配你的本机片源。</p>
+              <p>本机结果已经先列出来，远程目录继续加载。</p>
             </div>
             <span className="catalog-search-spinner" aria-hidden="true" />
           </div>
@@ -801,6 +835,10 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
             ))}
           </div>
         </div>
+      )}
+
+      {mode === 'loading' && localResults.length > 0 && (
+        <LocalFilmGrid films={localResults} onPlay={onPlay} title="本机片库先给你" />
       )}
 
       {(mode === 'idle' || searchEmpty) && trendingWithSources.length > 0 && (
@@ -854,25 +892,12 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
         </div>
       )}
 
-      {localResults.length > 0 && (
-        <div className="catalog-section">
-          <h3>{mode === 'local' ? '本机片库结果' : '没有远程结果，试试本机片库'}</h3>
-          <div className="film-grid">
-            {localResults.map(film => (
-              <button className="film-card" type="button" key={film.id} onClick={() => onPlay(film)}>
-                <span className="film-cover" style={{ background: `linear-gradient(135deg, ${film.tone[0]}, ${film.tone[1]})` }}>
-                  {film.poster && <img src={film.poster} alt="" loading="lazy" />}
-                  <span className="film-license">{film.license}</span>
-                </span>
-                <span className="film-meta">
-                  <strong>{film.title}</strong>
-                  <span>{film.subtitle}</span>
-                  <em>{sourcesOf(film).length} 个片源</em>
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
+      {mode !== 'loading' && localResults.length > 0 && (
+        <LocalFilmGrid
+          films={localResults}
+          onPlay={onPlay}
+          title={mode === 'local' ? '本机片库结果' : '没有远程结果，试试本机片库'}
+        />
       )}
 
       {detail && (

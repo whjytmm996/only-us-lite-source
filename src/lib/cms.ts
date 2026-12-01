@@ -1,4 +1,4 @@
-﻿import type {
+import type {
   CmsEpisodeRef,
   CmsFilmRef,
   CmsLineRef,

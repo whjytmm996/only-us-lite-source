@@ -6,12 +6,10 @@ param(
   [string]$ProjectRoot = (Split-Path -Parent $PSScriptRoot)
 )
 
+if (-not $BaseUrl) { throw 'BaseUrl is required.' }
+
 $ErrorActionPreference = 'Stop'
 Set-Location $ProjectRoot
-
-if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
-  throw 'BaseUrl is required, for example: -BaseUrl https://your-project.pages.dev'
-}
 
 $indexPath = Join-Path $ProjectRoot 'dist\index.html'
 $localHtml = Get-Content -LiteralPath $indexPath -Raw
