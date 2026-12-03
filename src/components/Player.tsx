@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type Hls from 'hls.js/light'
+import { castHls, ensureGoogleCast, watchCastState } from '../lib/cast'
 import { getSetting, saveSetting } from '../lib/db'
 import type { FilmSource } from '../lib/library'
 import type { ReactionKind, ReactionPayload, RoomState, SyncEvent } from '../lib/types'
@@ -18,6 +19,29 @@ const REACTIONS: Array<{ kind: ReactionKind; emoji: string; label: string }> = [
 
 function reactionLabel(kind: ReactionKind): string {
   return REACTIONS.find(item => item.kind === kind)?.label ?? ''
+}
+
+function castErrorMessage(error: unknown): string {
+  const detail =
+    typeof error === 'object' && error !== null
+      ? [String((error as { code?: unknown }).code ?? ''), String((error as { description?: unknown }).description ?? '')]
+          .join(' ')
+          .toLowerCase()
+      : String(error).toLowerCase()
+
+  if (
+    detail.includes('cast-sdk-load-failed') ||
+    detail.includes('cast-sdk-unavailable') ||
+    detail.includes('cast-api-unavailable')
+  ) {
+    return '没加载到 Google Cast。用 Chrome / Edge 打开，确认电视和电脑在同一 Wi-Fi；Safari 走 AirPlay。'
+  }
+  if (detail.includes('cancel')) return '已取消投屏。'
+  if (detail.includes('receiver') || detail.includes('device') || detail.includes('timeout') || detail.includes('no_session')) {
+    return '没找到电视：确认电视 / Chromecast 和这台设备在同一 Wi-Fi，Chrome 里能看到 Cast 设备。'
+  }
+  if (detail.includes('load')) return '电视连上了，但片源没拉起来。换一条线路再投；这条 HLS 可能被源站 CORS 拦住。'
+  return 'HLS 投屏没起来。确认电视 / Chromecast 与电脑同一 Wi-Fi；MP4 / 原生 HLS 仍可走系统投屏。'
 }
 
 type AudioPref = {
@@ -331,6 +355,9 @@ export function Player({
   const controlsTimerRef = useRef<number | null>(null)
   const countdownTimerRef = useRef<number | null>(null)
   const castNoticeTimerRef = useRef<number | null>(null)
+  const castUnsubRef = useRef<(() => void) | null>(null)
+  const castMutedRef = useRef<boolean | null>(null)
+  const castWasConnectedRef = useRef(false)
   const countdownActiveRef = useRef(false)
   const reactionReadyRef = useRef(true)
   const reactionCooldownTimerRef = useRef<number | null>(null)
@@ -353,6 +380,27 @@ export function Player({
   useEffect(() => {
     sourcesRef.current = sources
   }, [sources])
+
+  // HLS 投屏要先有 Google Cast SDK。提前加载，避免用户点击后等待网络、
+  // 把浏览器要求的用户手势时效耗掉。
+  useEffect(() => {
+    if (!state.url) return
+    const source = resolveSource(sourcesRef.current, state)
+    const isHls = source
+      ? source.type === 'hls' || quickKind(source.url) === 'hls' || /\/api\/hls/i.test(source.url)
+      : /\/api\/hls/i.test(state.url)
+    if (!isHls) return
+    void ensureGoogleCast()
+      .then(() => setCastSupported(true))
+      .catch(() => undefined)
+  }, [state.url, state.filmId, state.sourceId])
+
+  useEffect(() => {
+    return () => {
+      castUnsubRef.current?.()
+      castUnsubRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     onEventRef.current = onEvent
@@ -725,6 +773,23 @@ export function Player({
       castNoticeTimerRef.current = null
       setCastNotice('')
     }, 4500)
+  }
+
+  const muteForCast = () => {
+    const video = videoRef.current
+    if (!video) return
+    if (castMutedRef.current === null) castMutedRef.current = video.muted
+    video.muted = true
+    setMuted(true)
+  }
+
+  const restoreCastAudio = () => {
+    if (castMutedRef.current === null) return
+    const video = videoRef.current
+    const original = castMutedRef.current
+    castMutedRef.current = null
+    if (video) video.muted = original
+    setMuted(original)
   }
 
   // 投屏走浏览器原生 RemotePlayback（Chrome Cast / Safari AirPlay），不接第三方 SDK。
@@ -1304,7 +1369,11 @@ export function Player({
     video?.webkitEnterFullscreen?.()
   }
 
-  const openCast = () => {
+  // 投屏：
+  // - MP4 / Safari 原生 HLS 仍走浏览器 RemotePlayback / AirPlay；
+  // - Chrome / Edge 的 hls.js 是 blob MSE，原生投屏拿不到，改走 Google Cast
+  //   默认接收器，把原始 m3u8 地址交给电视自己拉流。
+  const openCast = async () => {
     const video = videoRef.current as CastVideo | null
     if (!video) return
     if (state.url.startsWith('blob:') || state.url.startsWith('data:')) {
@@ -1312,10 +1381,40 @@ export function Player({
       return
     }
 
-    // HLS 经 hls.js 会变成 blob MSE，电视端拿不到这个 blob；必须换 MP4 / 原生 HLS。
     const currentSrc = video.currentSrc || video.src
-    if (currentSrc.startsWith('blob:')) {
-      showCastNotice('当前是 HLS 分片流，浏览器转码后电视端不认；先换 MP4 或原生 HLS 再投。')
+    if (currentSrc.startsWith('blob:') || hlsRef.current) {
+      if (castState === 'connecting') return
+      setCastState('connecting')
+      try {
+        await ensureGoogleCast()
+        castUnsubRef.current?.()
+        castUnsubRef.current = watchCastState(next => {
+          setCastState(next)
+          if (next === 'connected') {
+            castWasConnectedRef.current = true
+            return
+          }
+          if (next === 'idle' && castWasConnectedRef.current) {
+            castWasConnectedRef.current = false
+            restoreCastAudio()
+            showCastNotice('投屏已断开')
+          }
+        })
+        const castUrl = new URL(state.url, window.location.href).href
+        await castHls(castUrl, {
+          title: currentSourceRef.current?.name ?? state.title,
+          currentTime: video.currentTime,
+          autoplay: !video.paused,
+        })
+        castWasConnectedRef.current = true
+        setCastState('connected')
+        muteForCast()
+        showCastNotice('已投到电视 · 本机静音，电视负责出声')
+      } catch (error) {
+        castWasConnectedRef.current = false
+        setCastState('idle')
+        showCastNotice(castErrorMessage(error))
+      }
       return
     }
 
@@ -1746,7 +1845,9 @@ export function Player({
         <button
           className={`cast-btn cast-float${castState !== 'idle' ? ' is-active' : ''}`}
           type="button"
-          onClick={openCast}
+          onClick={() => {
+            void openCast()
+          }}
           aria-label={castState === 'connected' ? '投屏到电视，当前已连接' : '投屏到电视'}
           aria-pressed={castState === 'connected'}
           title={castState === 'connected' ? '已投到电视，点击更换设备' : '投屏到电视'}

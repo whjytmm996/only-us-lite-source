@@ -13,6 +13,7 @@ import {
   type CatalogFilm,
 } from '../lib/catalog'
 import { getCatalogDetail, getTrendingCatalog, searchCatalog, CatalogApiError } from '../lib/catalog-client'
+import { peekCmsAvailability, probeCmsAvailability, type CmsAvailability } from '../lib/cms-availability'
 import { isCmsApi, parseHttpUrl } from '../lib/sources'
 import { CmsSources } from './CmsSources'
 import { DEMO_FILMS } from '../lib/library'
@@ -117,6 +118,53 @@ function sortedSources(list: PlaybackSource[]): PlaybackSource[] {
   return [...list].sort((a, b) => sourceRank(b) - sourceRank(a) || a.priority - b.priority)
 }
 
+/** 卡片可见时才后台预检在线片源；结果与详情页共用缓存，点进去秒开。 */
+function useCmsAvailability(title: string, year: number | undefined, enabled: boolean) {
+  const ref = useRef<HTMLElement | null>(null)
+  const [state, setState] = useState<'idle' | 'checking' | CmsAvailability>(() => {
+    const hit = enabled ? peekCmsAvailability(title, year) : null
+    return hit ?? 'idle'
+  })
+
+  useEffect(() => {
+    if (!enabled) return
+    const hit = peekCmsAvailability(title, year)
+    if (hit) {
+      setState(hit)
+      return
+    }
+    const element = ref.current
+    if (!element || typeof IntersectionObserver === 'undefined') return
+    let cancelled = false
+    const observer = new IntersectionObserver(
+      entries => {
+        if (!entries.some(entry => entry.isIntersecting)) return
+        observer.disconnect()
+        setState('checking')
+        void probeCmsAvailability(title, year).then(result => {
+          if (!cancelled) setState(result)
+        })
+      },
+      { rootMargin: '240px' },
+    )
+    observer.observe(element)
+    return () => {
+      cancelled = true
+      observer.disconnect()
+    }
+  }, [title, year, enabled])
+
+  return { ref, state }
+}
+
+function availabilityLabel(state: 'idle' | 'checking' | CmsAvailability): string {
+  if (state === 'idle') return '在线源待检'
+  if (state === 'checking') return '检测在线源…'
+  if (state.status === 'ok') return `在线 ${state.lines} 线 · ${state.episodes} 集`
+  if (state.status === 'none') return '无在线片源'
+  return '在线源检测失败'
+}
+
 function CatalogResultCard({
   item,
   onOpen,
@@ -126,8 +174,16 @@ function CatalogResultCard({
 }) {
   const local = item.localSources && item.localSources.length > 0
   const [posterBroken, setPosterBroken] = useState(false)
+  const { ref, state: availability } = useCmsAvailability(item.title, item.year, !local)
+  const onlineOk = !local && typeof availability === 'object' && availability.status === 'ok'
+  const footLabel = local ? catalogSourceLabel(item) : availabilityLabel(availability)
   return (
-    <article className={`catalog-card${local ? ' has-source' : ''}`}>
+    <article
+      className={`catalog-card${local || onlineOk ? ' has-source' : ''}`}
+      ref={node => {
+        ref.current = node
+      }}
+    >
       <button
         className="catalog-cover"
         type="button"
@@ -157,11 +213,11 @@ function CatalogResultCard({
         </button>
         {item.year && <p className="catalog-sub">{item.year}</p>}
         <div className="catalog-foot">
-          <span className={`catalog-source ${local ? 'has-source' : ''}`}>
-            {catalogSourceLabel(item)}
+          <span className={`catalog-source ${local || onlineOk ? 'has-source' : ''}`}>
+            {footLabel}
           </span>
           <button className="catalog-open" type="button" onClick={event => onOpen(event.currentTarget)}>
-            {local ? '选源' : '查看'}
+            {local ? '选源' : onlineOk ? '选集' : '查看'}
           </button>
         </div>
       </div>

@@ -1,4 +1,4 @@
-import type {
+﻿import type {
   CmsEpisode,
   CmsFilm,
   CmsLine,
@@ -184,13 +184,11 @@ async function probeHost(url: string, origin?: string): Promise<HostProbe> {
  * - 源站带 CORS：浏览器直连（省带宽，也不怕源站拦云机房）；
  * - 源站没 CORS：走代理；
  * - Worker 拉不到（多为云机房被拦）：交给浏览器直连试，失败时播放器会切下一条线路。
+ *
+ * 探测分两步：先把整个搜索的所有主机注册进同一张表并一次性并发探完，
+ * 再逐集套用结果。旧实现按条目串行 await 探测，十几个条目能把搜索拖到 20 秒以上。
  */
-async function prepareEpisodes(
-  lines: CmsLine[],
-  signer: HlsSigner,
-  probes: Map<string, Promise<HostProbe>>,
-  origin?: string,
-): Promise<CmsLine[]> {
+function registerProbes(lines: CmsLine[], probes: Map<string, Promise<HostProbe>>, origin?: string): void {
   for (const line of lines) {
     for (const episode of line.episodes) {
       if (!episode.url.startsWith('https://')) continue
@@ -198,10 +196,13 @@ async function prepareEpisodes(
       if (!probes.has(host)) probes.set(host, probeHost(episode.url, origin))
     }
   }
-  // 整个搜索共用一张主机探测表：同一主机只探一次，后面 await 直接命中缓存。
-  const resolved = new Map<string, HostProbe>()
-  await Promise.all([...probes.entries()].map(async ([host, task]) => resolved.set(host, await task)))
+}
 
+async function applyProbes(
+  lines: CmsLine[],
+  signer: HlsSigner,
+  resolved: Map<string, HostProbe>,
+): Promise<CmsLine[]> {
   return Promise.all(
     lines.map(async line => ({
       ...line,
@@ -227,39 +228,55 @@ export async function searchCms(rawQuery: string, env: HlsEnv, origin?: string):
   const byKey = new Map<string, CmsFilm>()
   const probes = new Map<string, Promise<HostProbe>>()
 
+  // 第一遍：只解析，不探测；把所有条目的主机一次性注册。
+  const parsed: Array<{ name: string; year: string; type: string; remarks: string; poster: string; lines: CmsLine[] }> = []
   for (let index = 0; index < results.length; index += 1) {
     const source = CMS_SOURCES[index]
     for (const vod of results[index].vods) {
       const name = text(vod.vod_name)
       if (!name) continue
-      const lines = await prepareEpisodes(parsePlayUrl(source, vod.vod_play_from, vod.vod_play_url), signer, probes, origin)
+      const lines = parsePlayUrl(source, vod.vod_play_from, vod.vod_play_url)
       if (lines.length === 0) continue
-
-      const year = text(vod.vod_year)
-      const key = filmKey(name, year)
-      const poster = text(vod.vod_pic)
-      const existing = byKey.get(key)
-
-      if (!existing) {
-        byKey.set(key, {
-          key,
-          name,
-          year,
-          type: text(vod.type_name),
-          remarks: text(vod.vod_remarks),
-          poster,
-          lines,
-        })
-        continue
-      }
-
-      for (const line of lines) {
-        const head = line.episodes[0]?.url
-        const duplicated = existing.lines.some(item => item.sourceId === line.sourceId && item.episodes[0]?.url === head)
-        if (!duplicated) existing.lines.push(line)
-      }
-      if (!existing.poster && poster) existing.poster = poster
+      registerProbes(lines, probes, origin)
+      parsed.push({
+        name,
+        year: text(vod.vod_year),
+        type: text(vod.type_name),
+        remarks: text(vod.vod_remarks),
+        poster: text(vod.vod_pic),
+        lines,
+      })
     }
+  }
+
+  // 全部主机并发探一次；同一主机只探一次。
+  const resolved = new Map<string, HostProbe>()
+  await Promise.all([...probes.entries()].map(async ([host, task]) => resolved.set(host, await task)))
+
+  for (const item of parsed) {
+    const lines = await applyProbes(item.lines, signer, resolved)
+    const key = filmKey(item.name, item.year)
+    const existing = byKey.get(key)
+
+    if (!existing) {
+      byKey.set(key, {
+        key,
+        name: item.name,
+        year: item.year,
+        type: item.type,
+        remarks: item.remarks,
+        poster: item.poster,
+        lines,
+      })
+      continue
+    }
+
+    for (const line of lines) {
+      const head = line.episodes[0]?.url
+      const duplicated = existing.lines.some(item => item.sourceId === line.sourceId && item.episodes[0]?.url === head)
+      if (!duplicated) existing.lines.push(line)
+    }
+    if (!existing.poster && item.poster) existing.poster = item.poster
   }
 
   const normalized = normalizeName(query)

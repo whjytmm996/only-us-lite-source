@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Film, PlaybackSource } from '../lib/library'
 import { buildCmsPlayable, searchCms, type CmsFilm, type CmsLine, type CmsSearchResponse } from '../lib/cms'
+import {
+  cmsCacheKey,
+  deleteCachedCmsSearch,
+  getCachedCmsSearch,
+  normalizeCmsName,
+  rankCmsFilms,
+  setCachedCmsSearch,
+} from '../lib/cms-availability'
 import { prefetchHls } from '../lib/hls-prefetch'
 
 type Props = {
@@ -12,40 +20,17 @@ type Props = {
   onSaveFilm: (film: Film) => Promise<Film>
 }
 
-/** 同一个片名反复打开时不再重复打接口；最多留 20 条。 */
-const CACHE_LIMIT = 20
-const cache = new Map<string, CmsSearchResponse>()
-
-function normalize(value: string): string {
-  return value.toLowerCase().replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）[\]【】_/|]+/g, '')
-}
-
-/** 候选排序：完全同名 > 以片名开头 > 包含片名，其次看年份接近，最后保持接口顺序。 */
-function rankFilms(films: CmsFilm[], title: string, year?: number): CmsFilm[] {
-  const target = normalize(title)
-  return films
-    .map((film, index) => {
-      const name = normalize(film.name)
-      const strength = name === target ? 3 : name.startsWith(target) ? 2 : name.includes(target) ? 1 : 0
-      const releaseYear = Number(film.year) || 0
-      const distance = year && releaseYear ? Math.abs(releaseYear - year) : 9999
-      return { film, strength, distance, index }
-    })
-    .sort((a, b) => b.strength - a.strength || a.distance - b.distance || a.index - b.index)
-    .map(item => item.film)
-}
-
 function matchLabel(film: CmsFilm, title: string): string {
-  const same = normalize(film.name) === normalize(title)
+  const same = normalizeCmsName(film.name) === normalizeCmsName(title)
   return same ? '同名' : '相近'
 }
 
 /** 详情页里自动加载的在线播放源：进来就查，选好集数点一下就能看。 */
 export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
-  const cacheKey = `${title}|${year ?? ''}`
-  const [loading, setLoading] = useState(!cache.has(cacheKey))
+  const cacheKey = cmsCacheKey(title, year)
+  const [loading, setLoading] = useState(!getCachedCmsSearch(cacheKey))
   const [error, setError] = useState('')
-  const [data, setData] = useState<CmsSearchResponse | null>(cache.get(cacheKey) ?? null)
+  const [data, setData] = useState<CmsSearchResponse | null>(getCachedCmsSearch(cacheKey))
   const [filmKey, setFilmKey] = useState('')
   const [busyLineId, setBusyLineId] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
@@ -53,7 +38,7 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
   useEffect(() => {
     let cancelled = false
     const controller = new AbortController()
-    const hit = cache.get(cacheKey)
+    const hit = getCachedCmsSearch(cacheKey)
     if (hit && reloadKey === 0) {
       setData(hit)
       setLoading(false)
@@ -65,8 +50,7 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
     void searchCms(title, controller.signal)
       .then(result => {
         if (cancelled) return
-        if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value as string)
-        cache.set(cacheKey, result)
+        setCachedCmsSearch(cacheKey, result)
         setData(result)
         setFilmKey('')
       })
@@ -84,7 +68,7 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
     }
   }, [cacheKey, reloadKey, title])
 
-  const films = useMemo(() => (data ? rankFilms(data.films, title, year) : []), [data, title, year])
+  const films = useMemo(() => (data ? rankCmsFilms(data.films, title, year) : []), [data, title, year])
   const film = films.find(item => item.key === filmKey) ?? films[0]
 
   const play = async (line: CmsLine, episodeIndex: number) => {
@@ -174,7 +158,7 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
         className="ghost cms-refresh"
         type="button"
         onClick={() => {
-          cache.delete(cacheKey)
+          deleteCachedCmsSearch(cacheKey)
           setReloadKey(key => key + 1)
         }}
       >
