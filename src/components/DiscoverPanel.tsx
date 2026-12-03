@@ -115,6 +115,103 @@ function sortedSources(list: PlaybackSource[]): PlaybackSource[] {
   return [...list].sort((a, b) => sourceRank(b) - sourceRank(a) || a.priority - b.priority)
 }
 
+/**
+ * 首页整屏大图轮播：参照影牛的逻辑——影片本身就是首页，片名、简介和操作压在剧照上。
+ * 只挂载“当前 + 下一张”，其余等轮到前再取，首屏不多拉图；用户点过之后不再自动轮播。
+ */
+function HeroCarousel({ items, onOpen }: { items: CatalogFilm[]; onOpen: (item: CatalogFilm) => void }) {
+  const count = items.length
+  const [index, setIndex] = useState(0)
+  const [paused, setPaused] = useState(false)
+  const [manual, setManual] = useState(false)
+  const reduceMotion = useMemo(
+    () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches),
+    [],
+  )
+
+  useEffect(() => {
+    if (paused || manual || reduceMotion || count < 2) return
+    const timer = window.setInterval(() => setIndex(value => (value + 1) % count), 7000)
+    return () => window.clearInterval(timer)
+  }, [paused, manual, reduceMotion, count])
+
+  const current = items[index] ?? items[0]
+  if (!current) return null
+  const mountedCount = Math.min(count, Math.max(2, index + 2))
+  const typeLabel = current.mediaType === 'tv' ? '剧集' : '电影'
+  const meta = [current.year, current.genres?.slice(0, 3).join(' / ')].filter(Boolean).join(' · ')
+  const jump = (next: number) => {
+    setManual(true)
+    setIndex((next + count) % count)
+  }
+
+  return (
+    <section
+      className="hero"
+      aria-roledescription="carousel"
+      aria-label="热门电影"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocusCapture={() => setPaused(true)}
+      onBlurCapture={() => setPaused(false)}
+    >
+      {items.slice(0, mountedCount).map((item, position) => {
+        const image = item.backdrop ?? item.poster
+        return (
+          <img
+            key={item.id}
+            className={`hero-bg${position === index ? ' is-active' : ''}`}
+            src={posterSrc(image, 'w1280')}
+            srcSet={`${posterSrc(image, 'w780')} 780w, ${posterSrc(image, 'w1280')} 1280w`}
+            sizes="100vw"
+            alt=""
+            aria-hidden="true"
+            decoding="async"
+          />
+        )
+      })}
+      <div className="hero-shade" aria-hidden="true" />
+      <div className="hero-inner">
+        <div className="hero-copy" key={current.id}>
+          <span className="hero-kicker">正在热播 · {typeLabel}</span>
+          <h2 className="hero-title">{current.title}</h2>
+          {meta && <p className="hero-meta">{meta}</p>}
+          {current.overview && <p className="hero-overview">{current.overview}</p>}
+          <div className="hero-actions">
+            <button className="hero-play" type="button" onClick={() => onOpen(current)}>
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <path d="M8 5.5v13l11-6.5z" fill="currentColor" />
+              </svg>
+              选片源，一起看
+            </button>
+            {count > 1 && (
+              <button className="hero-round" type="button" aria-label="换一部" onClick={() => jump(index + 1)}>
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4 12h16M14 6l6 6-6 6" />
+                </svg>
+              </button>
+            )}
+          </div>
+        </div>
+        {count > 1 && (
+          <div className="hero-dots">
+            {items.map((item, position) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`hero-dot${position === index ? ' is-active' : ''}`}
+                aria-label={`第 ${position + 1} 部：${item.title}`}
+                aria-current={position === index || undefined}
+                onClick={() => jump(position)}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}
+
 function CatalogResultCard({
   item,
   onOpen,
@@ -266,6 +363,10 @@ function CatalogDetailPanel({
     <section className="catalog-detail" aria-label={`${detail.title} 详情`}>
       {detail.backdrop && (
         <div className="catalog-detail-backdrop" style={{ backgroundImage: `url(${detail.backdrop})` }} />
+      )}
+      {/* 手机端用横版剧照做通栏头图，代替挤在左上角的竖版海报；桌面端不显示，也不下载这张图。 */}
+      {detail.backdrop && (
+        <img className="catalog-detail-banner" src={posterSrc(detail.backdrop, 'w780')} alt="" loading="lazy" decoding="async" />
       )}
 
       <div className="catalog-detail-main">
@@ -653,6 +754,11 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
     () => trending.map(item => attachLocalSources(item, allFilms)),
     [trending, allFilms],
   )
+  // 大图首页优先用“有剧照、有简介”的片，画面和文字才都完整；都不全时再用原顺序。
+  const heroItems = useMemo(() => {
+    const complete = trendingWithSources.filter(item => item.backdrop && item.overview)
+    return (complete.length > 0 ? complete : trendingWithSources).slice(0, 5)
+  }, [trendingWithSources])
   const searchEmpty =
     mode === 'remote' && results.length === 0 && localResults.length === 0
 
@@ -776,30 +882,39 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
 
   return (
     <section className="discover-panel" id="discover" aria-label="影视搜索">
-      <div className="discover-head">
-        <span className="kicker">ONLY US · 两个人的私人影院</span>
-        <h2>一个房码，两台设备，<br />同一部片。</h2>
-        <p className="discover-lead">免登录、不装 App。搜一部片，把房码发给 TA，播放、暂停、进度实时同步。</p>
-      </div>
+      {mode === 'idle' && trendingWithSources.length === 0 && trendingLoading && (
+        <div className="hero hero-skeleton" aria-hidden="true" />
+      )}
+      {mode === 'idle' && trendingWithSources.length > 0 && (
+        <HeroCarousel items={heroItems} onOpen={item => void openDetail(item)} />
+      )}
 
-      <form
-        className="discover-form"
-        onSubmit={event => {
-          event.preventDefault()
-          void runSearch(query)
-        }}
-      >
-        <input
-          value={query}
-          onChange={event => setQuery(event.target.value)}
-          placeholder="搜索电影或剧集"
-          aria-label="搜索影视"
-        />
-        <button className="primary" type="submit" disabled={!query.trim()}>
-          {mode === 'loading' ? '搜索中' : '搜索'}
-        </button>
-      </form>
-      <p className="discover-trust">本地优先 · 云端只存密文 · 密钥不上传 · 只属于你俩</p>
+      <div className="discover-toolbar">
+        <div className="discover-head">
+          <h1>一个房码，两台设备，同一部片。</h1>
+          <p className="discover-lead">免登录、不装 App。搜一部片，把房码发给 TA，播放、暂停、进度实时同步。</p>
+        </div>
+        <div className="discover-search">
+          <form
+            className="discover-form"
+            onSubmit={event => {
+              event.preventDefault()
+              void runSearch(query)
+            }}
+          >
+            <input
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              placeholder="搜索电影或剧集"
+              aria-label="搜索影视"
+            />
+            <button className="primary" type="submit" disabled={!query.trim()}>
+              {mode === 'loading' ? '搜索中' : '搜索'}
+            </button>
+          </form>
+          <p className="discover-trust">本地优先 · 云端只存密文 · 密钥不上传 · 只属于你俩</p>
+        </div>
+      </div>
 
       {error && <p className={`discover-error${mode === 'local' ? ' is-warning' : ''}`}>{error}</p>}
 
@@ -836,21 +951,26 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
       {(mode === 'idle' || searchEmpty) && trendingWithSources.length > 0 && (
         <div className="catalog-section catalog-trending" id="catalog-trending">
           <div className="catalog-trending-head">
-            <div>
+            <div className="catalog-trending-title">
               <h3>热门电影</h3>
-              <p>{searchEmpty ? '没搜到，就从热门里挑一部。' : '先从最近的热门里挑一部，点开就能选源。'}</p>
+              <p>{searchEmpty ? '没搜到，就从热门里挑一部。' : '最近大家都在看的，点开选个片源就能一起看。'}</p>
             </div>
             <div className="catalog-trending-actions">
               <span>{trendingLoading ? '刷新中' : `${trendingWithSources.length} 部`}</span>
               {trendingWithSources.length > 6 && (
-                <button className="catalog-expand-link" type="button" onClick={() => setCatalogExpanded(value => !value)}>
+                <button
+                  className="catalog-expand-link"
+                  type="button"
+                  aria-expanded={catalogExpanded}
+                  onClick={() => setCatalogExpanded(value => !value)}
+                >
                   {catalogExpanded ? '收起' : '全部'}
                 </button>
               )}
             </div>
           </div>
-          <div className="catalog-grid">
-            {(catalogExpanded ? trendingWithSources : trendingWithSources.slice(0, 6)).map(item => (
+          <div className={catalogExpanded ? 'catalog-grid' : 'catalog-grid is-rail'}>
+            {trendingWithSources.map(item => (
               <CatalogResultCard
                 key={item.id}
                 item={item}

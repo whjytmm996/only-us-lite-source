@@ -34,11 +34,14 @@ function posterUrl(path: string): string {
 /**
  * 浏览器端用：TMDB 图片改走站内代理。国内直连 image.tmdb.org 一张要 3.5 秒，
  * 还占着连接数；站内代理在边缘缓存一份，浏览器再缓存 7 天。其它地址原样返回。
+ * size 可换成别的尺寸段（如 w1280），用于整屏大图。
  */
-export function posterSrc(value: string | null | undefined): string | undefined {
+export function posterSrc(value: string | null | undefined, size?: string): string | undefined {
   if (!value) return undefined
-  const path = tmdbImagePath(value)
-  return path ? posterUrl(path) : value
+  let path = tmdbImagePath(value)
+  if (!path) return value
+  if (size) path = path.replace(/^(\/t\/p\/)[^/]+/, `$1${size}`)
+  return posterUrl(path)
 }
 
 /** 和 posterSrc 配套的 srcset：按尺寸逐个换。 */
