@@ -21,6 +21,34 @@ export class CatalogApiError extends Error {
 
 const API_BASE = (import.meta.env.VITE_CATALOG_API_BASE as string | undefined)?.replace(/\/$/, '') ?? '/api'
 
+/** 取出 TMDB 图片的路径（含尺寸段）；不是 TMDB 图片返回 null。 */
+function tmdbImagePath(value: string): string | null {
+  const match = value.match(/^(?:https:\/\/image\.tmdb\.org)?(\/t\/p\/[^/]+\/[^?#]+)$/)
+  return match ? match[1] : null
+}
+
+function posterUrl(path: string): string {
+  return `${API_BASE}/poster?u=${encodeURIComponent(path)}`
+}
+
+/**
+ * 浏览器端用：TMDB 图片改走站内代理。国内直连 image.tmdb.org 一张要 3.5 秒，
+ * 还占着连接数；站内代理在边缘缓存一份，浏览器再缓存 7 天。其它地址原样返回。
+ */
+export function posterSrc(value: string | null | undefined): string | undefined {
+  if (!value) return undefined
+  const path = tmdbImagePath(value)
+  return path ? posterUrl(path) : value
+}
+
+/** 和 posterSrc 配套的 srcset：按尺寸逐个换。 */
+export function posterSrcSet(value: string | null | undefined, sizes: string[] = ['w342', 'w500', 'w780']): string | undefined {
+  if (!value) return undefined
+  const match = tmdbImagePath(value)?.match(/^(\/t\/p\/)[^/]+(\/.+)$/)
+  if (!match) return undefined
+  return sizes.map(size => `${posterUrl(`${match[1]}${size}${match[2]}`)} ${Number(size.replace(/\D/g, '')) || 500}w`).join(', ')
+}
+
 async function requestJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), 12000)

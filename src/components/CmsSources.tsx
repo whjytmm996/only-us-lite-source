@@ -47,7 +47,7 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
 
     setLoading(true)
     setError('')
-    void searchCms(title, controller.signal)
+    void searchCms(title, controller.signal, { fresh: reloadKey > 0 })
       .then(result => {
         if (cancelled) return
         setCachedCmsSearch(cacheKey, result)
@@ -101,11 +101,15 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
 
       <div className="cms-sources">
         {loading && <span className="cms-chip is-loading">正在获取在线片源…</span>}
-        {data?.sources.map(item => (
-          <span key={item.id} className={`cms-chip ${item.ok ? 'is-ok' : 'is-failed'}`}>
-            {item.name} {item.ok ? `${item.count} 条` : `失败（${item.error ?? '未知'}）`}
+        {/* 只列出这次真取到片源的采集站；没取到的站对选片没有帮助，不占位置。 */}
+        {data?.sources.filter(item => item.ok && item.count > 0).map(item => (
+          <span key={item.id} className="cms-chip is-ok">
+            {item.name} {item.count} 条
           </span>
         ))}
+        {!loading && data && films.length > 0 && data.sources.some(item => !item.ok) && (
+          <span className="cms-chip is-failed">另有 {data.sources.filter(item => !item.ok).length} 个采集站未响应</span>
+        )}
       </div>
 
       {!loading && data && films.length === 0 && (

@@ -41,10 +41,16 @@ function fail(error: unknown): Response {
   )
 }
 
-async function cachedJson(ctx: Ctx, url: URL, producer: () => Promise<unknown>, ttl = CACHE_TTL): Promise<Response> {
+async function cachedJson(
+  ctx: Ctx,
+  url: URL,
+  producer: () => Promise<unknown>,
+  ttl = CACHE_TTL,
+  options: { fresh?: boolean } = {},
+): Promise<Response> {
   const cacheKey = new Request(url.toString(), { method: 'GET' })
   const cache = typeof caches !== 'undefined' ? caches.default : undefined
-  if (cache) {
+  if (cache && !options.fresh) {
     const hit = await cache.match(cacheKey)
     if (hit) {
       const response = new Response(hit.body, hit)
@@ -62,6 +68,63 @@ async function cachedJson(ctx: Ctx, url: URL, producer: () => Promise<unknown>, 
   })
   if (cache) ctx.waitUntil(cache.put(cacheKey, response.clone()))
   return response
+}
+
+const POSTER_TTL = 7 * 24 * 3600
+const POSTER_PATH_RE = /^\/t\/p\/(?:w\d+|h\d+|original)\/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp)$/i
+const POSTER_MAX_BYTES = 1.5 * 1024 * 1024
+
+/**
+ * 海报走站内代理。国内直连 image.tmdb.org 一张要 3.5 秒，还占着浏览器的连接数；
+ * 这里从边缘取回后缓存一份（浏览器再缓存 7 天），之后同一张图基本是就近返回。
+ * 只放行 TMDB 的图片路径，不能当通用图片代理用。
+ */
+async function posterProxy(ctx: Ctx, url: URL): Promise<Response> {
+  const upstream = url.searchParams.get('u') ?? ''
+  if (!POSTER_PATH_RE.test(upstream)) {
+    return json({ error: '图片地址无效', code: 'invalid_poster' }, { status: 400 })
+  }
+  const cache = typeof caches !== 'undefined' ? caches.default : undefined
+  // 缓存键放在本站域名下的固定前缀里，只认路径部分；和真实请求地址分开，避免互相串。
+  const cacheKey = new Request(`${url.origin}/api/poster-cache${upstream}`, { method: 'GET' })
+  if (cache) {
+    const hit = await cache.match(cacheKey)
+    if (hit) {
+      const cached = new Response(hit.body, hit)
+      cached.headers.set('x-poster-cache', 'hit')
+      return cached
+    }
+  }
+
+  const response = await fetch(`https://image.tmdb.org${upstream}`, {
+    headers: { accept: 'image/avif,image/webp,image/*' },
+  })
+  if (!response.ok) return json({ error: '图片获取失败', code: 'poster_upstream' }, { status: 502 })
+  const type = response.headers.get('content-type') ?? ''
+  if (!type.startsWith('image/')) return json({ error: '图片格式无效', code: 'invalid_poster' }, { status: 502 })
+  const body = await response.arrayBuffer()
+  if (body.byteLength > POSTER_MAX_BYTES) return json({ error: '图片过大', code: 'invalid_poster' }, { status: 502 })
+
+  const out = new Response(body, {
+    status: 200,
+    headers: {
+      'content-type': type,
+      'cache-control': `public, max-age=${POSTER_TTL}`,
+      'x-poster-cache': 'miss',
+    },
+  })
+  // 写缓存的结果写进响应头，线上能直接看出边缘缓存有没有写进去。
+  let putState = 'skip'
+  if (cache) {
+    try {
+      await cache.put(cacheKey, out.clone())
+      putState = 'ok'
+    } catch (error) {
+      putState = `err:${String(error instanceof Error ? error.message : error).slice(0, 80)}`
+    }
+  }
+  out.headers.set('x-poster-put', putState)
+  return out
 }
 
 export async function onRequest(ctx: Ctx): Promise<Response> {
@@ -96,6 +159,9 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
     if (await isBlocked(ctx.env, ip)) {
       return json({ error: '该 IP 已被限制访问', code: 'ip_blocked' }, { status: 403 })
     }
+
+    // 海报不占内容接口的限流额度，也不受维护模式影响。
+    if (path === '/poster') return await posterProxy(ctx, url)
 
     if (isAdmin) {
       try {
@@ -141,11 +207,19 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
       if (!query) return json({ error: '请输入片名', code: 'invalid_query' }, { status: 400 })
       const maxLen = Number(cfg.cms_max_query_len) || 40
       if (query.length > maxLen) return json({ error: `搜索词不能超过 ${maxLen} 个字符`, code: 'invalid_query' }, { status: 400 })
-      // 采集站慢时一次搜索要几秒：按「查询词 + 来源」缓存两分钟，重复打开同一部片秒开。
+      // 采集站慢时一次搜索要几秒：按「查询词 + 来源」缓存十分钟，重复打开同一部片秒开；
+      // 详情页点「重新获取」带 fresh=1，跳过缓存重新查一遍并刷新缓存。
       const origin = ctx.request.headers.get('origin') ?? ''
       const cacheUrl = new URL(url)
       cacheUrl.searchParams.set('o', origin)
-      return await cachedJson(ctx, cacheUrl, () => searchCms(query, ctx.env, origin || undefined), 120)
+      cacheUrl.searchParams.delete('fresh')
+      return await cachedJson(
+        ctx,
+        cacheUrl,
+        () => searchCms(query, ctx.env, origin || undefined),
+        600,
+        { fresh: url.searchParams.get('fresh') === '1' },
+      )
     }
 
     // m3u8 / 分片代理：跨域、响应头、HTTPS 页面播 HTTP 流都在这里兜住。

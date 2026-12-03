@@ -4,16 +4,13 @@ import type { Film, PlaybackSource } from '../lib/library'
 import { inferSourceKind, sourcesOf } from '../lib/library'
 import {
   attachLocalSources,
-  catalogSourceLabel,
   catalogToFilm,
   findLocalFilm,
   tmdbImage,
-  tmdbImageSet,
   type CatalogDetail,
   type CatalogFilm,
 } from '../lib/catalog'
-import { getCatalogDetail, getTrendingCatalog, searchCatalog, CatalogApiError } from '../lib/catalog-client'
-import { peekCmsAvailability, probeCmsAvailability, type CmsAvailability } from '../lib/cms-availability'
+import { getCatalogDetail, getTrendingCatalog, searchCatalog, posterSrc, posterSrcSet, CatalogApiError } from '../lib/catalog-client'
 import { isCmsApi, parseHttpUrl } from '../lib/sources'
 import { CmsSources } from './CmsSources'
 import { DEMO_FILMS } from '../lib/library'
@@ -118,53 +115,6 @@ function sortedSources(list: PlaybackSource[]): PlaybackSource[] {
   return [...list].sort((a, b) => sourceRank(b) - sourceRank(a) || a.priority - b.priority)
 }
 
-/** 卡片可见时才后台预检在线片源；结果与详情页共用缓存，点进去秒开。 */
-function useCmsAvailability(title: string, year: number | undefined, enabled: boolean) {
-  const ref = useRef<HTMLElement | null>(null)
-  const [state, setState] = useState<'idle' | 'checking' | CmsAvailability>(() => {
-    const hit = enabled ? peekCmsAvailability(title, year) : null
-    return hit ?? 'idle'
-  })
-
-  useEffect(() => {
-    if (!enabled) return
-    const hit = peekCmsAvailability(title, year)
-    if (hit) {
-      setState(hit)
-      return
-    }
-    const element = ref.current
-    if (!element || typeof IntersectionObserver === 'undefined') return
-    let cancelled = false
-    const observer = new IntersectionObserver(
-      entries => {
-        if (!entries.some(entry => entry.isIntersecting)) return
-        observer.disconnect()
-        setState('checking')
-        void probeCmsAvailability(title, year).then(result => {
-          if (!cancelled) setState(result)
-        })
-      },
-      { rootMargin: '240px' },
-    )
-    observer.observe(element)
-    return () => {
-      cancelled = true
-      observer.disconnect()
-    }
-  }, [title, year, enabled])
-
-  return { ref, state }
-}
-
-function availabilityLabel(state: 'idle' | 'checking' | CmsAvailability): string {
-  if (state === 'idle') return '在线源待检'
-  if (state === 'checking') return '检测在线源…'
-  if (state.status === 'ok') return `在线 ${state.lines} 线 · ${state.episodes} 集`
-  if (state.status === 'none') return '无在线片源'
-  return '在线源检测失败'
-}
-
 function CatalogResultCard({
   item,
   onOpen,
@@ -174,27 +124,19 @@ function CatalogResultCard({
 }) {
   const local = item.localSources && item.localSources.length > 0
   const [posterBroken, setPosterBroken] = useState(false)
-  const { ref, state: availability } = useCmsAvailability(item.title, item.year, !local)
-  const onlineOk = !local && typeof availability === 'object' && availability.status === 'ok'
-  const footLabel = local ? catalogSourceLabel(item) : availabilityLabel(availability)
   return (
-    <article
-      className={`catalog-card${local || onlineOk ? ' has-source' : ''}`}
-      ref={node => {
-        ref.current = node
-      }}
-    >
+    <article className={`catalog-card${local ? ' has-source' : ''}`}>
       <button
-        className="catalog-cover"
+        className="catalog-cover catalog-open"
         type="button"
         onClick={event => onOpen(event.currentTarget)}
         aria-label={`查看 ${item.title}`}
       >
         {item.poster && !posterBroken ? (
           <img
-            src={item.poster}
-            srcSet={tmdbImageSet(item.poster, ['w342', 'w500', 'w780'])}
-            sizes="(max-width: 640px) 42vw, (max-width: 900px) 30vw, 250px"
+            src={posterSrc(item.poster)}
+            srcSet={posterSrcSet(item.poster, ['w342', 'w500', 'w780'])}
+            sizes="(max-width: 640px) 46vw, (max-width: 900px) 30vw, 250px"
             width={500}
             height={750}
             alt=""
@@ -205,22 +147,16 @@ function CatalogResultCard({
         ) : (
           <span className="catalog-cover-fallback">{item.title.slice(0, 1)}</span>
         )}
-        <span className="catalog-type">{item.mediaType === 'tv' ? '剧集' : '电影'}</span>
+        <span className="catalog-cover-shade" aria-hidden="true" />
+        <span className="catalog-cover-cta" aria-hidden="true">{local ? '选源' : '查看'}</span>
       </button>
-      <div className="catalog-body">
-        <button className="catalog-title" type="button" onClick={event => onOpen(event.currentTarget)}>
-          {item.title}
-        </button>
-        {item.year && <p className="catalog-sub">{item.year}</p>}
-        <div className="catalog-foot">
-          <span className={`catalog-source ${local || onlineOk ? 'has-source' : ''}`}>
-            {footLabel}
-          </span>
-          <button className="catalog-open" type="button" onClick={event => onOpen(event.currentTarget)}>
-            {local ? '选源' : onlineOk ? '选集' : '查看'}
-          </button>
-        </div>
-      </div>
+      <button className="catalog-title" type="button" onClick={event => onOpen(event.currentTarget)}>
+        {item.title}
+      </button>
+      <p className="catalog-sub">
+        {[item.year, item.mediaType === 'tv' ? '剧集' : '电影'].filter(Boolean).join(' · ')}
+        {local && <span className="catalog-source has-source">本机有源</span>}
+      </p>
     </article>
   )
 }
@@ -336,8 +272,8 @@ function CatalogDetailPanel({
         {detail.poster && !posterBroken ? (
           <img
             className="catalog-detail-poster"
-            src={detail.poster}
-            srcSet={tmdbImageSet(detail.poster, ['w342', 'w500'])}
+            src={posterSrc(detail.poster)}
+            srcSet={posterSrcSet(detail.poster, ['w342', 'w500'])}
             sizes="(max-width: 640px) 168px, 112px"
             width={500}
             height={750}
@@ -448,8 +384,8 @@ function CatalogDetailPanel({
                     <div className="catalog-cast-member" key={member.id}>
                       {member.profile ? (
                         <img
-                          src={tmdbImage(member.profile, 'w185')}
-                          srcSet={tmdbImageSet(tmdbImage(member.profile, 'w185'), ['w185'])}
+                          src={posterSrc(tmdbImage(member.profile, 'w185'))}
+                          srcSet={posterSrcSet(tmdbImage(member.profile, 'w185'), ['w185'])}
                           width={185}
                           height={278}
                           alt=""
@@ -481,13 +417,13 @@ function CatalogDetailPanel({
                         target="_blank"
                         rel="noreferrer"
                       >
-                        {offer.logo && <img src={tmdbImage(offer.logo, 'w342')} alt="" />}
+                        {offer.logo && <img src={posterSrc(tmdbImage(offer.logo, 'w342'))} alt="" />}
                         <span>{offer.providerName}</span>
                         <em>{offerLabel(offer.offerType)}</em>
                       </a>
                     ) : (
                       <span className="catalog-offer" key={`${offer.providerId}-${offer.offerType}`}>
-                        {offer.logo && <img src={tmdbImage(offer.logo, 'w342')} alt="" />}
+                        {offer.logo && <img src={posterSrc(tmdbImage(offer.logo, 'w342'))} alt="" />}
                         <span>{offer.providerName}</span>
                         <em>{offerLabel(offer.offerType)}</em>
                       </span>

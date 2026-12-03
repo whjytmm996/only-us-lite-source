@@ -61,7 +61,7 @@ export async function probeCmsSource(
   return { ok: status.ok, count: status.count, ms: Date.now() - start, error: status.error }
 }
 
-const SOURCE_TIMEOUT_MS = 4500
+const SOURCE_TIMEOUT_MS = 3500
 const MAX_FILMS = 12
 const M3U8_RE = /\.m3u8(?:[?#]|$)/i
 
@@ -161,96 +161,21 @@ async function fetchSource(
   }
 }
 
-const PROBE_TIMEOUT_MS = 1600
-const PROBE_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-
-type HostProbe = {
-  reachable: boolean
-  cors: boolean
-}
-
-type ProbeResult = {
-  ok: boolean
-  cors: boolean
-}
-
-async function fetchProbe(url: string, headers: Record<string, string>, origin?: string): Promise<ProbeResult> {
-  try {
-    const response = await fetch(url, {
-      headers,
-      redirect: 'follow',
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-    })
-    const allowOrigin = response.headers.get('access-control-allow-origin') ?? ''
-    await response.body?.cancel()
-    return {
-      ok: response.ok,
-      cors: allowOrigin === '*' || (Boolean(origin) && allowOrigin === origin),
-    }
-  } catch {
-    return { ok: false, cors: false }
-  }
-}
-
 /**
- * 每个源站只探一次，先按浏览器的方式探（带 Referer / Origin，因为不少 CDN 会按 Referer 拦），
- * 被拒后再用 Worker 自己的身份探一次：
- * - 浏览器能拿且带 CORS → 直连；
- * - 浏览器被拒但 Worker 能拿 → 走代理（代理带的是源站自己的 Referer）；
- * - 两边都拿不到 → 还是交给浏览器直连试（Cloudflare 出口可能被源站单独拦）。
- */
-async function probeHost(url: string, origin?: string): Promise<HostProbe> {
-  const browserHeaders: Record<string, string> = { 'user-agent': PROBE_UA, accept: '*/*' }
-  if (origin) {
-    browserHeaders.referer = `${origin}/`
-    browserHeaders.origin = origin
-  }
-  const browserLike = await fetchProbe(url, browserHeaders, origin)
-  if (browserLike.ok) return { reachable: true, cors: browserLike.cors }
-
-  const workerLike = await fetchProbe(url, { 'user-agent': PROBE_UA, accept: '*/*' }, origin)
-  if (workerLike.ok) return { reachable: true, cors: false }
-
-  return { reachable: false, cors: false }
-}
-
-/**
- * 决定每一集怎么播：
+ * 决定每一集怎么播。搜索时不再探测播放主机：一次探测最长 3.2 秒，占整次搜索的大半，
+ * 而且探测结果只影响“直连还是走代理”这一个选择。
  * - http 流：页面是 https，必须走站内代理；
- * - 源站带 CORS：浏览器直连（省带宽，也不怕源站拦云机房）；
- * - 源站没 CORS：走代理；
- * - Worker 拉不到（多为云机房被拦）：交给浏览器直连试，失败时播放器会切下一条线路。
- *
- * 探测分两步：先把整个搜索的所有主机注册进同一张表并一次性并发探完，
- * 再逐集套用结果。旧实现按条目串行 await 探测，十几个条目能把搜索拖到 20 秒以上。
+ * - https 流：先按直连给，直连被源站拒（403 / 无 CORS）时播放器会自动改走代理重试一次。
+ * 代理地址在这里先签好备用，播放器切换时不用再请求接口。
  */
-function registerProbes(lines: CmsLine[], probes: Map<string, Promise<HostProbe>>, origin?: string): void {
-  for (const line of lines) {
-    for (const episode of line.episodes) {
-      if (!episode.url.startsWith('https://')) continue
-      const host = new URL(episode.url).hostname
-      if (!probes.has(host)) probes.set(host, probeHost(episode.url, origin))
-    }
-  }
-}
-
-async function applyProbes(
-  lines: CmsLine[],
-  signer: HlsSigner,
-  resolved: Map<string, HostProbe>,
-): Promise<CmsLine[]> {
+async function attachRoutes(lines: CmsLine[], signer: HlsSigner): Promise<CmsLine[]> {
   return Promise.all(
     lines.map(async line => ({
       ...line,
       episodes: await Promise.all(
         line.episodes.map(async (episode: CmsEpisode) => {
-          // 代理地址永远备一份：直连被源站拒时，播放器会本地改走代理重试。
           const proxy = await signer.path(episode.url)
           if (episode.url.startsWith('http://')) return { ...episode, proxy, proxyOnly: true }
-          const probe = resolved.get(new URL(episode.url).hostname)
-          if (probe?.reachable && probe.cors) return { ...episode, proxy, direct: true }
-          if (probe?.reachable) return { ...episode, proxy, proxyOnly: true }
           return { ...episode, proxy, direct: true }
         }),
       ),
@@ -264,9 +189,7 @@ export async function searchCms(rawQuery: string, env: HlsEnv & RoomEnv, origin?
   const sources = await loadSources(env)
   const results = await Promise.all(sources.map(source => fetchSource(source, query)))
   const byKey = new Map<string, CmsFilm>()
-  const probes = new Map<string, Promise<HostProbe>>()
 
-  // 第一遍：只解析，不探测；把所有条目的主机一次性注册。
   const parsed: Array<{ name: string; year: string; type: string; remarks: string; poster: string; lines: CmsLine[] }> = []
   for (let index = 0; index < results.length; index += 1) {
     const source = sources[index]
@@ -275,7 +198,6 @@ export async function searchCms(rawQuery: string, env: HlsEnv & RoomEnv, origin?
       if (!name) continue
       const lines = parsePlayUrl(source, vod.vod_play_from, vod.vod_play_url)
       if (lines.length === 0) continue
-      registerProbes(lines, probes, origin)
       parsed.push({
         name,
         year: text(vod.vod_year),
@@ -287,12 +209,8 @@ export async function searchCms(rawQuery: string, env: HlsEnv & RoomEnv, origin?
     }
   }
 
-  // 全部主机并发探一次；同一主机只探一次。
-  const resolved = new Map<string, HostProbe>()
-  await Promise.all([...probes.entries()].map(async ([host, task]) => resolved.set(host, await task)))
-
   for (const item of parsed) {
-    const lines = await applyProbes(item.lines, signer, resolved)
+    const lines = await attachRoutes(item.lines, signer)
     const key = filmKey(item.name, item.year)
     const existing = byKey.get(key)
 

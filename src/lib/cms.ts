@@ -1,4 +1,4 @@
-import type {
+﻿import type {
   CmsEpisodeRef,
   CmsFilmRef,
   CmsLineRef,
@@ -58,8 +58,8 @@ export function hlsProxyUrl(raw: string): string {
 
 /**
  * 决定这一集怎么播：
- * - direct：源站允许浏览器直连，直接用原始地址；
- * - proxyOnly：http 流或源站没 CORS，只能走站内代理；
+ * - direct：先按原始地址直连；被源站拒（403 / 无 CORS）时播放器会改走代理重试一次；
+ * - proxyOnly：http 流（页面是 https，必须走站内代理）；
  * - 老数据没有标记：https 一律先直连，http 走代理。
  */
 export function episodeProxyUrl(episode: CmsEpisode): string {
@@ -69,7 +69,7 @@ export function episodeProxyUrl(episode: CmsEpisode): string {
   return episode.proxy ? absolute(episode.proxy) : hlsProxyUrl(episode.url)
 }
 
-export async function searchCms(query: string, signal?: AbortSignal): Promise<CmsSearchResponse> {
+export async function searchCms(query: string, signal?: AbortSignal, options: { fresh?: boolean } = {}): Promise<CmsSearchResponse> {
   const wd = query.trim()
   if (!wd) throw new Error('请输入片名')
 
@@ -79,7 +79,9 @@ export async function searchCms(query: string, signal?: AbortSignal): Promise<Cm
   signal?.addEventListener('abort', abort, { once: true })
 
   try {
-    const response = await fetch(`${apiUrl('/cms/search')}?${new URLSearchParams({ wd })}`, {
+    const params = new URLSearchParams({ wd })
+    if (options.fresh) params.set('fresh', '1')
+    const response = await fetch(`${apiUrl('/cms/search')}?${params}`, {
       signal: controller.signal,
       headers: { accept: 'application/json' },
     })
@@ -219,7 +221,8 @@ export function buildCmsPlayable(film: CmsFilm, lineId: string, episodeIndex: nu
     film: {
       id: filmId,
       title: film.name,
-      subtitle: [target.name, film.year, film.type, film.remarks].filter(Boolean).join(' · '),
+      // 集名、类型、备注经常是同一个词（如「预告片 · 2026 · 预告片 · 预告片」），去重后再拼。
+      subtitle: [...new Set([target.name, film.year, film.type, film.remarks].filter(Boolean))].join(' · '),
       url: source.url,
       license: '苹果CMS 聚合',
       note: `${sources.length}/${film.lines.length} 条线路 · ${reference.episodes.length} 集`,

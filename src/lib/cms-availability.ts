@@ -1,11 +1,10 @@
 /**
- * 目录页在线片源预检：卡片可见时后台查一次聚合接口，
- * 结果与详情页 CmsSources 共用缓存——点进去不再等接口。
+ * 在线片源搜索结果的内存缓存（详情页 CmsSources 用）。
  *
- * 约束：并发最多 2，同名条目去重；服务端 /api/cms/search 自带 120s 边缘缓存，
- * 这里再加一层内存缓存（可用 10 分钟 / 失败 60 秒），滚动来回不重复打接口。
+ * 首页卡片不再后台预检片源：每次预检都是一次完整的采集站聚合搜索，
+ * 一页 6 张卡就是 6 次 5–8 秒的请求。点开详情时再查，查过的片名在这里命中。
  */
-import { searchCms, type CmsFilm, type CmsSearchResponse } from './cms'
+import type { CmsFilm, CmsSearchResponse } from './cms'
 
 export function cmsCacheKey(title: string, year?: number): string {
   return `${title}|${year ?? ''}`
@@ -27,7 +26,6 @@ export function setCachedCmsSearch(key: string, value: CmsSearchResponse): void 
 
 export function deleteCachedCmsSearch(key: string): void {
   searchCache.delete(key)
-  availabilityCache.delete(key)
 }
 
 export function normalizeCmsName(value: string): string {
@@ -47,80 +45,4 @@ export function rankCmsFilms(films: CmsFilm[], title: string, year?: number): Cm
     })
     .sort((a, b) => b.strength - a.strength || a.distance - b.distance || a.index - b.index)
     .map(item => item.film)
-}
-
-export type CmsAvailability =
-  | { status: 'ok'; lines: number; episodes: number }
-  | { status: 'none' }
-  | { status: 'unreachable' }
-
-type AvailabilityEntry = { value: CmsAvailability; at: number }
-
-const OK_TTL_MS = 10 * 60 * 1000
-const FAIL_TTL_MS = 60 * 1000
-const availabilityCache = new Map<string, AvailabilityEntry>()
-const inflight = new Map<string, Promise<CmsAvailability>>()
-
-export function peekCmsAvailability(title: string, year?: number): CmsAvailability | null {
-  const entry = availabilityCache.get(cmsCacheKey(title, year))
-  if (!entry) return null
-  const ttl = entry.value.status === 'unreachable' ? FAIL_TTL_MS : OK_TTL_MS
-  if (Date.now() - entry.at > ttl) {
-    availabilityCache.delete(cmsCacheKey(title, year))
-    return null
-  }
-  return entry.value
-}
-
-const MAX_CONCURRENT = 2
-let active = 0
-const waiters: Array<() => void> = []
-
-function schedule<T>(task: () => Promise<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const run = () => {
-      active += 1
-      task()
-        .then(resolve, reject)
-        .finally(() => {
-          active -= 1
-          waiters.shift()?.()
-        })
-    }
-    if (active < MAX_CONCURRENT) run()
-    else waiters.push(run)
-  })
-}
-
-/** 查一个片名有没有在线片源；结果同时写入详情页共用的搜索缓存。 */
-export function probeCmsAvailability(title: string, year?: number): Promise<CmsAvailability> {
-  const key = cmsCacheKey(title, year)
-  const cached = peekCmsAvailability(title, year)
-  if (cached) return Promise.resolve(cached)
-  const running = inflight.get(key)
-  if (running) return running
-
-  const task = schedule(async () => {
-    try {
-      const result = getCachedCmsSearch(key) ?? (await searchCms(title))
-      setCachedCmsSearch(key, result)
-      const ranked = rankCmsFilms(result.films, title, year)
-      const best = ranked[0]
-      const value: CmsAvailability = best
-        ? { status: 'ok', lines: best.lines.length, episodes: best.lines[0]?.episodes.length ?? 0 }
-        : result.sources.length > 0 && result.sources.every(item => !item.ok)
-          ? { status: 'unreachable' }
-          : { status: 'none' }
-      availabilityCache.set(key, { value, at: Date.now() })
-      return value
-    } catch {
-      const value: CmsAvailability = { status: 'unreachable' }
-      availabilityCache.set(key, { value, at: Date.now() })
-      return value
-    } finally {
-      inflight.delete(key)
-    }
-  })
-  inflight.set(key, task)
-  return task
 }
