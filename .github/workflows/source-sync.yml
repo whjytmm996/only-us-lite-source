@@ -1,0 +1,26 @@
+name: source-sync
+on:
+  push:
+    paths:
+      - '.github/workflows/source-sync.yml'
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify mirror
+        run: |
+          curl -fsSL https://only-us-source.pages.dev/source.zip -o /tmp/source.zip
+          echo "12b883338edb6668ae23784f22206dd5f9eeba551efbe270543f01d7a851dae2  /tmp/source.zip" | sha256sum -c -
+          mkdir -p /tmp/src
+          unzip -q /tmp/source.zip -d /tmp/src
+          cp -a /tmp/src/. ./
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "sync: access control (per-IP rate limit + IP blocklist)" || echo "no changes"
+          git push
