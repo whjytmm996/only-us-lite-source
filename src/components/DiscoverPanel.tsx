@@ -841,11 +841,9 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
   return (
     <section className="discover-panel" id="discover" aria-label="影视搜索">
       <div className="discover-head">
-        <div>
-          <span className="kicker">ONLY US · 两个人的私人影院</span>
-          <h2>今晚，一起看什么？</h2>
-          <p className="discover-trust">本地优先 · 云端只存密文 · 密钥不上传，只属于你俩</p>
-        </div>
+        <span className="kicker">ONLY US · 两个人的私人影院</span>
+        <h2>一个房码，两台设备，<br />同一部片。</h2>
+        <p className="discover-lead">免登录、不装 App。搜一部片，把房码发给 TA，播放、暂停、进度实时同步。</p>
       </div>
 
       <form
@@ -865,6 +863,7 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
           {mode === 'loading' ? '搜索中' : '搜索'}
         </button>
       </form>
+      <p className="discover-trust">本地优先 · 云端只存密文 · 密钥不上传 · 只属于你俩</p>
 
       {error && <p className={`discover-error${mode === 'local' ? ' is-warning' : ''}`}>{error}</p>}
 
@@ -899,13 +898,20 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
       )}
 
       {(mode === 'idle' || searchEmpty) && trendingWithSources.length > 0 && (
-        <div className="catalog-section catalog-trending">
+        <div className="catalog-section catalog-trending" id="catalog-trending">
           <div className="catalog-trending-head">
             <div>
-              <h3>片库目录</h3>
-              <p>{searchEmpty ? '没搜到，就从目录里挑一部。' : '先从最近的热门里挑一部，点开就能选源。'}</p>
+              <h3>热门电影</h3>
+              <p>{searchEmpty ? '没搜到，就从热门里挑一部。' : '先从最近的热门里挑一部，点开就能选源。'}</p>
             </div>
-            <span>{trendingLoading ? '刷新中' : `${trendingWithSources.length} 部`}</span>
+            <div className="catalog-trending-actions">
+              <span>{trendingLoading ? '刷新中' : `${trendingWithSources.length} 部`}</span>
+              {trendingWithSources.length > 6 && (
+                <button className="catalog-expand-link" type="button" onClick={() => setCatalogExpanded(value => !value)}>
+                  {catalogExpanded ? '收起' : '全部'}
+                </button>
+              )}
+            </div>
           </div>
           <div className="catalog-grid">
             {(catalogExpanded ? trendingWithSources : trendingWithSources.slice(0, 6)).map(item => (
@@ -916,11 +922,6 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
               />
             ))}
           </div>
-          {trendingWithSources.length > 6 && (
-            <button className="catalog-expand" type="button" onClick={() => setCatalogExpanded(value => !value)}>
-              {catalogExpanded ? '收起' : `展开全部 ${trendingWithSources.length} 部`}
-            </button>
-          )}
         </div>
       )}
 

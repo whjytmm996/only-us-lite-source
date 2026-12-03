@@ -1141,6 +1141,61 @@ function App() {
               </section>
             ) : null}
           />
+
+          <section className="feature-section" aria-label="ONLY US 能做什么">
+            <div className="section-head">
+              <div>
+                <span className="kicker">只做两人观影这一件事</span>
+                <h2>没有弹幕，没有陌生人，<br className="mobile-only" />只有你俩</h2>
+              </div>
+              <span className="section-note">不加账号、评分、推荐和观影报告</span>
+            </div>
+            <div className="feature-grid">
+              <article className="feature-card">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="5" width="18" height="12" rx="2" />
+                  <path d="M8 21h8M12 17v4" />
+                </svg>
+                <strong>一个房码，两台设备</strong>
+                <p>免登录，打开链接就能进房。房码只在你俩之间，没有公开房间列表。</p>
+              </article>
+              <article className="feature-card">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M10 8.5v7l5.5-3.5z" fill="currentColor" stroke="none" />
+                </svg>
+                <strong>播放、暂停、进度同步</strong>
+                <p>一端操作，另一端立刻跟上。没有倒计时，也没有"等对方准备好"。</p>
+              </article>
+              <article className="feature-card">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="4" y="10" width="16" height="10" rx="2" />
+                  <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+                </svg>
+                <strong>片源由你俩自己带</strong>
+                <p>本机片库优先，云端只存加密后的直链，密钥不上传，服务器也解不开。</p>
+              </article>
+              <article className="feature-card">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 17V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10" />
+                  <path d="M3 17a4 4 0 0 1 4 4M3 13a8 8 0 0 1 8 8M3 21h.01M12 21h9" />
+                </svg>
+                <strong>投到电视上看</strong>
+                <p>支持 Google Cast，手机当遥控器，两边画面和进度一起走。</p>
+              </article>
+            </div>
+          </section>
+
+          <footer className="site-footer">
+            <div>
+              <strong>ONLY US</strong> · 两个人的私人影院
+              <p>不提供任何视频内容，只同步播放你俩有权使用的片源。影片信息来自 TMDB，官方平台信息仅作外部跳转。</p>
+            </div>
+            <nav aria-label="站点链接">
+              <a href="/admin">管理后台</a>
+              <a href="https://www.themoviedb.org/" target="_blank" rel="noreferrer">TMDB</a>
+            </nav>
+          </footer>
         </main>
       ) : (
         <main className="room-page">
