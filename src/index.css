@@ -4384,8 +4384,48 @@ input:focus-visible {
   gap: 8px;
   margin-top: 4px;
 }
+.admin-block-form {
+  display: grid;
+  grid-template-columns: 1.2fr 1.5fr 0.6fr auto;
+  gap: 8px;
+}
+.admin-rl-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.admin-rl-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.admin-block-form input,
+.admin-rl-grid input {
+  width: 100%;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.28);
+  color: #f5f7fb;
+}
+.admin-block-form button {
+  padding: 11px 16px;
+  border-radius: 12px;
+  border: 0;
+  background: linear-gradient(135deg, var(--accent), #6a5ae0);
+  color: #fff;
+  font-weight: 650;
+}
 @media (max-width: 640px) {
   .admin-add {
+    grid-template-columns: 1fr;
+  }
+  .admin-block-form {
+    grid-template-columns: 1fr;
+  }
+  .admin-rl-grid {
     grid-template-columns: 1fr;
   }
   .admin-stats {

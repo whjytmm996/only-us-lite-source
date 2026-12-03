@@ -1,5 +1,6 @@
 import type { RoomDatabase, RoomEnv } from './room'
 import { probeCmsSource, type CmsSourceConfig } from './cms'
+import { addBlocked, listBlocked, removeBlocked } from './access'
 
 /**
  * 后台控制台 V1（owner 控制面）。
@@ -27,6 +28,10 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   maintenance_message: '系统维护中，稍后再来',
   hls_proxy_enabled: '1',
   cms_max_query_len: '40',
+  rate_limit_enabled: '1',
+  rl_content_per_min: '60',
+  rl_hls_per_min: '600',
+  rl_room_per_min: '120',
 }
 export const CONFIG_KEYS = Object.keys(CONFIG_DEFAULTS)
 
@@ -195,12 +200,16 @@ async function setConfig(env: AdminEnv, body: Record<string, unknown>): Promise<
   const key = str(body.key, 'key', 40)
   if (!CONFIG_KEYS.includes(key)) throw new AdminError('不允许的配置键', 400, 'invalid_config_key')
   const value = str(body.value, 'value', 200, false)
-  if (key === 'maintenance' || key === 'hls_proxy_enabled') {
+  if (key === 'maintenance' || key === 'hls_proxy_enabled' || key === 'rate_limit_enabled') {
     if (value !== '0' && value !== '1') throw new AdminError('该开关只能是 0 或 1', 400, 'invalid_config_value')
   }
   if (key === 'cms_max_query_len') {
     const next = Number(value)
     if (!Number.isInteger(next) || next < 1 || next > 200) throw new AdminError('搜索长度必须是 1-200 的整数', 400, 'invalid_config_value')
+  }
+  if (key === 'rl_content_per_min' || key === 'rl_hls_per_min' || key === 'rl_room_per_min') {
+    const next = Number(value)
+    if (!Number.isInteger(next) || next < 1 || next > 100000) throw new AdminError('限流额度必须是 1-100000 的整数', 400, 'invalid_config_value')
   }
   await db(env).prepare('INSERT INTO app_config (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')
     .bind(key, value, Date.now()).run()
@@ -211,6 +220,7 @@ async function setConfig(env: AdminEnv, body: Record<string, unknown>): Promise<
 async function overview(env: AdminEnv): Promise<Record<string, unknown>> {
   const sources = await listSources(env)
   const config = await loadConfigCached(env)
+  const blocked = await listBlocked(env).catch(() => [])
   let activeRooms = 0
   try {
     const row = await db(env).prepare('SELECT COUNT(*) AS c FROM rooms WHERE updated_at > ?').bind(Date.now() - 600_000).first<{ c: number }>()
@@ -224,6 +234,8 @@ async function overview(env: AdminEnv): Promise<Record<string, unknown>> {
     sources,
     enabledSources: sources.filter(item => item.enabled === 1).length,
     activeRooms,
+    blockedCount: blocked.length,
+    rateLimitEnabled: config.rate_limit_enabled === '1',
     config,
   }
 }
@@ -244,6 +256,30 @@ export async function handleAdmin(request: Request, env: AdminEnv, path: string)
 
   if (sub === '/config' && method === 'GET') return { status: 200, body: { config: await getConfig(env) } }
   if (sub === '/config' && method === 'PUT') return { status: 200, body: { config: await setConfig(env, await readBody(request)) } }
+
+  if (sub === '/blocklist' && method === 'GET') {
+    try {
+      return { status: 200, body: { blocked: await listBlocked(env) } }
+    } catch (error) {
+      throw new AdminError(error instanceof Error ? error.message : '读取黑名单失败', 503, 'blocklist_unavailable')
+    }
+  }
+  if (sub === '/blocklist' && method === 'POST') {
+    const body = await readBody(request)
+    try {
+      return { status: 201, body: await addBlocked(env, body.ip, body.reason, body.ttlMinutes) }
+    } catch (error) {
+      throw new AdminError(error instanceof Error ? error.message : '封禁失败', 400, 'invalid_block')
+    }
+  }
+  if (sub === '/blocklist' && method === 'DELETE') {
+    const ip = new URL(request.url).searchParams.get('ip')
+    try {
+      return { status: 200, body: await removeBlocked(env, ip) }
+    } catch (error) {
+      throw new AdminError(error instanceof Error ? error.message : '解封失败', 400, 'invalid_block')
+    }
+  }
 
   throw new AdminError('接口不存在', 404, 'not_found')
 }

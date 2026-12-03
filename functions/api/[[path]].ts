@@ -10,6 +10,7 @@ import {
   type CloudEnv,
 } from '../lib/cloud-library'
 import { AdminError, assertAdmin, handleAdmin, loadConfigCached, type AdminEnv } from '../lib/admin'
+import { cleanupRateLimit, clientIp, isBlocked, rateLimit, type RateClass } from '../lib/access'
 
 type Ctx = {
   request: Request
@@ -90,6 +91,12 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
       })
     }
 
+    // IP 黑名单：精确封禁，永久或到点自动解封。health 始终放行。
+    const ip = clientIp(ctx.request)
+    if (await isBlocked(ctx.env, ip)) {
+      return json({ error: '该 IP 已被限制访问', code: 'ip_blocked' }, { status: 403 })
+    }
+
     if (isAdmin) {
       try {
         assertAdmin(ctx.request, ctx.env)
@@ -103,6 +110,28 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
 
     // 运行时配置（~3s 缓存）。维护模式只停新内容分发，已在播的房间与 admin/health 不受影响。
     const cfg = await loadConfigCached(ctx.env)
+
+    // 按 IP 分类限流（fail-open）。HLS 分片多，额度放宽，绝不卡正常播放。
+    if (cfg.rate_limit_enabled === '1') {
+      let cls: RateClass | null = null
+      let limit = 0
+      if (path === '/cms/search' || path.startsWith('/catalog/')) {
+        cls = 'content'
+        limit = Number(cfg.rl_content_per_min) || 60
+      } else if (path === '/hls') {
+        cls = 'hls'
+        limit = Number(cfg.rl_hls_per_min) || 600
+      } else if (path.startsWith('/room/') || isLibraryRoot || isLibraryItem) {
+        cls = 'room'
+        limit = Number(cfg.rl_room_per_min) || 120
+      }
+      if (cls) {
+        const verdict = await rateLimit(ctx.env, ip, cls, limit)
+        if (!verdict.allowed) return json({ error: '请求过于频繁，请稍后再试', code: 'rate_limited' }, { status: 429 })
+      }
+      if (Math.random() < 0.02) ctx.waitUntil(cleanupRateLimit(ctx.env))
+    }
+
     if (cfg.maintenance === '1' && (path === '/cms/search' || path.startsWith('/catalog/') || path === '/hls')) {
       return json({ error: cfg.maintenance_message || '系统维护中，稍后再来', code: 'maintenance' }, { status: 503 })
     }

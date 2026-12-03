@@ -7,16 +7,18 @@ import {
   setAdminToken,
   type AdminOverview,
   type AdminSource,
+  type BlockRow,
   type HealthInfo,
   type SourceTestResult,
 } from '../lib/admin-client'
 
-type Tab = 'sources' | 'security' | 'overview'
+type Tab = 'sources' | 'security' | 'access' | 'overview'
 type TestState = SourceTestResult | 'loading'
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'sources', label: '片源' },
   { id: 'security', label: '安全与限制' },
+  { id: 'access', label: '访问控制' },
   { id: 'overview', label: '总览' },
 ]
 
@@ -43,29 +45,28 @@ export function AdminPanel() {
   const [editing, setEditing] = useState<AdminSource | null>(null)
   const [message, setMessage] = useState('')
   const [maxLen, setMaxLen] = useState('40')
+  const [blocked, setBlocked] = useState<BlockRow[]>([])
+  const [blockForm, setBlockForm] = useState({ ip: '', reason: '', ttl: '60' })
+  const [rlContent, setRlContent] = useState('60')
+  const [rlHls, setRlHls] = useState('600')
+  const [rlRoom, setRlRoom] = useState('120')
 
   const refresh = useCallback(async () => {
     const overview = await adminApi.overview()
     setData(overview)
     setMessage(overview.config.maintenance_message ?? '')
     setMaxLen(overview.config.cms_max_query_len ?? '40')
+    setRlContent(overview.config.rl_content_per_min ?? '60')
+    setRlHls(overview.config.rl_hls_per_min ?? '600')
+    setRlRoom(overview.config.rl_room_per_min ?? '120')
     fetchHealth().then(setHealth).catch(() => setHealth(null))
+    adminApi.listBlocked().then(result => setBlocked(result.blocked)).catch(() => setBlocked([]))
   }, [])
 
   useEffect(() => {
-    const saved = getAdminToken()
-    if (!saved) return
-    adminApi
-      .overview(saved)
-      .then(overview => {
-        setData(overview)
-        setMessage(overview.config.maintenance_message ?? '')
-        setMaxLen(overview.config.cms_max_query_len ?? '40')
-        setPhase('console')
-        fetchHealth().then(setHealth).catch(() => setHealth(null))
-      })
-      .catch(() => clearAdminToken())
-  }, [])
+    if (!getAdminToken()) return
+    refresh().then(() => setPhase('console')).catch(() => clearAdminToken())
+  }, [refresh])
 
   const run = useCallback(
     async (action: () => Promise<unknown>, okNotice?: string) => {
@@ -92,13 +93,10 @@ export function AdminPanel() {
     setBusy(true)
     setError('')
     try {
-      const overview = await adminApi.overview(token)
+      await adminApi.overview(token)
       setAdminToken(token)
-      setData(overview)
-      setMessage(overview.config.maintenance_message ?? '')
-      setMaxLen(overview.config.cms_max_query_len ?? '40')
+      await refresh()
       setPhase('console')
-      fetchHealth().then(setHealth).catch(() => setHealth(null))
     } catch (err) {
       setError(err instanceof Error ? err.message : '进入失败')
     } finally {
@@ -158,6 +156,30 @@ export function AdminPanel() {
   }
 
   const setConfig = (key: string, value: string, okNotice?: string) => void run(() => adminApi.setConfig(key, value), okNotice)
+
+  const addBlock = (event: FormEvent) => {
+    event.preventDefault()
+    if (!blockForm.ip.trim()) {
+      setError('IP 不能为空')
+      return
+    }
+    const ttl = blockForm.ttl.trim() === '' ? 0 : Number(blockForm.ttl)
+    void run(() => adminApi.addBlocked({ ip: blockForm.ip.trim(), reason: blockForm.reason.trim(), ttlMinutes: ttl }), '已封禁').then(() =>
+      setBlockForm({ ip: '', reason: '', ttl: '60' }),
+    )
+  }
+
+  const removeBlock = (ip: string) => {
+    if (!window.confirm(`解封 ${ip}？`)) return
+    void run(() => adminApi.removeBlocked(ip), '已解封')
+  }
+
+  const saveLimits = () =>
+    void run(async () => {
+      await adminApi.setConfig('rl_content_per_min', rlContent)
+      await adminApi.setConfig('rl_hls_per_min', rlHls)
+      await adminApi.setConfig('rl_room_per_min', rlRoom)
+    }, '已保存额度')
 
   if (phase === 'gate') {
     return (
@@ -323,6 +345,71 @@ export function AdminPanel() {
               <input type="number" min={1} max={200} value={maxLen} onChange={event => setMaxLen(event.target.value)} />
               <button type="button" disabled={busy} onClick={() => setConfig('cms_max_query_len', maxLen, '已保存上限')}>保存</button>
             </div>
+          </div>
+        </section>
+      )}
+
+      {tab === 'access' && (
+        <section className="admin-panel">
+          <div className="admin-panel-head">
+            <h2>访问控制</h2>
+            <span>按 IP 限流防滥用 · 黑名单手动止损 · 不做硬白名单（动态 IP 会锁死自己）</span>
+          </div>
+
+          <div className="admin-row">
+            <div>
+              <strong>按 IP 限流</strong>
+              <p>搜索 / 目录、HLS 代理、房间写入分类限速，超限 429；D1 异常自动放行，不拖垮主站。</p>
+            </div>
+            <button
+              type="button"
+              className={`admin-switch ${config.rate_limit_enabled === '1' ? 'on' : ''}`}
+              disabled={busy}
+              onClick={() => setConfig('rate_limit_enabled', config.rate_limit_enabled === '1' ? '0' : '1', config.rate_limit_enabled === '1' ? '已关闭限流' : '已开启限流')}
+            >
+              {config.rate_limit_enabled === '1' ? '限流中' : '已关闭'}
+            </button>
+          </div>
+
+          <div className="admin-row column">
+            <strong>每分钟额度（按 IP）</strong>
+            <div className="admin-rl-grid">
+              <label>搜索 / 目录<input type="number" min={1} max={100000} value={rlContent} onChange={event => setRlContent(event.target.value)} /></label>
+              <label>HLS 代理<input type="number" min={1} max={100000} value={rlHls} onChange={event => setRlHls(event.target.value)} /></label>
+              <label>房间写入<input type="number" min={1} max={100000} value={rlRoom} onChange={event => setRlRoom(event.target.value)} /></label>
+            </div>
+            <div className="admin-inline">
+              <button type="button" disabled={busy} onClick={saveLimits}>保存额度</button>
+            </div>
+          </div>
+
+          <div className="admin-row column">
+            <strong>IP 黑名单</strong>
+            <form className="admin-block-form" onSubmit={addBlock}>
+              <input value={blockForm.ip} onChange={event => setBlockForm(prev => ({ ...prev, ip: event.target.value }))} placeholder="IP，如 1.2.3.4" maxLength={45} />
+              <input value={blockForm.reason} onChange={event => setBlockForm(prev => ({ ...prev, reason: event.target.value }))} placeholder="原因（可选）" maxLength={120} />
+              <input type="number" min={0} value={blockForm.ttl} onChange={event => setBlockForm(prev => ({ ...prev, ttl: event.target.value }))} placeholder="分钟" title="0 = 永久" />
+              <button type="submit" disabled={busy}>封禁</button>
+            </form>
+            <ul className="admin-sources">
+              {blocked.map(row => (
+                <li key={row.ip}>
+                  <div className="admin-source-main">
+                    <div className="admin-source-title">
+                      <strong>{row.ip}</strong>
+                      <code>{row.reason || '无备注'}</code>
+                    </div>
+                    <div className="admin-source-meta">
+                      <span>{row.expires_at === 0 ? '永久封禁' : `到期 ${new Date(row.expires_at).toLocaleString()}`}</span>
+                    </div>
+                  </div>
+                  <div className="admin-source-actions">
+                    <button type="button" className="admin-danger" disabled={busy} onClick={() => removeBlock(row.ip)}>解封</button>
+                  </div>
+                </li>
+              ))}
+              {blocked.length === 0 && <li className="admin-empty">黑名单为空。分钟数填 0 为永久封禁。</li>}
+            </ul>
           </div>
         </section>
       )}

@@ -40,8 +40,11 @@ export type AdminOverview = {
   sources: AdminSource[]
   enabledSources: number
   activeRooms: number
+  blockedCount: number
+  rateLimitEnabled: boolean
   config: AdminConfig
 }
+export type BlockRow = { ip: string; reason: string; created_at: number; expires_at: number }
 export type SourceTestResult = { ok: boolean; count: number; ms: number; error?: string }
 export type HealthInfo = {
   ok: boolean
@@ -92,6 +95,9 @@ export const adminApi = {
   testSource: (payload: { id?: string; api?: string; name?: string }) => call<SourceTestResult>('/sources/test', 'POST', payload),
   getConfig: () => call<{ config: AdminConfig }>('/config', 'GET'),
   setConfig: (key: string, value: string) => call<{ config: AdminConfig }>('/config', 'PUT', { key, value }),
+  listBlocked: () => call<{ blocked: BlockRow[] }>('/blocklist', 'GET'),
+  addBlocked: (payload: { ip: string; reason?: string; ttlMinutes?: number }) => call<BlockRow>('/blocklist', 'POST', payload),
+  removeBlocked: (ip: string) => call<{ removed: string }>(`/blocklist?ip=${encodeURIComponent(ip)}`, 'DELETE'),
 }
 
 export async function fetchHealth(): Promise<HealthInfo> {
