@@ -22,3 +22,9 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Local secrets / wrangler state / scratch (never publish)
+.dev.vars
+.dev.vars.*
+.wrangler/
+.tmp/

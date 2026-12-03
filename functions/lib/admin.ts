@@ -1,0 +1,249 @@
+import type { RoomDatabase, RoomEnv } from './room'
+import { probeCmsSource, type CmsSourceConfig } from './cms'
+
+/**
+ * 后台控制台 V1（owner 控制面）。
+ *
+ * 门禁：单管理员令牌 ADMIN_TOKEN（Cloudflare secret），常数时间比较，fail-closed。
+ * 能力：片源运行时增删改启停 + 连通性测试；白名单键值配置；健康总览。
+ * 不做：账号 / 角色 / 报表 / 审计。所有写接口都在 /api/admin/* 下，无令牌碰不到。
+ */
+
+export type AdminEnv = RoomEnv & { ADMIN_TOKEN?: string }
+
+export class AdminError extends Error {
+  status: number
+  code: string
+  constructor(message: string, status = 400, code = 'invalid_request') {
+    super(message)
+    this.status = status
+    this.code = code
+  }
+}
+
+/** 白名单配置键 + 默认值。只允许这些键写入，杜绝任意键注入。 */
+export const CONFIG_DEFAULTS: Record<string, string> = {
+  maintenance: '0',
+  maintenance_message: '系统维护中，稍后再来',
+  hls_proxy_enabled: '1',
+  cms_max_query_len: '40',
+}
+export const CONFIG_KEYS = Object.keys(CONFIG_DEFAULTS)
+
+const CONFIG_TTL_MS = 3000
+let configCache: { at: number; map: Record<string, string> } | null = null
+
+/** 运行时配置（~3s isolate 缓存）：DB 值覆盖默认值，只认白名单键。D1 异常回退默认。 */
+export async function loadConfigCached(env: AdminEnv): Promise<Record<string, string>> {
+  const now = Date.now()
+  if (configCache && now - configCache.at < CONFIG_TTL_MS) return configCache.map
+  const map: Record<string, string> = { ...CONFIG_DEFAULTS }
+  try {
+    if (env.ROOM_DB) {
+      const { results } = await env.ROOM_DB.prepare('SELECT key, value FROM app_config').all<{ key: string; value: string }>()
+      for (const row of results ?? []) {
+        if (row.key in map) map[row.key] = row.value
+      }
+    }
+  } catch {
+    // 回退默认
+  }
+  configCache = { at: now, map }
+  return map
+}
+
+function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let index = 0; index < a.length; index += 1) diff |= a.charCodeAt(index) ^ b.charCodeAt(index)
+  return diff === 0
+}
+
+/** 令牌门禁：未配置 secret → 503（绝不裸奔）；缺失或不匹配 → 401。 */
+export function assertAdmin(request: Request, env: AdminEnv): void {
+  const expected = (env.ADMIN_TOKEN ?? '').trim()
+  if (!expected) throw new AdminError('后台未配置令牌', 503, 'admin_not_configured')
+  const got = (request.headers.get('x-admin-token') ?? '').trim()
+  if (!got || !safeEqual(got, expected)) throw new AdminError('令牌无效', 401, 'unauthorized')
+}
+
+function db(env: AdminEnv): RoomDatabase {
+  if (!env.ROOM_DB) throw new AdminError('数据库未配置', 503, 'db_unavailable')
+  return env.ROOM_DB
+}
+
+type SourceRow = CmsSourceConfig & { enabled: number; sort: number; updated_at: number }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+async function readBody(request: Request): Promise<Record<string, unknown>> {
+  const text = await request.text()
+  if (text.length > 64 * 1024) throw new AdminError('请求体过大', 413, 'body_too_large')
+  if (!text) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new AdminError('请求体不是合法 JSON', 400, 'invalid_json')
+  }
+  if (!isRecord(parsed)) throw new AdminError('请求体必须是对象', 400, 'invalid_body')
+  return parsed
+}
+
+function str(value: unknown, field: string, max: number, required = true): string {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text) {
+    if (required) throw new AdminError(`${field} 不能为空`, 400, 'invalid_field')
+    return ''
+  }
+  if (text.length > max) throw new AdminError(`${field} 过长`, 400, 'invalid_field')
+  return text
+}
+
+function validApi(value: unknown): string {
+  const api = str(value, 'api', 500)
+  let url: URL
+  try {
+    url = new URL(api)
+  } catch {
+    throw new AdminError('api 不是合法地址', 400, 'invalid_api')
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new AdminError('api 只支持 http / https', 400, 'invalid_api')
+  return api
+}
+
+function validId(value: unknown): string {
+  const id = str(value, 'id', 40)
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new AdminError('id 只允许字母数字下划线连字符', 400, 'invalid_id')
+  return id
+}
+
+async function listSources(env: AdminEnv): Promise<SourceRow[]> {
+  const { results } = await db(env).prepare('SELECT id, name, api, enabled, sort, updated_at FROM cms_sources ORDER BY sort, id').all<SourceRow>()
+  return results ?? []
+}
+
+async function addSource(env: AdminEnv, body: Record<string, unknown>): Promise<SourceRow> {
+  const name = str(body.name, '名称', 40)
+  const api = validApi(body.api)
+  const id = body.id ? validId(body.id) : `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+  const database = db(env)
+  const existing = await database.prepare('SELECT id FROM cms_sources WHERE id = ?').bind(id).first()
+  if (existing) throw new AdminError('id 已存在', 409, 'duplicate_id')
+  const head = await database.prepare('SELECT MAX(sort) AS m FROM cms_sources').first<{ m: number | null }>()
+  const sort = (head?.m ?? -1) + 1
+  const now = Date.now()
+  await database.prepare('INSERT INTO cms_sources (id, name, api, enabled, sort, updated_at) VALUES (?, ?, ?, 1, ?, ?)')
+    .bind(id, name, api, sort, now).run()
+  return { id, name, api, enabled: 1, sort, updated_at: now }
+}
+
+async function updateSource(env: AdminEnv, id: string, body: Record<string, unknown>): Promise<SourceRow> {
+  const database = db(env)
+  const row = await database.prepare('SELECT id, name, api, enabled, sort, updated_at FROM cms_sources WHERE id = ?').bind(id).first<SourceRow>()
+  if (!row) throw new AdminError('源站不存在', 404, 'source_not_found')
+  const name = body.name === undefined ? row.name : str(body.name, '名称', 40)
+  const api = body.api === undefined ? row.api : validApi(body.api)
+  let enabled = row.enabled
+  if (body.enabled !== undefined) {
+    enabled = body.enabled === true || body.enabled === 1 || body.enabled === '1' ? 1 : 0
+  }
+  let sort = row.sort
+  if (body.sort !== undefined) {
+    const next = Number(body.sort)
+    if (!Number.isInteger(next) || next < 0 || next > 9999) throw new AdminError('sort 必须是 0-9999 的整数', 400, 'invalid_sort')
+    sort = next
+  }
+  const now = Date.now()
+  await database.prepare('UPDATE cms_sources SET name = ?, api = ?, enabled = ?, sort = ?, updated_at = ? WHERE id = ?')
+    .bind(name, api, enabled, sort, now, id).run()
+  return { id, name, api, enabled, sort, updated_at: now }
+}
+
+async function deleteSource(env: AdminEnv, id: string): Promise<{ deleted: string }> {
+  const database = db(env)
+  const row = await database.prepare('SELECT id FROM cms_sources WHERE id = ?').bind(id).first()
+  if (!row) throw new AdminError('源站不存在', 404, 'source_not_found')
+  await database.prepare('DELETE FROM cms_sources WHERE id = ?').bind(id).run()
+  return { deleted: id }
+}
+
+async function testSource(env: AdminEnv, body: Record<string, unknown>): Promise<{ ok: boolean; count: number; ms: number; error?: string }> {
+  let api: string
+  let name = '测试'
+  let id = 'test'
+  if (body.id) {
+    id = validId(body.id)
+    const row = await db(env).prepare('SELECT name, api FROM cms_sources WHERE id = ?').bind(id).first<{ name: string; api: string }>()
+    if (!row) throw new AdminError('源站不存在', 404, 'source_not_found')
+    api = row.api
+    name = row.name
+  } else {
+    api = validApi(body.api)
+    if (body.name) name = str(body.name, '名称', 40, false) || '测试'
+  }
+  return probeCmsSource({ id, name, api })
+}
+
+async function getConfig(env: AdminEnv): Promise<Record<string, string>> {
+  return loadConfigCached(env)
+}
+
+async function setConfig(env: AdminEnv, body: Record<string, unknown>): Promise<Record<string, string>> {
+  const key = str(body.key, 'key', 40)
+  if (!CONFIG_KEYS.includes(key)) throw new AdminError('不允许的配置键', 400, 'invalid_config_key')
+  const value = str(body.value, 'value', 200, false)
+  if (key === 'maintenance' || key === 'hls_proxy_enabled') {
+    if (value !== '0' && value !== '1') throw new AdminError('该开关只能是 0 或 1', 400, 'invalid_config_value')
+  }
+  if (key === 'cms_max_query_len') {
+    const next = Number(value)
+    if (!Number.isInteger(next) || next < 1 || next > 200) throw new AdminError('搜索长度必须是 1-200 的整数', 400, 'invalid_config_value')
+  }
+  await db(env).prepare('INSERT INTO app_config (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')
+    .bind(key, value, Date.now()).run()
+  configCache = null
+  return loadConfigCached(env)
+}
+
+async function overview(env: AdminEnv): Promise<Record<string, unknown>> {
+  const sources = await listSources(env)
+  const config = await loadConfigCached(env)
+  let activeRooms = 0
+  try {
+    const row = await db(env).prepare('SELECT COUNT(*) AS c FROM rooms WHERE updated_at > ?').bind(Date.now() - 600_000).first<{ c: number }>()
+    activeRooms = row?.c ?? 0
+  } catch {
+    activeRooms = 0
+  }
+  return {
+    ok: true,
+    roomDbConfigured: Boolean(env.ROOM_DB),
+    sources,
+    enabledSources: sources.filter(item => item.enabled === 1).length,
+    activeRooms,
+    config,
+  }
+}
+
+/** /api/admin/* 子路由。调用前必须已通过 assertAdmin。 */
+export async function handleAdmin(request: Request, env: AdminEnv, path: string): Promise<{ status: number; body: unknown }> {
+  const sub = path.slice('/admin'.length) || '/'
+  const method = request.method
+
+  if (sub === '/overview' && method === 'GET') return { status: 200, body: await overview(env) }
+  if (sub === '/sources' && method === 'GET') return { status: 200, body: { sources: await listSources(env) } }
+  if (sub === '/sources' && method === 'POST') return { status: 201, body: await addSource(env, await readBody(request)) }
+  if (sub === '/sources/test' && method === 'POST') return { status: 200, body: await testSource(env, await readBody(request)) }
+
+  const item = sub.match(/^\/sources\/([A-Za-z0-9_-]+)$/)
+  if (item && method === 'PUT') return { status: 200, body: await updateSource(env, item[1], await readBody(request)) }
+  if (item && method === 'DELETE') return { status: 200, body: await deleteSource(env, item[1]) }
+
+  if (sub === '/config' && method === 'GET') return { status: 200, body: { config: await getConfig(env) } }
+  if (sub === '/config' && method === 'PUT') return { status: 200, body: { config: await setConfig(env, await readBody(request)) } }
+
+  throw new AdminError('接口不存在', 404, 'not_found')
+}

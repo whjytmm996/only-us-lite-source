@@ -6,6 +6,7 @@
   CmsSourceStatus,
 } from '../../src/lib/cms'
 import { createSigner, type HlsEnv, type HlsSigner } from './hls'
+import type { RoomEnv } from './room'
 import cmsSources from './cms-sources.json'
 
 /**
@@ -21,8 +22,44 @@ export type CmsSourceConfig = {
   api: string
 }
 
-/** 采集站清单：只改 cms-sources.json，一行一个站；顺序即聚合展示顺序。 */
+/** 采集站清单兜底种子：D1 不可用或为空时回退到打包的 cms-sources.json，绝不因后台挂而搜不了片。 */
 export const CMS_SOURCES: CmsSourceConfig[] = cmsSources as CmsSourceConfig[]
+
+const SOURCES_TTL_MS = 10_000
+let sourcesCache: { at: number; rows: CmsSourceConfig[] } | null = null
+
+/**
+ * 运行时源站清单：优先读 D1（后台增删改启停即时生效），~10s isolate 内缓存省每次搜索一次读。
+ * D1 异常 / 表为空 → 回退打包 JSON。只取 enabled=1，按 sort 排序。
+ */
+export async function loadSources(env: RoomEnv): Promise<CmsSourceConfig[]> {
+  const now = Date.now()
+  if (sourcesCache && now - sourcesCache.at < SOURCES_TTL_MS) return sourcesCache.rows
+  try {
+    if (env.ROOM_DB) {
+      const { results } = await env.ROOM_DB
+        .prepare('SELECT id, name, api FROM cms_sources WHERE enabled = 1 ORDER BY sort, id')
+        .all<CmsSourceConfig>()
+      if (results && results.length > 0) {
+        sourcesCache = { at: now, rows: results }
+        return results
+      }
+    }
+  } catch {
+    // 落到兜底种子
+  }
+  return CMS_SOURCES
+}
+
+/** 后台连通性测试：复用 fetchSource 探一次，返回真实耗时与条数。 */
+export async function probeCmsSource(
+  source: CmsSourceConfig,
+  query = '电影',
+): Promise<{ ok: boolean; count: number; ms: number; error?: string }> {
+  const start = Date.now()
+  const { status } = await fetchSource(source, query)
+  return { ok: status.ok, count: status.count, ms: Date.now() - start, error: status.error }
+}
 
 const SOURCE_TIMEOUT_MS = 4500
 const MAX_FILMS = 12
@@ -221,17 +258,18 @@ async function applyProbes(
   )
 }
 
-export async function searchCms(rawQuery: string, env: HlsEnv, origin?: string): Promise<CmsSearchResponse> {
+export async function searchCms(rawQuery: string, env: HlsEnv & RoomEnv, origin?: string): Promise<CmsSearchResponse> {
   const query = rawQuery.trim()
   const signer = await createSigner(env)
-  const results = await Promise.all(CMS_SOURCES.map(source => fetchSource(source, query)))
+  const sources = await loadSources(env)
+  const results = await Promise.all(sources.map(source => fetchSource(source, query)))
   const byKey = new Map<string, CmsFilm>()
   const probes = new Map<string, Promise<HostProbe>>()
 
   // 第一遍：只解析，不探测；把所有条目的主机一次性注册。
   const parsed: Array<{ name: string; year: string; type: string; remarks: string; poster: string; lines: CmsLine[] }> = []
   for (let index = 0; index < results.length; index += 1) {
-    const source = CMS_SOURCES[index]
+    const source = sources[index]
     for (const vod of results[index].vods) {
       const name = text(vod.vod_name)
       if (!name) continue

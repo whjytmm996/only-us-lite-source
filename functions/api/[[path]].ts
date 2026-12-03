@@ -9,10 +9,11 @@ import {
   handleCloudLibraryRequest,
   type CloudEnv,
 } from '../lib/cloud-library'
+import { AdminError, assertAdmin, handleAdmin, loadConfigCached, type AdminEnv } from '../lib/admin'
 
 type Ctx = {
   request: Request
-  env: CatalogEnv & RoomEnv & CloudEnv & HlsEnv & { ROOM_WS?: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } } }
+  env: CatalogEnv & RoomEnv & CloudEnv & HlsEnv & AdminEnv & { ROOM_WS?: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } } }
   waitUntil: (promise: Promise<unknown>) => void
 }
 
@@ -71,7 +72,8 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
     const isRoom = /^\/room\/[A-Z0-9]{6}$/.test(path)
     const isLibraryRoot = path === '/library'
     const isLibraryItem = /^\/library\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(path)
-    if (method !== 'GET' && method !== 'HEAD' && !isRoom && !isLibraryRoot && !isLibraryItem) {
+    const isAdmin = path.startsWith('/admin')
+    if (method !== 'GET' && method !== 'HEAD' && !isRoom && !isLibraryRoot && !isLibraryItem && !isAdmin) {
       return json({ error: '只支持 GET / HEAD / POST / PUT', code: 'method_not_allowed' }, { status: 405 })
     }
 
@@ -88,10 +90,28 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
       })
     }
 
+    if (isAdmin) {
+      try {
+        assertAdmin(ctx.request, ctx.env)
+        const result = await handleAdmin(ctx.request, ctx.env, path)
+        return json(result.body, { status: result.status })
+      } catch (error) {
+        if (error instanceof AdminError) return json({ error: error.message, code: error.code }, { status: error.status })
+        throw error
+      }
+    }
+
+    // 运行时配置（~3s 缓存）。维护模式只停新内容分发，已在播的房间与 admin/health 不受影响。
+    const cfg = await loadConfigCached(ctx.env)
+    if (cfg.maintenance === '1' && (path === '/cms/search' || path.startsWith('/catalog/') || path === '/hls')) {
+      return json({ error: cfg.maintenance_message || '系统维护中，稍后再来', code: 'maintenance' }, { status: 503 })
+    }
+
     if (path === '/cms/search') {
       const query = (url.searchParams.get('wd') ?? '').trim()
       if (!query) return json({ error: '请输入片名', code: 'invalid_query' }, { status: 400 })
-      if (query.length > 40) return json({ error: '搜索词不能超过 40 个字符', code: 'invalid_query' }, { status: 400 })
+      const maxLen = Number(cfg.cms_max_query_len) || 40
+      if (query.length > maxLen) return json({ error: `搜索词不能超过 ${maxLen} 个字符`, code: 'invalid_query' }, { status: 400 })
       // 采集站慢时一次搜索要几秒：按「查询词 + 来源」缓存两分钟，重复打开同一部片秒开。
       const origin = ctx.request.headers.get('origin') ?? ''
       const cacheUrl = new URL(url)
@@ -101,6 +121,7 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
 
     // m3u8 / 分片代理：跨域、响应头、HTTPS 页面播 HTTP 流都在这里兜住。
     if (path === '/hls') {
+      if (cfg.hls_proxy_enabled === '0') return json({ error: '代理已临时关闭', code: 'hls_proxy_disabled' }, { status: 503 })
       return await proxyHls(ctx.request, url, ctx.env)
     }
 

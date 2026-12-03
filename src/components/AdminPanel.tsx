@@ -1,0 +1,369 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import {
+  adminApi,
+  clearAdminToken,
+  fetchHealth,
+  getAdminToken,
+  setAdminToken,
+  type AdminOverview,
+  type AdminSource,
+  type HealthInfo,
+  type SourceTestResult,
+} from '../lib/admin-client'
+
+type Tab = 'sources' | 'security' | 'overview'
+type TestState = SourceTestResult | 'loading'
+
+const TABS: Array<{ id: Tab; label: string }> = [
+  { id: 'sources', label: '片源' },
+  { id: 'security', label: '安全与限制' },
+  { id: 'overview', label: '总览' },
+]
+
+function Light({ ok, label }: { ok: boolean; label: string }) {
+  return (
+    <span className={`admin-light ${ok ? 'on' : 'off'}`}>
+      <i aria-hidden="true" />
+      {label}
+    </span>
+  )
+}
+
+export function AdminPanel() {
+  const [phase, setPhase] = useState<'gate' | 'console'>('gate')
+  const [tokenInput, setTokenInput] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [tab, setTab] = useState<Tab>('sources')
+  const [data, setData] = useState<AdminOverview | null>(null)
+  const [health, setHealth] = useState<HealthInfo | null>(null)
+  const [tests, setTests] = useState<Record<string, TestState>>({})
+  const [form, setForm] = useState({ name: '', api: '' })
+  const [editing, setEditing] = useState<AdminSource | null>(null)
+  const [message, setMessage] = useState('')
+  const [maxLen, setMaxLen] = useState('40')
+
+  const refresh = useCallback(async () => {
+    const overview = await adminApi.overview()
+    setData(overview)
+    setMessage(overview.config.maintenance_message ?? '')
+    setMaxLen(overview.config.cms_max_query_len ?? '40')
+    fetchHealth().then(setHealth).catch(() => setHealth(null))
+  }, [])
+
+  useEffect(() => {
+    const saved = getAdminToken()
+    if (!saved) return
+    adminApi
+      .overview(saved)
+      .then(overview => {
+        setData(overview)
+        setMessage(overview.config.maintenance_message ?? '')
+        setMaxLen(overview.config.cms_max_query_len ?? '40')
+        setPhase('console')
+        fetchHealth().then(setHealth).catch(() => setHealth(null))
+      })
+      .catch(() => clearAdminToken())
+  }, [])
+
+  const run = useCallback(
+    async (action: () => Promise<unknown>, okNotice?: string) => {
+      setBusy(true)
+      setError('')
+      setNotice('')
+      try {
+        await action()
+        await refresh()
+        if (okNotice) setNotice(okNotice)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '操作失败')
+      } finally {
+        setBusy(false)
+      }
+    },
+    [refresh],
+  )
+
+  const submitGate = async (event: FormEvent) => {
+    event.preventDefault()
+    const token = tokenInput.trim()
+    if (!token) return
+    setBusy(true)
+    setError('')
+    try {
+      const overview = await adminApi.overview(token)
+      setAdminToken(token)
+      setData(overview)
+      setMessage(overview.config.maintenance_message ?? '')
+      setMaxLen(overview.config.cms_max_query_len ?? '40')
+      setPhase('console')
+      fetchHealth().then(setHealth).catch(() => setHealth(null))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '进入失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const exit = () => {
+    clearAdminToken()
+    window.location.href = '/'
+  }
+
+  const logout = () => {
+    clearAdminToken()
+    setPhase('gate')
+    setData(null)
+    setTokenInput('')
+  }
+
+  const addSource = (event: FormEvent) => {
+    event.preventDefault()
+    if (!form.name.trim() || !form.api.trim()) {
+      setError('名称和 api 都要填')
+      return
+    }
+    void run(() => adminApi.addSource({ name: form.name.trim(), api: form.api.trim() }), '已新增源站').then(() =>
+      setForm({ name: '', api: '' }),
+    )
+  }
+
+  const saveEdit = (event: FormEvent) => {
+    event.preventDefault()
+    if (!editing) return
+    const target = editing
+    void run(
+      () => adminApi.updateSource(target.id, { name: target.name, api: target.api, sort: target.sort }),
+      '已保存',
+    ).then(() => setEditing(null))
+  }
+
+  const toggle = (source: AdminSource) =>
+    void run(() => adminApi.updateSource(source.id, { enabled: source.enabled ? 0 : 1 }), source.enabled ? '已停用' : '已启用')
+
+  const remove = (source: AdminSource) => {
+    if (!window.confirm(`删除源站「${source.name}」？停用可恢复，删除不可。`)) return
+    void run(() => adminApi.deleteSource(source.id), '已删除')
+  }
+
+  const test = async (source: AdminSource) => {
+    setTests(prev => ({ ...prev, [source.id]: 'loading' }))
+    try {
+      const result = await adminApi.testSource({ id: source.id })
+      setTests(prev => ({ ...prev, [source.id]: result }))
+    } catch (err) {
+      setTests(prev => ({ ...prev, [source.id]: { ok: false, count: 0, ms: 0, error: err instanceof Error ? err.message : '测试失败' } }))
+    }
+  }
+
+  const setConfig = (key: string, value: string, okNotice?: string) => void run(() => adminApi.setConfig(key, value), okNotice)
+
+  if (phase === 'gate') {
+    return (
+      <div className="admin-gate">
+        <form className="admin-gate-card" onSubmit={submitGate}>
+          <span className="admin-kicker">ONLY US · OWNER</span>
+          <h1>后台控制台</h1>
+          <p>两人私有放映室的维护入口。输入管理员令牌进入，令牌只存于本次会话。</p>
+          <input
+            type="password"
+            value={tokenInput}
+            onChange={event => setTokenInput(event.target.value)}
+            placeholder="管理员令牌"
+            autoFocus
+            autoComplete="off"
+          />
+          {error && <div className="admin-error">{error}</div>}
+          <button type="submit" disabled={busy || !tokenInput.trim()}>
+            {busy ? '验证中…' : '进入'}
+          </button>
+          <button type="button" className="admin-ghost" onClick={exit}>
+            返回放映室
+          </button>
+        </form>
+      </div>
+    )
+  }
+
+  const config = data?.config ?? {}
+  const maintenanceOn = config.maintenance === '1'
+  const proxyOn = config.hls_proxy_enabled !== '0'
+
+  return (
+    <div className="admin-shell">
+      <header className="admin-nav">
+        <div className="admin-brand">
+          <strong>后台控制台</strong>
+          <span>ONLY US · OWNER</span>
+        </div>
+        <div className="admin-nav-tools">
+          <button type="button" className="admin-ghost" onClick={logout}>
+            锁定
+          </button>
+          <button type="button" className="admin-ghost" onClick={exit}>
+            返回放映室
+          </button>
+        </div>
+      </header>
+
+      <nav className="admin-tabs">
+        {TABS.map(item => (
+          <button
+            key={item.id}
+            type="button"
+            className={tab === item.id ? 'active' : ''}
+            onClick={() => setTab(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
+
+      {error && <div className="admin-error banner">{error}</div>}
+      {notice && <div className="admin-notice banner">{notice}</div>}
+
+      {tab === 'sources' && (
+        <section className="admin-panel">
+          <div className="admin-panel-head">
+            <h2>片源采集站</h2>
+            <span>改完即时生效，无需重新部署 · 启用 {data?.enabledSources ?? 0} / {data?.sources.length ?? 0}</span>
+          </div>
+
+          <form className="admin-add" onSubmit={addSource}>
+            <input value={form.name} onChange={event => setForm(prev => ({ ...prev, name: event.target.value }))} placeholder="名称，如 金鹰资源" maxLength={40} />
+            <input value={form.api} onChange={event => setForm(prev => ({ ...prev, api: event.target.value }))} placeholder="api 地址，http(s)://…/provide/vod/" maxLength={500} />
+            <button type="submit" disabled={busy}>新增</button>
+          </form>
+
+          <ul className="admin-sources">
+            {(data?.sources ?? []).map(source => {
+              const result = tests[source.id]
+              return (
+                <li key={source.id} className={source.enabled ? '' : 'disabled'}>
+                  <div className="admin-source-main">
+                    <div className="admin-source-title">
+                      <strong>{source.name}</strong>
+                      <code>{source.api}</code>
+                    </div>
+                    <div className="admin-source-meta">
+                      <span>排序 {source.sort}</span>
+                      {result === 'loading' && <span className="admin-testing">测试中…</span>}
+                      {result && result !== 'loading' && (
+                        <span className={result.ok ? 'admin-ok' : 'admin-bad'}>
+                          {result.ok ? `在线 ${result.count} 条 · ${result.ms}ms` : `失败：${result.error ?? '未知'} · ${result.ms}ms`}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="admin-source-actions">
+                    <button type="button" className={`admin-switch ${source.enabled ? 'on' : ''}`} onClick={() => toggle(source)} disabled={busy}>
+                      {source.enabled ? '启用中' : '已停用'}
+                    </button>
+                    <button type="button" onClick={() => void test(source)} disabled={busy || result === 'loading'}>测试</button>
+                    <button type="button" onClick={() => setEditing({ ...source })} disabled={busy}>编辑</button>
+                    <button type="button" className="admin-danger" onClick={() => remove(source)} disabled={busy}>删除</button>
+                  </div>
+                </li>
+              )
+            })}
+            {(data?.sources.length ?? 0) === 0 && <li className="admin-empty">暂无源站，搜索会回退到内置种子。</li>}
+          </ul>
+        </section>
+      )}
+
+      {tab === 'security' && (
+        <section className="admin-panel">
+          <div className="admin-panel-head">
+            <h2>安全与限制</h2>
+            <span>维护只停新内容分发，正在播的房间不断线</span>
+          </div>
+
+          <div className="admin-row">
+            <div>
+              <strong>维护模式</strong>
+              <p>开启后搜索 / 目录 / 代理返回维护公告；房间、健康检查、后台不受影响。</p>
+            </div>
+            <button
+              type="button"
+              className={`admin-switch ${maintenanceOn ? 'on' : ''}`}
+              disabled={busy}
+              onClick={() => setConfig('maintenance', maintenanceOn ? '0' : '1', maintenanceOn ? '已关闭维护' : '已开启维护')}
+            >
+              {maintenanceOn ? '维护中' : '正常'}
+            </button>
+          </div>
+
+          <div className="admin-row column">
+            <strong>维护公告文案</strong>
+            <div className="admin-inline">
+              <input value={message} onChange={event => setMessage(event.target.value)} maxLength={200} />
+              <button type="button" disabled={busy} onClick={() => setConfig('maintenance_message', message, '已保存文案')}>保存</button>
+            </div>
+          </div>
+
+          <div className="admin-row">
+            <div>
+              <strong>HLS 代理</strong>
+              <p>紧急关闭后播放器回退直连；http 流将不可播，仅用于代理被滥用时止损。</p>
+            </div>
+            <button
+              type="button"
+              className={`admin-switch ${proxyOn ? 'on' : ''}`}
+              disabled={busy}
+              onClick={() => setConfig('hls_proxy_enabled', proxyOn ? '0' : '1', proxyOn ? '已关闭代理' : '已开启代理')}
+            >
+              {proxyOn ? '开启' : '关闭'}
+            </button>
+          </div>
+
+          <div className="admin-row column">
+            <strong>搜索词长度上限</strong>
+            <div className="admin-inline">
+              <input type="number" min={1} max={200} value={maxLen} onChange={event => setMaxLen(event.target.value)} />
+              <button type="button" disabled={busy} onClick={() => setConfig('cms_max_query_len', maxLen, '已保存上限')}>保存</button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {tab === 'overview' && (
+        <section className="admin-panel">
+          <div className="admin-panel-head">
+            <h2>健康总览</h2>
+            <span>活跃房间按最近 10 分钟有更新计</span>
+          </div>
+          <div className="admin-stats">
+            <div className="admin-stat"><strong>{data?.activeRooms ?? 0}</strong><span>活跃房间</span></div>
+            <div className="admin-stat"><strong>{data?.enabledSources ?? 0}</strong><span>启用源站</span></div>
+            <div className="admin-stat"><strong>{maintenanceOn ? '维护中' : '正常'}</strong><span>服务状态</span></div>
+          </div>
+          <div className="admin-lights">
+            <Light ok={Boolean(health?.tmdbConfigured)} label="TMDB 目录" />
+            <Light ok={Boolean(health?.roomRelayConfigured)} label="房间中转" />
+            <Light ok={Boolean(health?.roomSocketConfigured)} label="实时通道" />
+            <Light ok={Boolean(health?.cloudLibraryConfigured)} label="云端片库" />
+            <Light ok={Boolean(health?.hlsSigned)} label="HLS 签名" />
+            <Light ok={Boolean(data?.roomDbConfigured)} label="数据库" />
+          </div>
+          {!health && <p className="admin-muted">健康检查暂不可达。</p>}
+        </section>
+      )}
+
+      {editing && (
+        <div className="admin-modal" role="dialog" aria-modal="true">
+          <form className="admin-modal-card" onSubmit={saveEdit}>
+            <h3>编辑源站 · {editing.id}</h3>
+            <label>名称<input value={editing.name} maxLength={40} onChange={event => setEditing(prev => prev && ({ ...prev, name: event.target.value }))} /></label>
+            <label>api<input value={editing.api} maxLength={500} onChange={event => setEditing(prev => prev && ({ ...prev, api: event.target.value }))} /></label>
+            <label>排序<input type="number" min={0} max={9999} value={editing.sort} onChange={event => setEditing(prev => prev && ({ ...prev, sort: Number(event.target.value) }))} /></label>
+            <div className="admin-modal-actions">
+              <button type="button" className="admin-ghost" onClick={() => setEditing(null)}>取消</button>
+              <button type="submit" disabled={busy}>保存</button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  )
+}

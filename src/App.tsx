@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+﻿import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Player } from './components/Player'
 import { SourceManager } from './components/SourceManager'
 import { DiscoverPanel } from './components/DiscoverPanel'
+import { AdminPanel } from './components/AdminPanel'
 import { SettingsSheet } from './components/SettingsSheet'
 import { APP_VERSION } from './version'
 import { DEMO_FILMS, defaultSource, filmUrl, sourcesOf, type Film, type FilmSource } from './lib/library'
@@ -149,7 +150,11 @@ function App() {
   const initialCode = normalizeCode(params.get('room') ?? '')
 
   // 邀请链接直接进房：?room=CODE 已携带房码，不再让用户多点一次“加入”。
-  const [view, setView] = useState<'landing' | 'room'>(initialCode.length === 6 ? 'room' : 'landing')
+  // /admin 路径进后台控制台（owner 专用，不在主导航暴露）。
+  const isAdminPath = window.location.pathname.replace(/\/+$/, '') === '/admin'
+  const [view, setView] = useState<'landing' | 'room' | 'admin'>(
+    isAdminPath ? 'admin' : initialCode.length === 6 ? 'room' : 'landing',
+  )
   const [code, setCode] = useState(initialCode)
   const [codeInput, setCodeInput] = useState(initialCode)
   const [codeError, setCodeError] = useState('')
@@ -1070,6 +1075,10 @@ function App() {
     }`,
     error: '连接异常',
   }[room.status]
+
+  if (view === 'admin') {
+    return <AdminPanel />
+  }
 
   return (
     <div className="shell">

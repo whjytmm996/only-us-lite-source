@@ -2,7 +2,7 @@
 
 > 只服务两个人的私人放映室。一个房码，两台设备，同一部片。
 
-**版本：V0.0.1 · 2026-12-01 更新** · **个人自用项目，非商业产品，非公开视频服务。** 源码公开仅供学习、研究与自用部署。使用前请阅读 [LICENSE](LICENSE) 与 [DISCLAIMER.md](DISCLAIMER.md)。
+**版本：V0.0.1 · 2026-12-03 更新** · **个人自用项目，非商业产品，非公开视频服务。** 源码公开仅供学习、研究与自用部署。使用前请阅读 [LICENSE](LICENSE) 与 [DISCLAIMER.md](DISCLAIMER.md)。
 
 ## 功能
 
@@ -15,6 +15,7 @@
 - **轻量互动**：三个临时表情，1.5 秒冷却，不记录、不计数、不补发。
 - **投屏**：MP4 / 原生 HLS 走浏览器 RemotePlayback / AirPlay；hls.js 分片流改由 Google Cast 默认接收器直拉 m3u8，投到 Chromecast / Android TV。
 - **快速通道**：WebRTC DataChannel 优先，失败回退 WebSocket / Supabase Realtime / D1。
+- **后台控制台**：`/admin` 单管理员令牌门禁，片源运行时增删改启停 + 连通性测试、维护开关、健康总览；改源站无需重新部署，不建账号体系。
 
 ## 边界
 
@@ -33,6 +34,8 @@ npm run build
 ```
 
 请使用自己的 Cloudflare Pages、D1、Durable Object 与 Supabase 资源；环境变量按代码中的读取位置自行配置。房间 Worker 需将 `ALLOWED_ORIGIN` 设为自己的站点域名（支持逗号分隔多个）。仓库不包含生产密钥或可直接复用的生产配置。
+
+后台控制台：先执行 `db/admin.sql` 建表与种子，再设置 `ADMIN_TOKEN` secret，然后访问 `/admin`。未配置令牌时后台 fail-closed 返回 503；令牌只经请求头发送，不入库、不进仓库。
 
 ## 声明
 
