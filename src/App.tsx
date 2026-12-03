@@ -1094,7 +1094,7 @@ function App() {
             </svg>
           </span>
           <span>一起看</span>
-          <span className="brand-en">ONLI US</span>
+          <span className="brand-en">ONLY US</span>
         </button>
         <div className="nav-tools">
           {view === 'room' && <span className="nav-note">双人放映室</span>}

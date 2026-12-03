@@ -28,12 +28,20 @@ body,
 
 body {
   margin: 0;
+  background: #08090d;
+}
+
+/* 氛围光晕固定在视口顶部、随滚动常驻；用独立层代替 background-attachment: fixed（iOS 忽略、Android 拖慢滚动）。 */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
   background:
-    radial-gradient(1100px 600px at 16% -12%, rgba(139, 124, 255, 0.16), transparent 60%),
-    radial-gradient(920px 540px at 88% -8%, rgba(94, 234, 212, 0.1), transparent 58%),
-    radial-gradient(1200px 720px at 50% -22%, rgba(124, 92, 255, 0.1), transparent 66%),
-    #08090d;
-  background-attachment: fixed;
+    radial-gradient(1100px 620px at 14% -10%, rgba(139, 124, 255, 0.2), transparent 60%),
+    radial-gradient(900px 560px at 90% -6%, rgba(94, 234, 212, 0.12), transparent 58%),
+    radial-gradient(1200px 760px at 50% -24%, rgba(124, 92, 255, 0.12), transparent 66%);
 }
 
 button,
