@@ -20,18 +20,23 @@ jobs:
 
       - name: Fetch verified archive
         run: |
+          set -euxo pipefail
           curl -fsSL --retry 5 --retry-delay 3 -o /tmp/source.zip https://only-us-source.pages.dev/source.zip
           echo "1917f01edd2656d357fbfca70f1837171bb9f00aac27aa65c8a8954d2a9463b3  /tmp/source.zip" | sha256sum -c -
           rm -rf /tmp/src && mkdir -p /tmp/src && unzip -q /tmp/source.zip -d /tmp/src
+          ls /tmp/src | head -n 20
 
       - name: Overlay source (keep .github)
         run: |
-          git ls-files | grep -v '^\.github/' | xargs -r git rm -q --
-          cp -R /tmp/src/.
+          set -euxo pipefail
+          find . -mindepth 1 -maxdepth 1 -not -name .git -not -name .github -exec rm -rf {} +
+          cp -a /tmp/src/. .
           git add -A
+          git status --short | head -n 20
 
       - name: Commit
         run: |
+          set -euxo pipefail
           if git diff --cached --quiet; then
             echo "no changes"
             exit 0
