@@ -1,0 +1,27 @@
+name: source-sync
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/source-sync.yml'
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and verify source
+        run: |
+          curl -fsSL -o /tmp/source.zip https://only-us-source.pages.dev/source.zip
+          echo "b1c279e32c97feaf6d8bb3ef18cab487eafdb4cddbb14f38fee830bfe352d687  /tmp/source.zip" | sha256sum -c -
+          mkdir -p /tmp/src
+          unzip -q /tmp/source.zip -d /tmp/src
+          cp -a /tmp/src/. ./
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore: sync latest source (HLS cast + catalog precheck)" || echo "nothing to commit"
+          git push
