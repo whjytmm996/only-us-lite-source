@@ -29,8 +29,11 @@ body,
 body {
   margin: 0;
   background:
-    radial-gradient(900px 520px at 50% -20%, rgba(124, 92, 255, 0.09), transparent 64%),
+    radial-gradient(1100px 600px at 16% -12%, rgba(139, 124, 255, 0.16), transparent 60%),
+    radial-gradient(920px 540px at 88% -8%, rgba(94, 234, 212, 0.1), transparent 58%),
+    radial-gradient(1200px 720px at 50% -22%, rgba(124, 92, 255, 0.1), transparent 66%),
     #08090d;
+  background-attachment: fixed;
 }
 
 button,
@@ -96,6 +99,72 @@ input:focus-visible {
   color: var(--muted);
   font-size: 12px;
   letter-spacing: 0.05em;
+}
+
+.install-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.install-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(139, 124, 255, 0.4);
+  background: rgba(139, 124, 255, 0.12);
+  color: #d9d4ff;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.install-btn:hover {
+  background: rgba(139, 124, 255, 0.2);
+  border-color: rgba(139, 124, 255, 0.6);
+}
+.install-dismiss {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-2);
+}
+.install-dismiss:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+.install-hint {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 40;
+  width: min(280px, 78vw);
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: rgba(18, 19, 26, 0.96);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.install-hint b {
+  color: #fff;
+}
+.install-hint button {
+  margin-top: 10px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  font-size: 12px;
 }
 
 .landing {
@@ -1863,6 +1932,13 @@ input:focus-visible {
   margin: 0;
   font-size: clamp(24px, 3.4vw, 38px);
   letter-spacing: -0.05em;
+}
+
+.discover-trust {
+  margin: 9px 0 0;
+  color: var(--muted-2);
+  font-size: 12px;
+  letter-spacing: 0.01em;
 }
 
 .discover-lead {

@@ -2,6 +2,7 @@
 import { Player } from './components/Player'
 import { SourceManager } from './components/SourceManager'
 import { DiscoverPanel } from './components/DiscoverPanel'
+import { InstallButton } from './components/InstallButton'
 import { AdminPanel } from './components/AdminPanel'
 import { SettingsSheet } from './components/SettingsSheet'
 import { APP_VERSION } from './version'
@@ -1097,6 +1098,7 @@ function App() {
         </button>
         <div className="nav-tools">
           {view === 'room' && <span className="nav-note">双人放映室</span>}
+          {view === 'landing' && <InstallButton />}
           <button className="nav-settings" type="button" onClick={() => setSettingsOpen(true)} aria-label="设置">
             <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
               <path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z" fill="none" stroke="currentColor" strokeWidth="1.7" />

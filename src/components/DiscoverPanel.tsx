@@ -844,6 +844,7 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
         <div>
           <span className="kicker">ONLY US · 两个人的私人影院</span>
           <h2>今晚，一起看什么？</h2>
+          <p className="discover-trust">本地优先 · 云端只存密文 · 密钥不上传，只属于你俩</p>
         </div>
       </div>
 
