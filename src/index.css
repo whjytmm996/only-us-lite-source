@@ -6889,6 +6889,19 @@ body::before {
   color: rgba(255, 255, 255, 0.66);
 }
 
+/* 评分做整块的视觉锚点：只有它是暖色，其余信息一律退成灰。 */
+.hero-rating {
+  color: #f0c25f;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.hero-meta-dot {
+  padding: 0 8px;
+  color: rgba(255, 255, 255, 0.3);
+}
+
 .hero-overview {
   max-width: 560px;
   margin-top: 12px;

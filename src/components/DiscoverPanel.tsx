@@ -150,6 +150,8 @@ function HeroCarousel({ items, onOpen }: { items: CatalogFilm[]; onOpen: (item: 
     ),
   )
   const typeLabel = current.mediaType === 'tv' ? '剧集' : '电影'
+  const rating =
+    typeof current.voteAverage === 'number' && current.voteAverage > 0 ? current.voteAverage.toFixed(1) : null
   const meta = [current.year, current.genres?.slice(0, 3).join(' / ')].filter(Boolean).join(' · ')
   // 当前这张解码完成后，隔一会儿再把下一张取回来：换片时不空白，首屏也不多等一张大图。
   const primeNext = () => {
@@ -194,7 +196,17 @@ function HeroCarousel({ items, onOpen }: { items: CatalogFilm[]; onOpen: (item: 
         <div className="hero-copy" key={current.id}>
           <span className="hero-kicker">正在热播 · {typeLabel}</span>
           <h2 className="hero-title">{current.title}</h2>
-          {meta && <p className="hero-meta">{meta}</p>}
+          {(rating || meta) && (
+            <p className="hero-meta">
+              {rating && (
+                <>
+                  <span className="hero-rating">TMDB {rating}</span>
+                  {meta && <span className="hero-meta-dot">·</span>}
+                </>
+              )}
+              {meta}
+            </p>
+          )}
           {current.overview && <p className="hero-overview">{current.overview}</p>}
           <div className="hero-actions">
             <button className="hero-play" type="button" onClick={() => onOpen(current)}>
