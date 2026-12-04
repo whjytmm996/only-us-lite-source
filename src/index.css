@@ -6407,3 +6407,732 @@ body::before {
     display: none;
   }
 }
+
+/* ===== v11：后台片源测速——绿光可用、黄灯偏慢、红灯不可用，一键全测 + 排序上移 ===== */
+
+.admin-probe-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-bottom: 12px;
+}
+
+.admin-probe-all {
+  height: 36px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  background: #fff;
+  color: #0b0c12;
+  font-size: 13px;
+  font-weight: 650;
+  transition: background 0.16s ease;
+}
+
+.admin-probe-all:hover:not(:disabled) {
+  background: #e9e8f1;
+}
+
+.admin-probe-all:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.admin-probe-hint {
+  font-size: 11.5px;
+  color: var(--muted-2);
+  line-height: 1.5;
+}
+
+.admin-probe-hint b {
+  font-weight: 650;
+}
+
+.admin-probe-hint b.good {
+  color: #4ade80;
+}
+
+.admin-probe-hint b.warn {
+  color: #e5b95c;
+}
+
+.admin-probe-hint b.slow {
+  color: #d9964a;
+}
+
+.admin-probe-hint b.bad {
+  color: #ff7b7b;
+}
+
+/* 标题行改成横向：灯 + 名称 + 优先标签同一行，api 另起一行。 */
+.admin-source-title {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+}
+
+.admin-source-title code {
+  flex-basis: 100%;
+}
+
+/* 纯指示灯：去掉胶囊外壳，只留一个会发光的点。 */
+.admin-source-title .admin-light {
+  padding: 0;
+  border: 0;
+  background: none;
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+}
+
+.admin-source-title .admin-light i {
+  width: 10px;
+  height: 10px;
+  background: #4b5160;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.05);
+  transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+
+.admin-light.good i {
+  background: #3ddc84;
+  box-shadow:
+    0 0 0 3px rgba(61, 220, 132, 0.16),
+    0 0 10px 2px rgba(61, 220, 132, 0.55);
+}
+
+.admin-light.warn i {
+  background: #e8bd63;
+  box-shadow:
+    0 0 0 3px rgba(232, 189, 99, 0.16),
+    0 0 9px 2px rgba(232, 189, 99, 0.42);
+}
+
+.admin-light.slow i {
+  background: #d9964a;
+  box-shadow:
+    0 0 0 3px rgba(217, 150, 74, 0.14),
+    0 0 8px 1px rgba(217, 150, 74, 0.35);
+}
+
+.admin-light.bad i {
+  background: #ff6b6b;
+  box-shadow:
+    0 0 0 3px rgba(255, 107, 107, 0.16),
+    0 0 9px 2px rgba(255, 107, 107, 0.45);
+}
+
+.admin-light.loading i {
+  background: var(--accent);
+  box-shadow:
+    0 0 0 3px rgba(139, 124, 255, 0.2),
+    0 0 10px 2px rgba(139, 124, 255, 0.55);
+  animation: status-breathe 1.1s ease-in-out infinite;
+}
+
+.admin-priority-tag {
+  padding: 1px 7px;
+  border: 1px solid rgba(74, 222, 128, 0.4);
+  border-radius: 999px;
+  background: rgba(74, 222, 128, 0.08);
+  color: #86efac;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+}
+
+.admin-sort-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-move {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.admin-move:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.admin-move:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.admin-probe-result.good {
+  color: #86efac;
+}
+
+.admin-probe-result.warn {
+  color: #e5b95c;
+}
+
+.admin-probe-result.slow {
+  color: #d9964a;
+}
+
+.admin-probe-result.bad {
+  color: #ff9d9d;
+}
+
+.admin-muted-inline {
+  color: var(--muted-2);
+}
+
+/* 后台主操作也统一白底黑字：新增源站、保存配置、验证令牌。品牌紫只留焦点与状态。 */
+.admin-add button,
+.admin-inline button,
+.admin-modal-card button[type='submit'],
+.admin-gate-card button[type='submit'],
+.admin-block-form button[type='submit'] {
+  border: 0;
+  background: #fff;
+  background-image: none;
+  color: #0b0c12;
+  font-weight: 650;
+  transition: background 0.16s ease;
+}
+
+.admin-add button:hover:not(:disabled),
+.admin-inline button:hover:not(:disabled),
+.admin-modal-card button[type='submit']:hover:not(:disabled),
+.admin-gate-card button[type='submit']:hover:not(:disabled),
+.admin-block-form button[type='submit']:hover:not(:disabled) {
+  background: #e9e8f1;
+}
+
+/* 行本身也带一层极淡的状态色，扫一眼就知道哪台源在状态、哪台挂了。 */
+.admin-sources li.grade-good {
+  border-color: rgba(74, 222, 128, 0.16);
+}
+
+.admin-sources li.grade-bad {
+  border-color: rgba(255, 107, 107, 0.2);
+}
+
+@media (max-width: 640px) {
+  .admin-probe-bar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .admin-probe-hint {
+    display: none;
+  }
+}
+
+/* ============ v12 终版收口 ============ */
+
+/* 1) 首页：slogan 退成标签，整页只有一个声音（海报 + 片名），搜索胶囊收窄，中间不再留一大片空。 */
+.discover-toolbar {
+  align-items: center;
+  gap: 12px 24px;
+  padding-top: 18px;
+}
+
+.discover-toolbar .discover-head h1 {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: rgba(245, 247, 251, 0.6);
+}
+
+.discover-toolbar .discover-lead {
+  max-width: none;
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: rgba(245, 247, 251, 0.36);
+}
+
+.discover-search {
+  flex: 0 1 392px;
+}
+
+.discover-toolbar .discover-form {
+  gap: 6px;
+  padding: 5px 5px 5px 16px;
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.075);
+}
+
+.discover-toolbar .discover-form input,
+.discover-toolbar .discover-form button {
+  height: 38px;
+}
+
+.discover-toolbar .discover-form input {
+  font-size: 13.5px;
+}
+
+.discover-toolbar .discover-form button {
+  padding: 0 20px;
+  font-size: 13px;
+}
+
+/* 热门一行：标题降半档，和上面的搜索标签同一层级，卡片才是主角。 */
+.catalog-trending {
+  margin-top: 20px;
+  padding-top: 16px;
+}
+
+.catalog-trending-head .catalog-trending-title h3 {
+  font-size: 19px;
+  font-weight: 620;
+  letter-spacing: -0.012em;
+}
+
+/* 2) 手机：顶栏把空间还给品牌，热门卡更小、右侧自然露出下一张。 */
+@media (max-width: 640px) {
+  .discover-toolbar {
+    align-items: stretch;
+    gap: 10px;
+    padding-top: 12px;
+  }
+
+  .discover-toolbar .discover-head h1 {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: rgba(245, 247, 251, 0.58);
+    letter-spacing: 0.01em;
+  }
+
+  .discover-toolbar .discover-lead {
+    margin-top: 2px;
+    font-size: 11.5px;
+    color: rgba(245, 247, 251, 0.34);
+  }
+
+  .discover-toolbar .discover-form {
+    padding: 5px 5px 5px 16px;
+  }
+
+  .discover-toolbar .discover-form input,
+  .discover-toolbar .discover-form button {
+    height: 40px;
+  }
+
+  .catalog-grid.is-rail .catalog-card {
+    flex-basis: 33vw;
+  }
+
+  /* 安装入口收成一个圆形图标，品牌名有位置，设置不再被挤到边缘。 */
+  .install-btn {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .install-btn span {
+    display: none;
+  }
+
+  .install-wrap {
+    gap: 2px;
+  }
+
+  .install-dismiss {
+    width: 20px;
+    height: 20px;
+  }
+
+  /* 播放器：控件压深，采集站自带的水印文字不会再和进度条、按钮叠在一起。 */
+  .player-controls {
+    padding: 46px 10px 10px;
+    row-gap: 6px;
+    background: linear-gradient(
+      180deg,
+      rgba(0, 0, 0, 0) 0%,
+      rgba(0, 0, 0, 0.52) 20%,
+      rgba(0, 0, 0, 0.9) 42%,
+      rgba(0, 0, 0, 0.97) 100%
+    );
+  }
+
+  .player-timeline {
+    gap: 10px;
+    font-size: 11px;
+  }
+
+  .player-controls .control-btn {
+    width: 38px;
+    height: 38px;
+  }
+
+  .player-controls .control-btn.small {
+    width: 30px;
+    height: 30px;
+  }
+
+  .player-shell {
+    border-radius: 14px;
+  }
+}
+
+/* 3) 后台：灯要真的看得见在发光；排序按钮点得中。 */
+.admin-source-title .admin-light {
+  width: 15px;
+  height: 15px;
+}
+
+.admin-source-title .admin-light i {
+  width: 12px;
+  height: 12px;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.07);
+  transition: background 0.12s linear, box-shadow 0.12s linear;
+}
+
+.admin-light.good i {
+  background: #45e88d;
+  box-shadow:
+    0 0 0 3px rgba(69, 232, 141, 0.24),
+    0 0 12px 3px rgba(61, 220, 132, 0.62),
+    0 0 22px 7px rgba(61, 220, 132, 0.26);
+}
+
+.admin-light.warn i {
+  box-shadow:
+    0 0 0 3px rgba(232, 189, 99, 0.22),
+    0 0 11px 3px rgba(232, 189, 99, 0.5);
+}
+
+.admin-light.bad i {
+  box-shadow:
+    0 0 0 3px rgba(255, 107, 107, 0.22),
+    0 0 11px 3px rgba(255, 107, 107, 0.5);
+}
+
+.admin-sources li {
+  align-items: center;
+  column-gap: 16px;
+}
+
+.admin-move {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+
+.admin-sort-cell {
+  gap: 5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-source-actions {
+  align-items: center;
+  flex-wrap: nowrap;
+}
+
+/* 首行（优先源）留一条极淡的绿色底，扫一眼就知道谁先跑。 */
+.admin-sources li.grade-good:first-child {
+  background: linear-gradient(90deg, rgba(61, 220, 132, 0.045), rgba(255, 255, 255, 0.02) 42%);
+}
+
+/* ============ v13 首页对齐影牛：满幅出血 hero，导航压在画面上 ============ */
+
+/* 1) hero 不再装进圆角卡片：通栏出血、压在导航下、底部渐隐进页面背景。
+   这一层是气势的来源——四周留白会把它变成一张"图"，通栏才是"一块画面"。 */
+.hero {
+  width: 100vw;
+  height: clamp(460px, calc(100vh - 236px), 720px);
+  margin: -76px 0 0 calc(50% - 50vw);
+  border-radius: 0;
+  box-shadow: none;
+  background: #08090d;
+}
+
+.hero-inner {
+  width: min(1560px, calc(100% - 96px));
+  padding: 118px 0 54px;
+}
+
+.hero-copy {
+  max-width: 660px;
+}
+
+/* 片名是整页最大的字，靠字重与字距压出电影感，不靠加粗堆砌。 */
+.hero-title {
+  margin-top: 12px;
+  font-size: clamp(44px, 5.3vw, 88px);
+  font-weight: 720;
+  line-height: 0.98;
+  letter-spacing: -0.038em;
+}
+
+.hero-kicker {
+  font-size: 12px;
+  letter-spacing: 0.2em;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.hero-meta {
+  margin-top: 14px;
+  font-size: 13.5px;
+  color: rgba(255, 255, 255, 0.66);
+}
+
+.hero-overview {
+  max-width: 560px;
+  margin-top: 12px;
+  font-size: 13.5px;
+  line-height: 1.72;
+  color: rgba(255, 255, 255, 0.56);
+  -webkit-line-clamp: 2;
+}
+
+.hero-actions {
+  margin-top: 22px;
+}
+
+.hero-play {
+  height: 46px;
+  padding: 0 26px 0 22px;
+  font-size: 14px;
+}
+
+.hero-round {
+  width: 46px;
+  height: 46px;
+}
+
+/* 底部压暗改成新背景色，接缝处不留一条色差。 */
+.hero-shade {
+  background:
+    linear-gradient(90deg,
+      rgba(10, 14, 21, 0.97) 0%,
+      rgba(10, 14, 21, 0.88) 20%,
+      rgba(10, 14, 21, 0.5) 46%,
+      rgba(10, 14, 21, 0.1) 72%,
+      rgba(10, 14, 21, 0) 88%),
+    linear-gradient(180deg,
+      rgba(10, 14, 21, 0.88) 0%,
+      rgba(10, 14, 21, 0.42) 9%,
+      rgba(10, 14, 21, 0) 24%,
+      rgba(10, 14, 21, 0) 62%,
+      rgba(10, 14, 21, 0.55) 84%,
+      #0a0e15 100%);
+}
+
+.hero-dots {
+  bottom: 34px;
+}
+
+/* 2) 推荐区标题放大到影牛一档：26px，说明 13px，右侧「全部 ›」。 */
+.catalog-trending-head .catalog-trending-title h3 {
+  font-size: 26px;
+  font-weight: 680;
+  letter-spacing: -0.022em;
+}
+
+.catalog-trending-title p {
+  margin-top: 5px;
+  font-size: 13px;
+}
+
+.catalog-expand-link {
+  gap: 4px;
+  font-size: 13px;
+  color: rgba(245, 247, 251, 0.8);
+}
+
+/* 3) 海报卡：影牛尺寸，一屏放得下 6 张半，右侧自然断在半张上。 */
+.catalog-grid.is-rail {
+  gap: 22px 18px;
+  margin-top: 18px;
+}
+
+.catalog-grid.is-rail .catalog-card {
+  flex: 0 0 clamp(150px, 13.2%, 208px);
+}
+
+.catalog-cover.catalog-open {
+  border-radius: 16px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+}
+
+.catalog-cover.catalog-open:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 22px 46px rgba(0, 0, 0, 0.58);
+}
+
+.catalog-card .catalog-title {
+  margin-top: 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.catalog-card .catalog-sub {
+  margin-top: 3px;
+  font-size: 12px;
+}
+
+/* 4) 手机：同样通栏，导航直接叠在海报上；高度收一点，保证热门标题露在首屏。 */
+@media (max-width: 640px) {  .hero {
+    height: min(68vh, 540px);
+    min-height: 380px;
+    margin: -64px 0 0 calc(50% - 50vw);
+    border-radius: 0;
+  }
+
+  .hero-inner {
+    width: calc(100% - 36px);
+    padding: 92px 0 34px;
+  }
+
+  .hero-title {
+    font-size: clamp(30px, 8.6vw, 42px);
+    letter-spacing: -0.03em;
+  }
+
+  .hero-meta {
+    margin-top: 10px;
+    font-size: 12.5px;
+  }
+
+  .hero-actions {
+    margin-top: 18px;
+  }
+
+  .hero-play {
+    height: 44px;
+    padding: 0 22px 0 18px;
+  }
+
+  .hero-round {
+    width: 44px;
+    height: 44px;
+  }
+
+  .hero-dots {
+    bottom: 20px;
+  }
+
+  .catalog-trending-head .catalog-trending-title h3 {
+    font-size: 20px;
+    font-weight: 660;
+  }
+
+  .catalog-grid.is-rail {
+    gap: 18px 12px;
+    margin-top: 14px;
+  }
+
+  .catalog-grid.is-rail .catalog-card {
+    flex-basis: 38vw;
+  }
+
+  .catalog-cover.catalog-open {
+    border-radius: 13px;
+  }
+
+  .catalog-card .catalog-title {
+    margin-top: 8px;
+    font-size: 12.5px;
+  }
+
+  .catalog-card .catalog-sub {
+    font-size: 11px;
+  }
+}
+
+/* ============ v13b 收口：工具栏压成一行，桌面不露安装入口 ============ */
+
+/* 那句话只当页脚注，不做第二主标题：12px、灰、一行。 */
+.discover-toolbar {
+  gap: 10px 20px;
+  padding-top: 13px;
+}
+
+.discover-toolbar .discover-head h1 {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: rgba(245, 247, 251, 0.4);
+}
+
+.discover-search {
+  flex: 0 1 358px;
+}
+
+/* 桌面把位置让给海报：装不装这 App，是浏览器菜单的事。 */
+@media (min-width: 641px) {
+  .install-wrap {
+    display: none;
+  }
+}
+
+/* 海报再大一档，一屏 6 张，跟影牛的密度对齐。 */
+.catalog-grid.is-rail .catalog-card {
+  flex: 0 0 clamp(158px, 16%, 246px);
+}
+
+@media (max-width: 640px) {
+  .discover-toolbar .discover-head h1 {
+    font-size: 11.5px;
+    color: rgba(245, 247, 251, 0.38);
+  }
+
+  .catalog-grid.is-rail .catalog-card {
+    flex-basis: 40vw;
+  }
+}
+
+/* ============ v13c 对齐与收边：hero 文字、标题、海报共用一条左基线 ============ */
+
+.shell-wide {
+  width: min(1560px, calc(100% - 96px));
+}
+
+/* 影牛没有分隔线：分组靠留白，不靠一条横线。 */
+.catalog-trending {
+  margin-top: 24px;
+  padding-top: 0;
+  border-top: 0;
+}
+
+@media (max-width: 640px) {
+  /* 手机不浪费一行放那句自我介绍，搜索框直接顶上来。 */
+  .discover-toolbar .discover-head {
+    display: none;
+  }
+
+  .discover-toolbar {
+    padding-top: 10px;
+  }
+
+  .hero-inner {
+    width: calc(100% - 32px);
+  }
+
+  .install-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .install-dismiss {
+    width: 18px;
+    height: 18px;
+  }
+
+  .catalog-trending {
+    margin-top: 18px;
+  }
+}

@@ -190,7 +190,7 @@ export async function searchCms(rawQuery: string, env: HlsEnv & RoomEnv, origin?
   const results = await Promise.all(sources.map(source => fetchSource(source, query)))
   const byKey = new Map<string, CmsFilm>()
 
-  const parsed: Array<{ name: string; year: string; type: string; remarks: string; poster: string; lines: CmsLine[] }> = []
+  const parsed: Array<{ name: string; year: string; type: string; remarks: string; poster: string; lines: CmsLine[]; rank: number }> = []
   for (let index = 0; index < results.length; index += 1) {
     const source = sources[index]
     for (const vod of results[index].vods) {
@@ -205,9 +205,13 @@ export async function searchCms(rawQuery: string, env: HlsEnv & RoomEnv, origin?
         remarks: text(vod.vod_remarks),
         poster: text(vod.vod_pic),
         lines,
+        // 源在后台排序里的位次：越小越优先，决定同名影片在结果里的先后。
+        rank: index,
       })
     }
   }
+
+  const ranks = new Map<string, number>()
 
   for (const item of parsed) {
     const lines = await attachRoutes(item.lines, signer)
@@ -215,6 +219,7 @@ export async function searchCms(rawQuery: string, env: HlsEnv & RoomEnv, origin?
     const existing = byKey.get(key)
 
     if (!existing) {
+      ranks.set(key, item.rank)
       byKey.set(key, {
         key,
         name: item.name,
@@ -239,7 +244,8 @@ export async function searchCms(rawQuery: string, env: HlsEnv & RoomEnv, origin?
   const films = [...byKey.values()]
     .sort((a, b) => {
       const exact = Number(normalizeName(b.name) === normalized) - Number(normalizeName(a.name) === normalized)
-      return exact || b.lines.length - a.lines.length
+      // 同等匹配下，后台排在前面的源优先露出；只有同源时才比线路多少。
+      return exact || (ranks.get(a.key) ?? 99) - (ranks.get(b.key) ?? 99) || b.lines.length - a.lines.length
     })
     .slice(0, MAX_FILMS)
 

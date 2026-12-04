@@ -46,6 +46,8 @@ export type AdminOverview = {
 }
 export type BlockRow = { ip: string; reason: string; created_at: number; expires_at: number }
 export type SourceTestResult = { ok: boolean; count: number; ms: number; error?: string }
+export type SourceProbeRow = SourceTestResult & { id: string; name: string }
+export type ProbeAllResult = { testedAt: number; rows: SourceProbeRow[] }
 export type HealthInfo = {
   ok: boolean
   tmdbConfigured: boolean
@@ -93,6 +95,7 @@ export const adminApi = {
     call<AdminSource>(`/sources/${id}`, 'PUT', payload),
   deleteSource: (id: string) => call<{ deleted: string }>(`/sources/${id}`, 'DELETE'),
   testSource: (payload: { id?: string; api?: string; name?: string }) => call<SourceTestResult>('/sources/test', 'POST', payload),
+  testAllSources: () => call<ProbeAllResult>('/sources/test-all', 'POST', {}),
   getConfig: () => call<{ config: AdminConfig }>('/config', 'GET'),
   setConfig: (key: string, value: string) => call<{ config: AdminConfig }>('/config', 'PUT', { key, value }),
   listBlocked: () => call<{ blocked: BlockRow[] }>('/blocklist', 'GET'),

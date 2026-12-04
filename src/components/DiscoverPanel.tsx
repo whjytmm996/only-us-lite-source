@@ -924,10 +924,6 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
             <span className="head-desktop">一个房码，两台设备，同一部片。</span>
             <span className="head-mobile">一个房码，两台设备</span>
           </h1>
-          <p className="discover-lead">
-            <span className="head-desktop">免登录、不装 App。搜一部片，把房码发给 TA，播放、暂停、进度实时同步。</span>
-            <span className="head-mobile">搜一部片，房码发给 TA 就能一起看。</span>
-          </p>
         </div>
         <div className="discover-search">
           <form

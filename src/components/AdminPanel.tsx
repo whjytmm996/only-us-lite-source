@@ -15,6 +15,16 @@ import {
 type Tab = 'sources' | 'security' | 'access' | 'overview'
 type TestState = SourceTestResult | 'loading'
 
+/** 测速分级：1.5s 内绿光（可用且快）、3s 内黄（偏慢）、更慢琥珀（仍可用）、失败红灯。 */
+function gradeOf(result: TestState | undefined): 'idle' | 'loading' | 'good' | 'warn' | 'slow' | 'bad' {
+  if (!result) return 'idle'
+  if (result === 'loading') return 'loading'
+  if (!result.ok) return 'bad'
+  if (result.ms <= 1500) return 'good'
+  if (result.ms <= 3000) return 'warn'
+  return 'slow'
+}
+
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'sources', label: '片源' },
   { id: 'security', label: '安全与限制' },
@@ -31,6 +41,15 @@ function Light({ ok, label }: { ok: boolean; label: string }) {
   )
 }
 
+/** 片源测速灯：绿=秒回、黄=偏慢、红=不可用、灰=还没测、闪=正在测。 */
+function SourceLight({ grade }: { grade: ReturnType<typeof gradeOf> }) {
+  return (
+    <span className={`admin-light ${grade}`}>
+      <i aria-hidden="true" />
+    </span>
+  )
+}
+
 export function AdminPanel() {
   const [phase, setPhase] = useState<'gate' | 'console'>('gate')
   const [tokenInput, setTokenInput] = useState('')
@@ -41,6 +60,7 @@ export function AdminPanel() {
   const [data, setData] = useState<AdminOverview | null>(null)
   const [health, setHealth] = useState<HealthInfo | null>(null)
   const [tests, setTests] = useState<Record<string, TestState>>({})
+  const [probing, setProbing] = useState(false)
   const [form, setForm] = useState({ name: '', api: '' })
   const [editing, setEditing] = useState<AdminSource | null>(null)
   const [message, setMessage] = useState('')
@@ -155,6 +175,54 @@ export function AdminPanel() {
     }
   }
 
+  /** 一键测速：服务端并发探测全部启用源，一次请求拿回整张表，前端不放大请求量。 */
+  const testAll = async () => {
+    const active = (data?.sources ?? []).filter(source => source.enabled === 1)
+    if (active.length === 0) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    setProbing(true)
+    setTests(prev => {
+      const next = { ...prev }
+      for (const source of active) next[source.id] = 'loading'
+      return next
+    })
+    try {
+      const result = await adminApi.testAllSources()
+      setTests(prev => {
+        const next = { ...prev }
+        for (const row of result.rows) next[row.id] = { ok: row.ok, count: row.count, ms: row.ms, error: row.error }
+        return next
+      })
+      const good = result.rows.filter(row => row.ok && row.ms <= 1500).length
+      const online = result.rows.filter(row => row.ok).length
+      setNotice(`测速完成：${online}/${result.rows.length} 在线，${good} 个绿光（≤1.5s）· ${new Date(result.testedAt).toLocaleTimeString()}`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '测速失败')
+      setTests(prev => {
+        const next = { ...prev }
+        for (const source of active) delete next[source.id]
+        return next
+      })
+    } finally {
+      setProbing(false)
+      setBusy(false)
+    }
+  }
+
+  /** 排序上移/下移：sort 越小越优先，搜索时会优先露出这些源的片。 */
+  const move = (index: number, delta: -1 | 1) => {
+    const list = data?.sources ?? []
+    const self = list[index]
+    const other = list[index + delta]
+    if (!self || !other) return
+    void run(async () => {
+      await adminApi.updateSource(self.id, { sort: other.sort })
+      await adminApi.updateSource(other.id, { sort: self.sort })
+    })
+  }
+
   const setConfig = (key: string, value: string, okNotice?: string) => void run(() => adminApi.setConfig(key, value), okNotice)
 
   const addBlock = (event: FormEvent) => {
@@ -252,6 +320,15 @@ export function AdminPanel() {
             <span>改完即时生效，无需重新部署 · 启用 {data?.enabledSources ?? 0} / {data?.sources.length ?? 0}</span>
           </div>
 
+          <div className="admin-probe-bar">
+            <button type="button" className="admin-probe-all" onClick={() => void testAll()} disabled={busy || probing}>
+              {probing ? '测速中…' : '全部测速'}
+            </button>
+            <span className="admin-probe-hint">
+              排序靠前的源优先露出 · <b className="good">绿</b> 可用 ≤1.5s · <b className="warn">黄</b> 偏慢 · <b className="slow">琥珀</b> 很慢 · <b className="bad">红</b> 不可用
+            </span>
+          </div>
+
           <form className="admin-add" onSubmit={addSource}>
             <input value={form.name} onChange={event => setForm(prev => ({ ...prev, name: event.target.value }))} placeholder="名称，如 金鹰资源" maxLength={40} />
             <input value={form.api} onChange={event => setForm(prev => ({ ...prev, api: event.target.value }))} placeholder="api 地址，http(s)://…/provide/vod/" maxLength={500} />
@@ -259,30 +336,57 @@ export function AdminPanel() {
           </form>
 
           <ul className="admin-sources">
-            {(data?.sources ?? []).map(source => {
+            {(data?.sources ?? []).map((source, index) => {
               const result = tests[source.id]
+              const grade = gradeOf(result)
+              const measured = result && result !== 'loading' ? result : null
               return (
-                <li key={source.id} className={source.enabled ? '' : 'disabled'}>
+                <li key={source.id} className={`${source.enabled ? '' : 'disabled'} grade-${grade}`}>
                   <div className="admin-source-main">
                     <div className="admin-source-title">
+                      <SourceLight grade={grade} />
                       <strong>{source.name}</strong>
+                      {index === 0 && source.enabled === 1 && <em className="admin-priority-tag">优先</em>}
                       <code>{source.api}</code>
                     </div>
                     <div className="admin-source-meta">
-                      <span>排序 {source.sort}</span>
-                      {result === 'loading' && <span className="admin-testing">测试中…</span>}
-                      {result && result !== 'loading' && (
-                        <span className={result.ok ? 'admin-ok' : 'admin-bad'}>
-                          {result.ok ? `在线 ${result.count} 条 · ${result.ms}ms` : `失败：${result.error ?? '未知'} · ${result.ms}ms`}
+                      <span className="admin-sort-cell">
+                        排序 {source.sort}
+                        <button
+                          type="button"
+                          className="admin-move"
+                          onClick={() => move(index, -1)}
+                          disabled={busy || index === 0}
+                          title="上移一位，更优先"
+                          aria-label="上移"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-move"
+                          onClick={() => move(index, 1)}
+                          disabled={busy || index === (data?.sources.length ?? 0) - 1}
+                          title="下移一位"
+                          aria-label="下移"
+                        >
+                          ↓
+                        </button>
+                      </span>
+                      {grade === 'loading' && <span className="admin-testing">测试中…</span>}
+                      {measured && (
+                        <span className={`admin-probe-result ${grade}`}>
+                          {measured.ok ? `在线 ${measured.count} 条 · ${measured.ms}ms` : `不可用：${measured.error ?? '未知'} · ${measured.ms}ms`}
                         </span>
                       )}
+                      {!result && <span className="admin-muted-inline">未测速</span>}
                     </div>
                   </div>
                   <div className="admin-source-actions">
                     <button type="button" className={`admin-switch ${source.enabled ? 'on' : ''}`} onClick={() => toggle(source)} disabled={busy}>
                       {source.enabled ? '启用中' : '已停用'}
                     </button>
-                    <button type="button" onClick={() => void test(source)} disabled={busy || result === 'loading'}>测试</button>
+                    <button type="button" onClick={() => void test(source)} disabled={busy || grade === 'loading'}>测试</button>
                     <button type="button" onClick={() => setEditing({ ...source })} disabled={busy}>编辑</button>
                     <button type="button" className="admin-danger" onClick={() => remove(source)} disabled={busy}>删除</button>
                   </div>

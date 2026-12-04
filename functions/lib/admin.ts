@@ -192,6 +192,30 @@ async function testSource(env: AdminEnv, body: Record<string, unknown>): Promise
   return probeCmsSource({ id, name, api })
 }
 
+export type SourceProbeRow = {
+  id: string
+  name: string
+  ok: boolean
+  count: number
+  ms: number
+  error?: string
+}
+
+/**
+ * 全部源一次测速：服务端并发探测（每个 3.5s 独立超时），一次请求拿回整张表。
+ * 只测启用的源，停用的源不浪费请求；返回顺序跟后台排序一致，方便前端直接对齐。
+ */
+async function testAllSources(env: AdminEnv): Promise<{ testedAt: number; rows: SourceProbeRow[] }> {
+  const sources = (await listSources(env)).filter(row => row.enabled === 1)
+  const rows = await Promise.all(
+    sources.map(async source => {
+      const probe = await probeCmsSource({ id: source.id, name: source.name, api: source.api })
+      return { id: source.id, name: source.name, ...probe }
+    }),
+  )
+  return { testedAt: Date.now(), rows }
+}
+
 async function getConfig(env: AdminEnv): Promise<Record<string, string>> {
   return loadConfigCached(env)
 }
@@ -249,6 +273,7 @@ export async function handleAdmin(request: Request, env: AdminEnv, path: string)
   if (sub === '/sources' && method === 'GET') return { status: 200, body: { sources: await listSources(env) } }
   if (sub === '/sources' && method === 'POST') return { status: 201, body: await addSource(env, await readBody(request)) }
   if (sub === '/sources/test' && method === 'POST') return { status: 200, body: await testSource(env, await readBody(request)) }
+  if (sub === '/sources/test-all' && method === 'POST') return { status: 200, body: await testAllSources(env) }
 
   const item = sub.match(/^\/sources\/([A-Za-z0-9_-]+)$/)
   if (item && method === 'PUT') return { status: 200, body: await updateSource(env, item[1], await readBody(request)) }
