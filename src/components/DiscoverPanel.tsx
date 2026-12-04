@@ -121,9 +121,13 @@ function sortedSources(list: PlaybackSource[]): PlaybackSource[] {
  */
 function HeroCarousel({ items, onOpen }: { items: CatalogFilm[]; onOpen: (item: CatalogFilm) => void }) {
   const count = items.length
-  const [index, setIndex] = useState(0)
+  // cursor.prev 只留一张做淡出，下一张等当前这张加载完再取——首屏只下载一张剧照。
+  const [cursor, setCursor] = useState({ index: 0, prev: -1 })
+  const [nextReady, setNextReady] = useState(false)
+  const primedRef = useRef(false)
   const [paused, setPaused] = useState(false)
   const [manual, setManual] = useState(false)
+  const index = cursor.index
   const reduceMotion = useMemo(
     () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches),
     [],
@@ -131,18 +135,31 @@ function HeroCarousel({ items, onOpen }: { items: CatalogFilm[]; onOpen: (item: 
 
   useEffect(() => {
     if (paused || manual || reduceMotion || count < 2) return
-    const timer = window.setInterval(() => setIndex(value => (value + 1) % count), 7000)
+    const timer = window.setInterval(
+      () => setCursor(prev => ({ index: (prev.index + 1) % count, prev: prev.index })),
+      7000,
+    )
     return () => window.clearInterval(timer)
   }, [paused, manual, reduceMotion, count])
 
   const current = items[index] ?? items[0]
   if (!current) return null
-  const mountedCount = Math.min(count, Math.max(2, index + 2))
+  const mounted = Array.from(
+    new Set(
+      [cursor.prev, index, nextReady && count > 1 ? (index + 1) % count : -1].filter(position => position >= 0 && position < count),
+    ),
+  )
   const typeLabel = current.mediaType === 'tv' ? '剧集' : '电影'
   const meta = [current.year, current.genres?.slice(0, 3).join(' / ')].filter(Boolean).join(' · ')
+  // 当前这张解码完成后，隔一会儿再把下一张取回来：换片时不空白，首屏也不多等一张大图。
+  const primeNext = () => {
+    if (primedRef.current) return
+    primedRef.current = true
+    window.setTimeout(() => setNextReady(true), 900)
+  }
   const jump = (next: number) => {
     setManual(true)
-    setIndex((next + count) % count)
+    setCursor(prev => ({ index: ((next % count) + count) % count, prev: prev.index }))
   }
 
   return (
@@ -155,7 +172,8 @@ function HeroCarousel({ items, onOpen }: { items: CatalogFilm[]; onOpen: (item: 
       onFocusCapture={() => setPaused(true)}
       onBlurCapture={() => setPaused(false)}
     >
-      {items.slice(0, mountedCount).map((item, position) => {
+      {mounted.map(position => {
+        const item = items[position]
         const image = item.backdrop ?? item.poster
         return (
           <img
@@ -167,6 +185,7 @@ function HeroCarousel({ items, onOpen }: { items: CatalogFilm[]; onOpen: (item: 
             alt=""
             aria-hidden="true"
             decoding="async"
+            onLoad={position === index ? primeNext : undefined}
           />
         )
       })}

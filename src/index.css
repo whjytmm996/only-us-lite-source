@@ -5565,3 +5565,25 @@ a {
     letter-spacing: 0.02em;
   }
 }
+/* 圆点和按钮行同一条基线：不再悬在画面右侧中间。 */
+.hero-dots {
+  bottom: 63px;
+}
+
+@media (max-width: 640px) {
+  .hero-dots {
+    bottom: 44px;
+    right: 2px;
+  }
+}
+/* 圆点跟「换一部」按钮底边齐平（hero-inner 底部内边距 40px / 手机 26px）。 */
+.hero-dots {
+  bottom: 40px;
+}
+
+@media (max-width: 640px) {
+  .hero-dots {
+    bottom: 26px;
+    right: 2px;
+  }
+}

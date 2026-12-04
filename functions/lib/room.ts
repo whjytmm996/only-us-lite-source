@@ -54,7 +54,8 @@ const MAX_BODY_BYTES = 24 * 1024
 const MAX_STATE_CHARS = 12 * 1024
 const PRESENCE_TTL_MS = 30_000
 const PRESENCE_KEEP_MS = 60_000
-const MAX_PEERS = 10
+// 房间只服务两个人：进房硬上限是 2 个活跃客户端，读取时也按同样的上限取。
+const MAX_PEERS = 2
 
 export class RoomError extends Error {
   status: number
