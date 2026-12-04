@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Film, PlaybackSource } from '../lib/library'
-import { buildCmsPlayable, searchCms, type CmsFilm, type CmsLine, type CmsSearchResponse } from '../lib/cms'
+import { buildCmsPlayable, searchCms, type CmsFilm, type CmsSearchResponse } from '../lib/cms'
 import {
   cmsCacheKey,
   deleteCachedCmsSearch,
@@ -32,7 +32,9 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
   const [error, setError] = useState('')
   const [data, setData] = useState<CmsSearchResponse | null>(getCachedCmsSearch(cacheKey))
   const [filmKey, setFilmKey] = useState('')
-  const [busyLineId, setBusyLineId] = useState('')
+  const [lineId, setLineId] = useState('')
+  const [episodeIndex, setEpisodeIndex] = useState(0)
+  const [busy, setBusy] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
@@ -70,150 +72,154 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
 
   const films = useMemo(() => (data ? rankCmsFilms(data.films, title, year) : []), [data, title, year])
   const film = films.find(item => item.key === filmKey) ?? films[0]
+  const line = film?.lines.find(item => item.id === lineId) ?? film?.lines[0]
+  const episodes = line?.episodes ?? []
+  const safeIndex = Math.min(episodeIndex, Math.max(0, episodes.length - 1))
+  const playable = useMemo(
+    () => (film && line ? buildCmsPlayable(film, line.id, safeIndex) : null),
+    [film, line, safeIndex],
+  )
+  const otherLines = film && line ? film.lines.filter(item => item.id !== line.id) : []
+  const liveSources = data?.sources.filter(item => item.ok && item.count > 0) ?? []
 
-  const play = async (line: CmsLine, episodeIndex: number) => {
-    if (!film || busyLineId) return
-    const playable = buildCmsPlayable(film, line.id, episodeIndex)
-    if (!playable) {
-      setError('这条线路没有可用的 m3u8 地址')
+  const pickFilm = (key: string) => {
+    setFilmKey(key)
+    setLineId('')
+    setEpisodeIndex(0)
+  }
+
+  const pickLine = (id: string) => {
+    setLineId(id)
+    setEpisodeIndex(0)
+  }
+
+  const play = async () => {
+    if (!film || !line || busy) return
+    const target = buildCmsPlayable(film, line.id, safeIndex)
+    if (!target) {
+      setError('这条线路没有可用的播放地址')
       return
     }
-    setBusyLineId(line.id)
+    setBusy(true)
     setError('')
-    prefetchHls(playable.source)
+    prefetchHls(target.source)
     try {
-      const saved = await onSaveFilm(playable.film)
-      const source = saved.sources?.find(item => item.id === playable.source.id) ?? playable.source
+      const saved = await onSaveFilm(target.film)
+      const source = saved.sources?.find(item => item.id === target.source.id) ?? target.source
       onPlay(saved, source)
     } catch (err) {
       setError(err instanceof Error ? err.message : '片源保存失败，未开始播放')
     } finally {
-      setBusyLineId('')
+      setBusy(false)
     }
   }
 
   return (
     <div className="cms-auto">
       <div className="cms-auto-head">
-        <h3>在线播放源</h3>
-        <span className="catalog-hint">自动从采集站取，点一下就开房</span>
-      </div>
-
-      <div className="cms-sources">
-        {loading && <span className="cms-chip is-loading">正在获取在线片源…</span>}
-        {/* 只列出这次真取到片源的采集站；没取到的站对选片没有帮助，不占位置。 */}
-        {data?.sources.filter(item => item.ok && item.count > 0).map(item => (
-          <span key={item.id} className="cms-chip is-ok">
-            {item.name} {item.count} 条
-          </span>
-        ))}
-        {!loading && data && films.length > 0 && data.sources.some(item => !item.ok) && (
-          <span className="cms-chip is-failed">另有 {data.sources.filter(item => !item.ok).length} 个采集站未响应</span>
-        )}
+        <h3>在线片源</h3>
+        <span className="cms-auto-meta">
+          {loading
+            ? '正在获取…'
+            : film
+              ? `${liveSources.length} 个站点 · ${film.lines.length} 条线路`
+              : ''}
+          {!loading && (
+            <button
+              className="cms-refresh"
+              type="button"
+              onClick={() => {
+                deleteCachedCmsSearch(cacheKey)
+                setReloadKey(key => key + 1)
+              }}
+            >
+              重新获取
+            </button>
+          )}
+        </span>
       </div>
 
       {!loading && data && films.length === 0 && (
         <p className="cms-empty">
           {data.sources.every(item => !item.ok)
-            ? '采集站这次都没响应，点右边重试'
-            : '采集站里没有这部片的 m3u8 片源'}
+            ? '采集站这次都没响应，点「重新获取」再试一次'
+            : '采集站里没有这部片的片源'}
         </p>
       )}
 
-      {!loading && films.length > 0 && film && (
+      {film && line && (
         <>
           {films.length > 1 && (
             <label className="cms-film-select">
-              片源条目
-              <select value={film.key} onChange={event => setFilmKey(event.target.value)}>
+              <span>条目</span>
+              <select value={film.key} onChange={event => pickFilm(event.target.value)}>
                 {films.map(item => (
                   <option key={item.key} value={item.key}>
-                    {[item.name, item.year, matchLabel(item, title), `${item.lines.length} 线 ${item.lines[0]?.episodes.length ?? 0} 集`]
-                      .filter(Boolean)
-                      .join(' · ')}
+                    {[item.name, item.year, matchLabel(item, title)].filter(Boolean).join(' · ')}
                   </option>
                 ))}
               </select>
             </label>
           )}
 
-          <div className="cms-line-list">
-            {film.lines.map(line => (
-              <LineRow
-                key={line.id}
-                line={line}
-                film={film}
-                busy={busyLineId === line.id}
-                onPlay={index => void play(line, index)}
-              />
-            ))}
+          <div className="cms-play">
+            <label className="cms-field">
+              <span>线路</span>
+              <select value={line.id} onChange={event => pickLine(event.target.value)} aria-label="选择线路">
+                {film.lines.map((item, index) => (
+                  <option key={item.id} value={item.id}>
+                    {`${item.sourceName || `线路 ${index + 1}`}${item.episodes.length > 1 ? ` · ${item.episodes.length} 集` : ''}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {episodes.length > 1 && (
+              <label className="cms-field">
+                <span>集数</span>
+                <select
+                  value={String(safeIndex)}
+                  onChange={event => setEpisodeIndex(Number(event.target.value))}
+                  aria-label="选择集数"
+                >
+                  {episodes.map((episode, index) => (
+                    <option key={`${index}-${episode.url}`} value={String(index)}>
+                      {episode.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <button
+              className="primary catalog-source-submit cms-play-go"
+              type="button"
+              disabled={busy || !playable}
+              onClick={() => void play()}
+            >
+              {busy ? '正在打开…' : '和 TA 一起看'}
+            </button>
           </div>
 
-          <p className="cms-preview">
-            共 {film.lines.length} 条线路 · {film.lines[0]?.episodes.length ?? 0} 集
-            {films.length > 1 ? ' · 不是这部？在上面的片源条目里换一个' : ''}
-          </p>
+          {playable && (playable.film.sources?.length ?? 0) < film.lines.length && (
+            <p className="cms-note">已对齐 {(playable.film.sources?.length ?? 0)} 条线路，其余线路播时会自动补上。</p>
+          )}
+
+          {otherLines.length > 0 && (
+            <details className="cms-other">
+              <summary>其他 {otherLines.length} 条线路</summary>
+              <div className="cms-other-list">
+                {otherLines.map((item, index) => (
+                  <button key={item.id} type="button" className="cms-other-item" onClick={() => pickLine(item.id)}>
+                    <span>{item.sourceName || `线路 ${index + 1}`}</span>
+                    <em>{item.episodes.length} 集</em>
+                  </button>
+                ))}
+              </div>
+            </details>
+          )}
         </>
       )}
 
       {error && <p className="form-error" role="alert">{error}</p>}
-
-      <button
-        className="ghost cms-refresh"
-        type="button"
-        onClick={() => {
-          deleteCachedCmsSearch(cacheKey)
-          setReloadKey(key => key + 1)
-        }}
-      >
-        重新获取
-      </button>
-    </div>
-  )
-}
-
-function LineRow({
-  line,
-  film,
-  busy,
-  onPlay,
-}: {
-  line: CmsLine
-  film: CmsFilm
-  busy: boolean
-  onPlay: (episodeIndex: number) => void
-}) {
-  const [episodeIndex, setEpisodeIndex] = useState(0)
-  const playable = useMemo(() => buildCmsPlayable(film, line.id, episodeIndex), [film, line, episodeIndex])
-
-  return (
-    <div className="cms-line-row">
-      <div className="cms-line-info">
-        <strong>
-          {line.sourceName} · {line.from}
-        </strong>
-        <span>
-          {line.episodes.length} 集
-          {playable && (playable.film.sources?.length ?? 0) < film.lines.length
-            ? ` · 对齐 ${playable.film.sources?.length ?? 0} 条线路`
-            : ''}
-        </span>
-      </div>
-      <select
-        className="cms-episode-select"
-        value={String(episodeIndex)}
-        onChange={event => setEpisodeIndex(Number(event.target.value))}
-        aria-label="选择集数"
-      >
-        {line.episodes.map((episode, index) => (
-          <option key={`${index}-${episode.url}`} value={String(index)}>
-            {episode.name}
-          </option>
-        ))}
-      </select>
-      <button className="primary catalog-source-submit" type="button" disabled={busy || !playable} onClick={() => onPlay(episodeIndex)}>
-        {busy ? '正在打开…' : '和 TA 一起看'}
-      </button>
     </div>
   )
 }

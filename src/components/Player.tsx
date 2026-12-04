@@ -21,6 +21,12 @@ function reactionLabel(kind: ReactionKind): string {
   return REACTIONS.find(item => item.kind === kind)?.label ?? ''
 }
 
+/** 片源名里可能混着采集站的技术标识（jinyingm3u8、1080p 之类）：只留看得懂的中文段。 */
+function displaySourceName(name: string): string {
+  const parts = name.split(' · ').filter(part => /[\u4e00-\u9fa5]/.test(part))
+  return parts.length > 0 ? parts.join(' · ') : name
+}
+
 function castErrorMessage(error: unknown): string {
   const detail =
     typeof error === 'object' && error !== null
@@ -1703,7 +1709,7 @@ export function Player({
           {isLive ? (
             <span className="live-pill"><i />LIVE {buffering && <em>缓冲中</em>}</span>
           ) : (
-            <>
+            <div className="player-timeline">
               <span className="time-label">{formatTime(progress)}</span>
 
               <input
@@ -1725,7 +1731,7 @@ export function Player({
               />
 
               <span className="time-label">{formatTime(duration)}</span>
-            </>
+            </div>
           )}
 
           {buffering && !isLive && <span className="buffering-pill">缓冲中</span>}
@@ -1756,7 +1762,7 @@ export function Player({
           )}
 
           {document.pictureInPictureEnabled && (
-            <button className="control-btn small" type="button" onClick={togglePictureInPicture} aria-label="画中画">
+            <button className="control-btn small pip-btn" type="button" onClick={togglePictureInPicture} aria-label="画中画">
               <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 5h16v11H4zM9 10h9v4H9z" fill="none" stroke="currentColor" strokeWidth="1.7" /></svg>
             </button>
           )}
@@ -1839,7 +1845,7 @@ export function Player({
         </div>
       )}
       {!isEmpty && currentSource && (
-        <span className="player-source-label">{currentSource.name}</span>
+        <span className="player-source-label">{displaySourceName(currentSource.name)}</span>
       )}
       {!isEmpty && castSupported && (
         <button

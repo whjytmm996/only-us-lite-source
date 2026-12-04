@@ -426,39 +426,34 @@ function CatalogDetailPanel({
       </div>
 
       <div className="catalog-section catalog-source-section">
-        <div className="catalog-source-head">
-          <div>
-            <h3>播放源</h3>
-            {/* 本机没有片源时，下面那块提示已经说明同一件事，这里不再重复一遍。 */}
-            {localSources.length > 0 && (
-              <p className="catalog-hint">本机片源在下面；在线片源自动加载，选好集数就能开房。</p>
-            )}
-          </div>
-          {localSources.length > 0 && <span className="catalog-source-count">{localSources.length} 个</span>}
-        </div>
-
-        {localSources.length > 0 ? (
-          <div className="catalog-source-list">
-            {sortedSources(localSources).map(source => (
-              <div className="catalog-source-row" key={source.id}>
-                <div className="catalog-source-info">
-                  <strong>
-                    {source.name}
-                    {local?.defaultSourceId === source.id && <em>默认</em>}
-                  </strong>
-                  <span className="catalog-source-meta">{sourceMetaLabel(source)}</span>
-                  <span className={`catalog-source-health status-${source.lastCheckStatus ?? 'unknown'}`}>
-                    {sourceStatusLabel(source)}
-                  </span>
-                </div>
-                <button className="catalog-play" type="button" onClick={() => play(source)}>
-                  和 TA 一起看
-                </button>
+        {localSources.length > 0 && (
+          <>
+            <div className="catalog-source-head">
+              <div>
+                <h3>本机片源</h3>
               </div>
-            ))}
-          </div>
-        ) : (
-          <p className="catalog-empty-source">本机没有这部片，下面是自动获取的在线片源。</p>
+              <span className="catalog-source-count">{localSources.length} 个</span>
+            </div>
+            <div className="catalog-source-list">
+              {sortedSources(localSources).map(source => (
+                <div className="catalog-source-row" key={source.id}>
+                  <div className="catalog-source-info">
+                    <strong>
+                      {source.name}
+                      {local?.defaultSourceId === source.id && <em>默认</em>}
+                    </strong>
+                    <span className="catalog-source-meta">{sourceMetaLabel(source)}</span>
+                    <span className={`catalog-source-health status-${source.lastCheckStatus ?? 'unknown'}`}>
+                      {sourceStatusLabel(source)}
+                    </span>
+                  </div>
+                  <button className="catalog-play" type="button" onClick={() => play(source)}>
+                    和 TA 一起看
+                  </button>
+                </div>
+              ))}
+            </div>
+          </>
         )}
 
         <CmsSources title={detail.title} year={detail.year} onPlay={onPlay} onSaveFilm={onSaveFilm} />
@@ -661,10 +656,7 @@ function CatalogDetailModal({
         tabIndex={-1}
       >
         <header className="catalog-modal-head">
-          <div>
-            <span className="catalog-modal-kicker">影片详情</span>
-            <strong>{detail.title}</strong>
-          </div>
+          <span className="catalog-modal-kicker">影片详情</span>
           <button className="ghost catalog-modal-close" type="button" onClick={onClose} aria-label="关闭详情">关闭</button>
         </header>
         <div className="catalog-modal-body">
@@ -779,6 +771,25 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
   }, [trendingWithSources])
   const searchEmpty =
     mode === 'remote' && results.length === 0 && localResults.length === 0
+
+  // 手机按下搜索：先主动收键盘，再把页面滚到结果起始处，键盘不会压住刚出来的结果。
+  const submitSearch = async () => {
+    const text = query.trim()
+    if (!text) return
+    const mobile = window.matchMedia('(max-width: 640px)').matches
+    if (mobile) {
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      window.requestAnimationFrame(() => {
+        const anchor = document.querySelector('.discover-toolbar')
+        if (!anchor) return
+        // 顶部导航是浮层：滚到它下面，别把刚搜的词藏进导航底下。
+        const navHeight = document.querySelector('.nav')?.getBoundingClientRect().height ?? 72
+        const top = anchor.getBoundingClientRect().top + window.scrollY - navHeight - 8
+        window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+      })
+    }
+    await runSearch(text)
+  }
 
   const runSearch = async (rawQuery: string) => {
     const text = rawQuery.trim()
@@ -899,7 +910,7 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
   }
 
   return (
-    <section className="discover-panel" id="discover" aria-label="影视搜索">
+    <section className={`discover-panel${mode === 'idle' ? '' : ' is-searching'}`} id="discover" aria-label="影视搜索">
       {mode === 'idle' && trendingWithSources.length === 0 && trendingLoading && (
         <div className="hero hero-skeleton" aria-hidden="true" />
       )}
@@ -909,15 +920,21 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
 
       <div className="discover-toolbar">
         <div className="discover-head">
-          <h1>一个房码，两台设备，同一部片。</h1>
-          <p className="discover-lead">免登录、不装 App。搜一部片，把房码发给 TA，播放、暂停、进度实时同步。</p>
+          <h1>
+            <span className="head-desktop">一个房码，两台设备，同一部片。</span>
+            <span className="head-mobile">一个房码，两台设备</span>
+          </h1>
+          <p className="discover-lead">
+            <span className="head-desktop">免登录、不装 App。搜一部片，把房码发给 TA，播放、暂停、进度实时同步。</span>
+            <span className="head-mobile">搜一部片，房码发给 TA 就能一起看。</span>
+          </p>
         </div>
         <div className="discover-search">
           <form
             className="discover-form"
             onSubmit={event => {
               event.preventDefault()
-              void runSearch(query)
+              void submitSearch()
             }}
           >
             <input
@@ -930,7 +947,6 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
               {mode === 'loading' ? '搜索中' : '搜索'}
             </button>
           </form>
-          <p className="discover-trust">本地优先 · 云端只存密文 · 密钥不上传 · 只属于你俩</p>
         </div>
       </div>
 
@@ -1009,8 +1025,6 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
           <span>换中文名、英文名或原名再试；也可以从上面的目录里挑一部。</span>
         </div>
       )}
-
-      <p className="catalog-attribution">元数据由 TMDB 提供；官方平台信息只作外部跳转，不构成站内播放源。</p>
 
       {mode === 'remote' && results.length > 0 && (
         <div className="catalog-grid">

@@ -406,6 +406,9 @@ function App() {
     return list.find(source => source.id === room.state.sourceId) ?? defaultSource(active)
   }, [active, room.state.sourceId])
 
+  // 房间页只讲人话：「苹果CMS 聚合」这类来源标识对用户没有意义。
+  const activeLabel = active ? (active.license === '苹果CMS 聚合' ? '在线片源' : active.license) : ''
+
   const playingSourceId = useMemo(() => {
     if (localSourceId && active && sourcesOf(active).some(source => source.id === localSourceId)) {
       return localSourceId
@@ -1219,10 +1222,6 @@ function App() {
               <strong>{code}</strong>
             </div>
 
-            <button className="copy-btn" type="button" onClick={copyInvite}>
-              {copied ? '已复制' : '复制邀请链接'}
-            </button>
-
             <div className={`status-pill status-${room.status}`}>
               <i />
               {statusText}
@@ -1231,8 +1230,8 @@ function App() {
 
           {room.status === 'waiting' && (
             <div className="invite-banner">
-              <span>把房码 <b>{code}</b> 发给 TA。对方打开链接、点加入，就能一起看。</span>
-              <button type="button" onClick={copyInvite}>{copied ? '链接已复制' : '复制链接'}</button>
+              <span>把房码 <b>{code}</b> 发给 TA</span>
+              <button type="button" onClick={copyInvite}>{copied ? '已复制' : '复制链接'}</button>
             </div>
           )}
 
@@ -1241,45 +1240,11 @@ function App() {
           <section className="stage">
             <div className="stage-head">
               <div>
-                <span className="kicker">{active ? active.license : '放映室已就绪'}</span>
+                <span className="kicker">{active ? activeLabel : '放映室已就绪'}</span>
                 <h2>{active?.title ?? '等一部片，也等一个人'}</h2>
                 <p>{active?.subtitle ?? '回到首页搜一部片；选好源，两边会同时开始。'}</p>
               </div>
-              {active && <span className="sync-pill"><i />实时同步</span>}
             </div>
-
-            {cmsIndex && cmsReference && cmsEpisodeInfo && cmsOptions.length > 0 && (
-              <div className="cms-room-bar" aria-label="在线片源切换">
-                <span className="cms-room-kicker">在线片源</span>
-                <label>
-                  线路
-                  <select value={cmsLineId ?? cmsReference.id} onChange={event => switchCmsLine(event.target.value)}>
-                    {cmsOptions.map(option => (
-                      <option key={option.line.id} value={option.line.id}>
-                        {`${option.line.sourceName} · ${option.line.from}`}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  集数
-                  <select
-                    value={String(Math.max(cmsCurrentIndex, 0))}
-                    onChange={event => switchCmsEpisode(Number(event.target.value))}
-                  >
-                    {(cmsCurrentLine ?? cmsReference).episodes.map((item, index) => (
-                      <option key={`${index}-${item.url}`} value={String(index)}>
-                        {item.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <span className="cms-room-note">
-                  {cmsOptions.length}/{cmsIndex.lines.length} 条线路 · 本线{' '}
-                  {(cmsCurrentLine ?? cmsReference).episodes.length} 集
-                </span>
-              </div>
-            )}
 
             <Player
               state={room.state}
@@ -1301,12 +1266,36 @@ function App() {
               }}
             />
 
-            {active && (
-              <div className="now-playing">
-                <span className="now-index">NOW PLAYING</span>
-                <span>{active.title}</span>
-                <span className="now-sep">·</span>
-                <span>{active.license}</span>
+            {cmsIndex && cmsReference && cmsEpisodeInfo && cmsOptions.length > 0 && (
+              <div className="cms-room-bar" aria-label="在线片源切换">
+                <span className="cms-room-kicker">播放源</span>
+                <label>
+                  <select value={cmsLineId ?? cmsReference.id} onChange={event => switchCmsLine(event.target.value)} aria-label="切换线路">
+                    {cmsOptions.map(option => (
+                      <option key={option.line.id} value={option.line.id}>
+                        {`${option.line.sourceName} · ${option.line.episodes.length} 集`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {(cmsCurrentLine ?? cmsReference).episodes.length > 1 && (
+                  <label>
+                    <select
+                      value={String(Math.max(cmsCurrentIndex, 0))}
+                      onChange={event => switchCmsEpisode(Number(event.target.value))}
+                      aria-label="切换集数"
+                    >
+                      {(cmsCurrentLine ?? cmsReference).episodes.map((item, index) => (
+                        <option key={`${index}-${item.url}`} value={String(index)}>
+                          {item.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {cmsOptions.length < cmsIndex.lines.length && (
+                  <span className="cms-room-note">{cmsOptions.length}/{cmsIndex.lines.length} 条线路可用</span>
+                )}
               </div>
             )}
           </section>
@@ -1393,11 +1382,11 @@ function App() {
           </form>
         </section>
 
-        <section className="settings-section" id="settings-cloud">
+        <section className="settings-section" id="settings-data">
           <div className="settings-section-head">
             <div>
-              <h3>云端片库</h3>
-              <p>默认只在本机；开启后片库、直链和进度会加密备份到服务器，换设备用同步码恢复。</p>
+              <h3>数据与备份</h3>
+              <p>默认只在本机；开启云端后加密备份，换设备用同步码恢复。</p>
             </div>
             <span className={`cloud-badge cloud-${cloudStatus}`}>{cloudStatusText}</span>
           </div>
@@ -1469,18 +1458,13 @@ function App() {
           {cloudLastSyncAt > 0 && (
             <p className="form-note">上次云端备份：{new Date(cloudLastSyncAt).toLocaleString('zh-CN')}</p>
           )}
-        </section>
 
-        <section className="settings-section" id="settings-backup">
-          <div className="settings-section-head">
-            <div>
-              <h3>备份与迁移</h3>
-              <p>本机片库和观看进度可直接导出；云端备份在上一栏开启。</p>
-            </div>
+          <div className="settings-data-actions">
             <button className="ghost" type="button" onClick={() => void downloadLibrary()}>
               备份到文件
             </button>
           </div>
+
           <details className="import-box">
             <summary>批量导入 / 导出完整影片库 JSON</summary>
             <p className="import-hint">

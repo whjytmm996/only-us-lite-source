@@ -203,7 +203,8 @@ export function buildCmsPlayable(film: CmsFilm, lineId: string, episodeIndex: nu
     sources.push({
       id: `cms-${line.id}-e${index + 1}`,
       filmId,
-      name: `${line.sourceName} · ${line.from} · ${episode.name}`,
+      // 名字给人看：站名 + 集名。`from` 是采集站内部标识，塞进来只会让播放器出现看不懂的串。
+      name: `${line.sourceName} · ${episode.name}`,
       url: episodeProxyUrl(episode),
       proxyUrl: episode.proxy ? absolute(episode.proxy) : undefined,
       type: 'hls',

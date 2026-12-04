@@ -5587,3 +5587,571 @@ a {
     right: 2px;
   }
 }
+
+/* ===== v8：首屏让出海报、详情单一决策链、房间与设置降噪 ===== */
+
+/* 1) 首页：大图降高，桌面首屏就能看到完整一排热门海报；
+   手机上压缩大图与营销区，热门标题和海报至少露出半个屏幕。 */
+.hero {
+  height: clamp(400px, calc(100vh - 440px), 660px);
+}
+
+@media (max-width: 640px) {
+  .hero {
+    height: min(48vh, 400px);
+    min-height: 360px;
+  }
+}
+
+/* 手机只显示短文案，桌面显示完整说明；搜索时营销区让位给结果。 */
+.head-mobile {
+  display: none;
+}
+
+.discover-toolbar {
+  gap: 12px 40px;
+  padding-top: 18px;
+}
+
+.discover-toolbar .discover-head h1 {
+  font-size: 21px;
+}
+
+.discover-toolbar .discover-lead {
+  margin-top: 4px;
+  font-size: 13px;
+  color: rgba(245, 247, 251, 0.55);
+}
+
+.catalog-trending {
+  margin-top: 24px;
+}
+
+.catalog-grid.is-rail {
+  gap: 16px;
+  margin-top: 14px;
+}
+
+.catalog-grid.is-rail .catalog-card {
+  flex: 0 0 clamp(120px, 11.6%, 172px);
+}
+
+@media (max-width: 640px) {
+  .head-desktop {
+    display: none;
+  }
+
+  .head-mobile {
+    display: inline;
+  }
+
+  .discover-toolbar {
+    gap: 10px;
+    padding-top: 14px;
+  }
+
+  .discover-toolbar .discover-head h1 {
+    font-size: 17px;
+  }
+
+  .discover-toolbar .discover-lead {
+    margin-top: 2px;
+    font-size: 12px;
+  }
+
+  .catalog-trending {
+    margin-top: 18px;
+  }
+
+  .catalog-grid.is-rail {
+    gap: 10px;
+    margin-top: 12px;
+  }
+
+  .catalog-grid.is-rail .catalog-card {
+    flex-basis: 40vw;
+  }
+
+  /* 一提交搜索，营销标题就收起来，屏幕上只剩搜索框和结果。 */
+  .discover-panel.is-searching .discover-head {
+    display: none;
+  }
+
+  .discover-panel.is-searching .discover-toolbar {
+    padding-top: 12px;
+  }
+}
+
+/* 2) 详情弹窗：标题只出现一次；顶部只留「影片详情」和关闭。 */
+.catalog-modal-head {
+  padding: 14px 18px 12px;
+}
+
+.catalog-modal-kicker {
+  margin: 0;
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+}
+
+.catalog-detail-main {
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.catalog-detail-main h2 {
+  font-size: clamp(21px, 2.6vw, 28px);
+}
+
+.catalog-detail-overview {
+  margin-top: 8px;
+}
+
+.catalog-empty-source.is-plain {
+  margin: 0 0 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: rgba(245, 247, 251, 0.42);
+  font-size: 12px;
+}
+
+/* 在线片源：一条决策链 —— 选线路、选集数、点一次。 */
+.cms-auto-head {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cms-auto-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted-2);
+  font-size: 11.5px;
+}
+
+.cms-refresh {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(245, 247, 251, 0.5);
+  font-size: 11.5px;
+}
+
+.cms-refresh:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+
+.cms-film-select {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.cms-play {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 128px);
+  align-items: end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.cms-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted-2);
+  font-size: 11.5px;
+}
+
+.cms-field select {
+  width: 100%;
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.24);
+  color: #f5f7fb;
+  font-size: 13px;
+  outline: none;
+}
+
+.cms-field select:focus {
+  border-color: rgba(139, 124, 255, 0.7);
+  box-shadow: 0 0 0 3px rgba(139, 124, 255, 0.12);
+}
+
+.cms-play-go {
+  grid-column: 1 / -1;
+  height: 44px;
+  padding: 0 18px;
+  border-radius: 12px;
+  font-size: 14px;
+}
+
+.cms-note {
+  margin: 8px 0 0;
+  color: var(--muted-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.cms-other {
+  margin-top: 6px;
+}
+
+.cms-other summary {
+  padding: 6px 0;
+  color: rgba(245, 247, 251, 0.5);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cms-other-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.cms-other-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: #e6e9f2;
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.cms-other-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.cms-other-item em {
+  flex: none;
+  color: var(--muted-2);
+  font-size: 11px;
+  font-style: normal;
+}
+
+@media (max-width: 640px) {
+  .cms-play {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+  }
+}
+
+/* 3) 房间页：邀请信息收成一行，播放器紧跟片名。 */
+.room-page {
+  padding-top: 0;
+}
+
+.room-bar {
+  gap: 8px;
+  padding: 0 0 10px;
+}
+
+.room-code {
+  padding: 5px 11px;
+}
+
+.invite-banner {
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border-color: var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(245, 247, 251, 0.72);
+  font-size: 12.5px;
+}
+
+.invite-banner b {
+  letter-spacing: 0.08em;
+}
+
+.invite-banner button {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: #e6e9f2;
+}
+
+.invite-banner button:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.stage {
+  margin-top: 0;
+}
+
+.stage-head {
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.stage-head h2 {
+  margin-bottom: 3px;
+  font-size: clamp(20px, 2.8vw, 26px);
+}
+
+.stage-head p {
+  font-size: 12px;
+}
+
+.cms-room-bar {
+  gap: 8px 10px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+}
+
+.cms-room-kicker {
+  color: var(--muted-2);
+  letter-spacing: 0.1em;
+}
+
+.cms-room-note {
+  font-size: 11px;
+}
+
+@media (max-width: 640px) {
+  .room-bar {
+    gap: 6px;
+  }
+
+  .room-code strong {
+    font-size: 17px;
+  }
+
+  .status-pill {
+    padding: 6px 9px;
+    font-size: 10.5px;
+  }
+
+  .invite-banner {
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+
+  .invite-banner button {
+    padding: 6px 10px;
+    font-size: 11.5px;
+  }
+
+  .cms-room-bar select {
+    max-width: 40vw;
+  }
+}
+
+/* 4) 设置：片源表单默认只留必要字段，其余收进「更多选项」。 */
+.source-advanced {
+  margin-top: 2px;
+}
+
+.source-advanced summary {
+  padding: 4px 0;
+  color: rgba(245, 247, 251, 0.5);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.source-advanced[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.settings-data-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+/* 5) 按钮语言统一：主操作白底黑字，次操作中性灰，紫色只留给品牌与焦点。 */
+.catalog-source-submit,
+.catalog-source-submit:hover,
+.cms-play-go,
+.cms-play-go:hover {
+  border-color: transparent;
+  background: #fff;
+  background-image: none;
+  color: #0b0c12;
+  font-weight: 650;
+  box-shadow: none;
+}
+
+.catalog-source-submit:hover,
+.cms-play-go:hover {
+  background: #e9e8f1;
+}
+
+.cms-play-go:disabled,
+.catalog-source-submit:disabled {
+  background: rgba(255, 255, 255, 0.14);
+  color: rgba(11, 12, 18, 0.5);
+  opacity: 1;
+}
+
+.catalog-play {
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #e9edf6;
+}
+
+.invite-landing button {
+  background: #fff;
+  background-image: none;
+  color: #0b0c12;
+}
+
+/* 在线片源选择：电影只有一集时不显示集数，用 flex 让线路自己占满整行，
+   grid 会留半行空白。 */
+.cms-play {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.cms-field {
+  flex: 1 1 42%;
+}
+
+.cms-play-go {
+  flex: 1 1 100%;
+}
+
+/* 进度条单独一组：桌面仍在控制条中间，手机整行独占。 */
+.player-timeline {
+  display: flex;
+  flex: 1 1 220px;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.player-timeline .seek-bar {
+  flex: 1;
+  min-width: 40px;
+}
+
+@media (max-width: 640px) {
+  /* 手机上控件分两行：进度在上，按钮在下，不再挤成一条。 */
+  .player-controls {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .player-timeline {
+    order: -1;
+    flex: 1 1 100%;
+    gap: 8px;
+  }
+
+  /* 手机音量走硬件键，默认静音态交给系统；画中画在小屏没有意义。 */
+  .player-controls .mute-btn,
+  .player-controls .pip-btn {
+    display: none;
+  }
+
+  /* 播放靠左，倍速与其余工具靠右。 */
+  .player-controls .rate-select {
+    margin-left: auto;
+  }
+
+  /* 手机大图只留标题和一行说明，简介去详情页看，画面多露一点。 */
+  .hero-overview {
+    display: none;
+  }
+
+  /* 邀请提示与复制按钮同一行，别把整块撑成两段。 */
+  .invite-banner {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+
+/* 详情里的三处折叠统一成「左箭头 + 文字」，不再一处加号一处三角。 */
+.catalog-more-info > summary {
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.catalog-more-info > summary::before {
+  content: '▸';
+  color: var(--muted-2);
+  font-size: 11px;
+}
+
+.catalog-more-info[open] > summary::before {
+  content: '▾';
+}
+
+.catalog-more-info > summary::after {
+  content: none;
+}
+
+/* 桌面：播放器按视口留出下方空间，底部控制条不会被挤出屏幕；
+   房码、邀请、片名、播放源跟播放器同宽，整页是一条居中的栏，边界对齐。 */
+@media (min-width: 641px) {
+  .room-page .player-shell,
+  .room-page .stage-head,
+  .room-page .cms-room-bar,
+  .room-page .room-bar,
+  .room-page .invite-banner,
+  .room-page .error-bar {
+    width: min(100%, calc((100vh - 320px) * 16 / 9));
+    margin-inline: auto;
+  }
+
+  /* 桌面片源选择排一行：线路、集数、按钮各就各位，主按钮不拉满整行。 */
+  .cms-play {
+    flex-wrap: nowrap;
+    align-items: flex-end;
+  }
+
+  .cms-field {
+    flex: 1 1 0;
+  }
+
+  .cms-play-go {
+    flex: 0 0 auto;
+    padding-inline: 22px;
+  }
+}
+
+/* 表单行只剩一个字段时占满整行，不留下半行空白。 */
+.source-form-row > label:only-child {
+  grid-column: 1 / -1;
+}
+
+/* 设置里的主操作同样白底黑字：加入放映室、保存片源。 */
+.settings-join button,
+.source-form-actions .secondary {
+  border-color: transparent;
+  background: #fff;
+  background-image: none;
+  color: #0b0c12;
+  font-weight: 650;
+}
+
+.settings-join button:hover,
+.source-form-actions .secondary:hover {
+  background: #e9e8f1;
+}
+
+.source-advanced + .source-form-actions {
+  margin-top: 12px;
+}

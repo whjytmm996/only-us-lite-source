@@ -307,36 +307,6 @@ export function SourceManager({ films, activeFilmId, activeSourceId, onSave, onD
               placeholder="例如：七牛主源"
             />
           </label>
-          <label>
-            类型
-            <select value={draft.type} onChange={event => setDraft({ ...draft, type: event.target.value as SourceKind })}>
-              <option value="auto">自动识别</option>
-              <option value="mp4">MP4</option>
-              <option value="hls">HLS / M3U8</option>
-            </select>
-          </label>
-        </div>
-
-        <div className="source-form-row">
-          <label>
-            画质
-            <select value={draft.quality} onChange={event => setDraft({ ...draft, quality: event.target.value })}>
-              <option value="">未标注</option>
-              <option value="2160p">2160p / 4K</option>
-              <option value="1080p">1080p</option>
-              <option value="720p">720p</option>
-              <option value="SD">SD</option>
-            </select>
-          </label>
-          <label>
-            字幕（内嵌）
-            <select value={draft.subtitle} onChange={event => setDraft({ ...draft, subtitle: event.target.value })}>
-              <option value="">未标注</option>
-              <option value="中字">内嵌中字</option>
-              <option value="中英">内嵌中英</option>
-              <option value="无">无字幕</option>
-            </select>
-          </label>
         </div>
 
         <label className="source-url-label">
@@ -348,6 +318,42 @@ export function SourceManager({ films, activeFilmId, activeSourceId, onSave, onD
             inputMode="url"
           />
         </label>
+
+        {/* 类型能自动识别，画质和字幕多数时候不用手填；默认收起来，别给表单添堵。 */}
+        <details className="source-advanced">
+          <summary>更多选项</summary>
+          <div className="source-form-row">
+            <label>
+              类型
+              <select value={draft.type} onChange={event => setDraft({ ...draft, type: event.target.value as SourceKind })}>
+                <option value="auto">自动识别</option>
+                <option value="mp4">MP4</option>
+                <option value="hls">HLS / M3U8</option>
+              </select>
+            </label>
+            <label>
+              画质
+              <select value={draft.quality} onChange={event => setDraft({ ...draft, quality: event.target.value })}>
+                <option value="">未标注</option>
+                <option value="2160p">2160p / 4K</option>
+                <option value="1080p">1080p</option>
+                <option value="720p">720p</option>
+                <option value="SD">SD</option>
+              </select>
+            </label>
+          </div>
+          <div className="source-form-row">
+            <label>
+              字幕（内嵌）
+              <select value={draft.subtitle} onChange={event => setDraft({ ...draft, subtitle: event.target.value })}>
+                <option value="">未标注</option>
+                <option value="中字">内嵌中字</option>
+                <option value="中英">内嵌中英</option>
+                <option value="无">无字幕</option>
+              </select>
+            </label>
+          </div>
+        </details>
 
         <div className="source-form-actions">
           <button className="secondary" type="button" onClick={() => void submit()} disabled={busy}>
@@ -442,10 +448,13 @@ export function SourceManager({ films, activeFilmId, activeSourceId, onSave, onD
         </div>
       )}
 
-      <p className="legal-note">
-        播放地址原样保存，不删除鉴权参数；界面只对 token / sign / expires 等敏感参数打码。
-        只接受你有权播放的直接媒体地址，CMS 采集 / 解析接口会被拦截。
-      </p>
+      <details className="source-advanced source-legal">
+        <summary>规则说明</summary>
+        <p className="legal-note">
+          播放地址原样保存，不删除鉴权参数；界面只对 token / sign / expires 等敏感参数打码。
+          只接受你有权播放的直接媒体地址，CMS 采集 / 解析接口会被拦截。
+        </p>
+      </details>
     </section>
   )
 }
