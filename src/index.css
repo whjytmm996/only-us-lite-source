@@ -5455,3 +5455,72 @@ body {
     margin-top: 0;
   }
 }
+/* ===== 体验细节：深色原生控件、触控热区、按压反馈、统一的强调色 ===== */
+:root {
+  color-scheme: dark;
+}
+
+::selection {
+  background: rgba(139, 124, 255, 0.4);
+  color: #fff;
+}
+
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 触屏按压：轻按变暗，代替系统默认的灰色闪块。 */
+@media (hover: none) {
+  button:active {
+    opacity: 0.66;
+    transition: opacity 0.08s ease;
+  }
+}
+
+/* 大图切换圆点看着还是 8px，可点范围放大到约 44px。 */
+.hero-dot {
+  position: relative;
+  overflow: visible;
+}
+
+.hero-dot::before {
+  content: "";
+  position: absolute;
+  inset: -18px -12px;
+}
+
+/* 强调色只留紫色一种；薄荷绿只表示“正在同步”的状态点，其余标签统一用中性灰。 */
+.catalog-kicker {
+  color: var(--muted-2);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+}
+
+.now-index {
+  color: var(--muted-2);
+}
+
+.cms-chip.is-ok {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.055);
+  color: rgba(245, 247, 251, 0.74);
+}
+
+/* 等待对方时，邀请横幅里已经有「复制链接」，顶栏那个不再重复显示。 */
+.room-page:has(.invite-banner) .room-bar .copy-btn {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-bg,
+  .hero-copy {
+    transition: none;
+    animation: none;
+  }
+}
+/* 各处的小标题（设置、片源中心、房间页的片源说明、影片详情）统一成中性灰。 */
+.kicker,
+.catalog-modal-kicker {
+  color: var(--muted-2);
+}

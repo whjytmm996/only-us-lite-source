@@ -180,6 +180,37 @@ function App() {
     window.addEventListener('scroll', sync, { passive: true })
     return () => window.removeEventListener('scroll', sync)
   }, [])
+  // 手机上键盘弹起会遮住弹层下半部分（iPhone 上固定定位的容器不会自己变矮，也不会自己滚动）。
+  // 输入框获得焦点后，等键盘动画结束：先把面板收到键盘上方，再把输入框滚到可见区域中间，光标始终露在外面。
+  useEffect(() => {
+    if (!window.matchMedia('(max-width: 640px)').matches) return
+    const keepVisible = (event: FocusEvent) => {
+      const target = event.target
+      if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)) return
+      const overlay = target.closest<HTMLElement>('.settings-sheet, .catalog-modal')
+      if (!overlay) return
+      const backdrop = overlay.parentElement as HTMLElement | null
+      const reset = () => {
+        overlay.style.maxHeight = ''
+        if (backdrop) backdrop.style.paddingBottom = ''
+      }
+      const timer = window.setTimeout(() => {
+        const visible = window.visualViewport?.height
+        if (visible && visible < window.innerHeight) {
+          // iPhone：键盘盖住的是布局视口的下半部分，固定定位的弹层不会自己让开，这里手动抬到键盘上方。
+          overlay.style.maxHeight = `${Math.round(visible * 0.96)}px`
+          if (backdrop) backdrop.style.paddingBottom = `${Math.round(window.innerHeight - visible)}px`
+        }
+        requestAnimationFrame(() => target.scrollIntoView({ block: 'center', behavior: 'smooth' }))
+      }, 320)
+      target.addEventListener('blur', () => {
+        window.clearTimeout(timer)
+        reset()
+      }, { once: true })
+    }
+    document.addEventListener('focusin', keepVisible)
+    return () => document.removeEventListener('focusin', keepVisible)
+  }, [])
   const playerTimeRef = useRef(0)
   const playerDurationRef = useRef(0)
   const lastProgressSaveRef = useRef<Record<string, number>>({})
