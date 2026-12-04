@@ -1,4 +1,5 @@
 name: one-shot-source-sync
+# 一次性同步：从镜像拉取公开源码包，校验后覆盖仓库内容。
 on:
   push:
     paths: ['.github/workflows/one-shot-source-sync.yml']
