@@ -5524,3 +5524,44 @@ a {
 .catalog-modal-kicker {
   color: var(--muted-2);
 }
+/* 强调色继续收敛：搜索按钮、安装胶囊、房码块都回到中性，
+   整页只剩下影片画面本身有颜色，视线才落在片上。 */
+.discover-toolbar .discover-form button {
+  background: #fff;
+  background-image: none;
+  border-color: transparent;
+  box-shadow: none;
+  color: #0a0b10;
+  font-weight: 600;
+}
+
+.discover-toolbar .discover-form button:hover {
+  background: #ebeaf3;
+  background-image: none;
+}
+
+.install-btn,
+.shell-wide .nav:not(.is-solid) .install-btn {
+  background: rgba(255, 255, 255, 0.065);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #e2e5ee;
+}
+
+.install-btn:hover,
+.shell-wide .nav:not(.is-solid) .install-btn:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.26);
+}
+
+.room-code {
+  border-color: var(--line);
+  background: rgba(255, 255, 255, 0.045);
+}
+
+/* 手机上搜索按钮和输入框并排时等高，避免一高一矮。 */
+@media (max-width: 640px) {
+  .discover-toolbar .discover-form button {
+    font-size: 14px;
+    letter-spacing: 0.02em;
+  }
+}

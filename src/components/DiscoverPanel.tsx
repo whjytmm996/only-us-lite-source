@@ -410,11 +410,10 @@ function CatalogDetailPanel({
         <div className="catalog-source-head">
           <div>
             <h3>播放源</h3>
-            <p className="catalog-hint">
-              {localSources.length > 0
-                ? '本机片源在下面；在线片源自动加载，选好集数就能开房。'
-                : '本机没有这部片；在线片源会自动加载，选好集数就能开房。'}
-            </p>
+            {/* 本机没有片源时，下面那块提示已经说明同一件事，这里不再重复一遍。 */}
+            {localSources.length > 0 && (
+              <p className="catalog-hint">本机片源在下面；在线片源自动加载，选好集数就能开房。</p>
+            )}
           </div>
           {localSources.length > 0 && <span className="catalog-source-count">{localSources.length} 个</span>}
         </div>
