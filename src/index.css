@@ -6179,3 +6179,231 @@ a {
     animation: none;
   }
 }
+
+/* ===== v10：Telegram 式首页——纯净深色、卡片化 hero、胶囊搜索、克制层级 ===== */
+
+/* 1) 背景：深蓝黑 + 更弱的品牌光晕，让海报成为页面唯一的彩色来源。 */
+:root {
+  background: #0a0e15;
+}
+
+body {
+  background: #0a0e15;
+}
+
+body::before {
+  background:
+    radial-gradient(1100px 620px at 14% -10%, rgba(139, 124, 255, 0.1), transparent 60%),
+    radial-gradient(900px 560px at 90% -6%, rgba(94, 234, 212, 0.05), transparent 58%),
+    radial-gradient(1200px 760px at 50% -24%, rgba(124, 92, 255, 0.06), transparent 66%);
+}
+
+/* 2) Hero 从全幅出血改为圆角卡片：四周留白、柔和投影，导航回到独立深色栏。
+   高度公式补偿了导航占位，桌面首屏依然露得出整排热门海报含片名。 */
+.hero {
+  width: auto;
+  height: clamp(340px, calc(100vh - 528px), 600px);
+  margin: 12px 24px 0;
+  border-radius: 26px;
+  background: #0a0e15;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+.hero-inner {
+  width: min(1560px, calc(100% - 72px));
+  padding: 40px 0 36px;
+}
+
+.hero-dots {
+  bottom: 30px;
+}
+
+@media (max-width: 640px) {
+  .hero {
+    height: min(44vh, 360px);
+    min-height: 320px;
+    margin: 8px 12px 0;
+    border-radius: 20px;
+  }
+
+  .hero-inner {
+    width: calc(100% - 40px);
+    padding: 24px 0 26px;
+  }
+}
+
+/* 3) 搜索：Telegram 胶囊——聚焦时整圈微光，输入框与按钮融为一体。 */
+.discover-toolbar .discover-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 0;
+  padding: 6px 6px 6px 18px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+.discover-toolbar .discover-form:focus-within {
+  border-color: rgba(139, 124, 255, 0.5);
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: 0 0 0 4px rgba(139, 124, 255, 0.12);
+}
+
+.discover-toolbar .discover-form input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.discover-toolbar .discover-form input:focus-visible {
+  outline: none;
+}
+
+.discover-toolbar .discover-form button {
+  flex: 0 0 auto;
+  height: 40px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 999px;
+}
+
+.discover-search {
+  flex: 0 1 460px;
+}
+
+/* 4) 文案与标题降噪：字重降一档，层级靠字号与灰度区分，不靠加粗堆砌。 */
+.discover-toolbar {
+  padding-top: 22px;
+}
+
+.discover-toolbar .discover-head h1 {
+  font-size: 20px;
+  font-weight: 650;
+  color: rgba(245, 247, 251, 0.94);
+}
+
+.catalog-trending {
+  margin-top: 26px;
+}
+
+.catalog-trending-head .catalog-trending-title h3 {
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.catalog-trending-title p {
+  font-size: 13px;
+  color: var(--muted-2);
+}
+
+.catalog-cover.catalog-open {
+  border-radius: 16px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38);
+}
+
+.catalog-card .catalog-title {
+  font-weight: 600;
+  color: rgba(235, 238, 245, 0.94);
+}
+
+.catalog-card .catalog-sub {
+  font-size: 12px;
+  color: var(--muted-2);
+}
+
+@media (max-width: 640px) {
+  .discover-toolbar {
+    padding-top: 16px;
+  }
+
+  .discover-toolbar .discover-head h1 {
+    font-size: 18px;
+  }
+
+  .discover-toolbar .discover-form {
+    padding-left: 16px;
+  }
+
+  .catalog-trending-head .catalog-trending-title h3 {
+    font-size: 19px;
+  }
+}
+
+/* 5) 列表入场：Telegram 式逐张上浮，只播一次，不妨碍后续滚动与悬停。 */
+@keyframes catalog-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.catalog-grid > .catalog-card {
+  animation: catalog-rise 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.catalog-grid > .catalog-card:nth-child(2) {
+  animation-delay: 0.04s;
+}
+
+.catalog-grid > .catalog-card:nth-child(3) {
+  animation-delay: 0.08s;
+}
+
+.catalog-grid > .catalog-card:nth-child(4) {
+  animation-delay: 0.12s;
+}
+
+.catalog-grid > .catalog-card:nth-child(5) {
+  animation-delay: 0.16s;
+}
+
+.catalog-grid > .catalog-card:nth-child(6) {
+  animation-delay: 0.2s;
+}
+
+.catalog-grid > .catalog-card:nth-child(7) {
+  animation-delay: 0.24s;
+}
+
+.catalog-grid > .catalog-card:nth-child(8) {
+  animation-delay: 0.28s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .catalog-grid > .catalog-card {
+    animation: none;
+  }
+}
+
+/* v10b 复核修正：桌面首屏把片名和年份也完整露出来；手机轮播点让位给主按钮。 */
+@media (min-width: 641px) {
+  .hero {
+    height: clamp(340px, calc(100vh - 548px), 600px);
+  }
+}
+
+.catalog-trending {
+  margin-top: 22px;
+}
+
+@media (max-width: 640px) {
+  .hero-dots {
+    display: none;
+  }
+
+  .catalog-trending-title p {
+    display: none;
+  }
+}
