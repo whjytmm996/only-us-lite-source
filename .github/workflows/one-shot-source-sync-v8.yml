@@ -1,0 +1,25 @@
+name: one-shot-source-sync-v8
+on:
+  push:
+    paths: ['.github/workflows/one-shot-source-sync-v8.yml']
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sync source from mirror
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://only-us-source.pages.dev/source.zip?t=${{ github.sha }}" -o /tmp/source.zip
+          echo "75569b4c9944ac2de2e4804c4cd92416a45cf657c589da390e6055fad9a28e11  /tmp/source.zip" | sha256sum -c -
+          rm -rf /tmp/src && mkdir -p /tmp/src
+          unzip -q /tmp/source.zip -d /tmp/src
+          find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github -exec rm -rf {} +
+          cp -a /tmp/src/. .
+          git config user.name "Only Us Bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "sync: ui-v8 first-screen posters, single decision chain, room player first, mobile polish (20261204-122004)" || echo "no changes"
+          git push
