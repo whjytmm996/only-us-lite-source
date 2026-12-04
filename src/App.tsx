@@ -180,28 +180,42 @@ function App() {
     window.addEventListener('scroll', sync, { passive: true })
     return () => window.removeEventListener('scroll', sync)
   }, [])
-  // 手机上键盘弹起会遮住弹层下半部分（iPhone 上固定定位的容器不会自己变矮，也不会自己滚动）。
-  // 输入框获得焦点后，等键盘动画结束：先把面板收到键盘上方，再把输入框滚到可见区域中间，光标始终露在外面。
+  // 手机上键盘弹起会遮住输入框（iPhone 上固定定位的容器不会自己变矮，页面也不会自动让位）。
+  // 输入框获得焦点后，等键盘动画结束：弹层收矮并抬到键盘上方；普通页面（首页搜索框）直接把页面滚上去。
   useEffect(() => {
     if (!window.matchMedia('(max-width: 640px)').matches) return
     const keepVisible = (event: FocusEvent) => {
       const target = event.target
       if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)) return
       const overlay = target.closest<HTMLElement>('.settings-sheet, .catalog-modal')
-      if (!overlay) return
-      const backdrop = overlay.parentElement as HTMLElement | null
+      const backdrop = overlay?.parentElement as HTMLElement | null
       const reset = () => {
-        overlay.style.maxHeight = ''
+        if (overlay) overlay.style.maxHeight = ''
         if (backdrop) backdrop.style.paddingBottom = ''
       }
       const timer = window.setTimeout(() => {
         const visible = window.visualViewport?.height
-        if (visible && visible < window.innerHeight) {
+        if (overlay && backdrop && visible && visible < window.innerHeight) {
           // iPhone：键盘盖住的是布局视口的下半部分，固定定位的弹层不会自己让开，这里手动抬到键盘上方。
           overlay.style.maxHeight = `${Math.round(visible * 0.96)}px`
-          if (backdrop) backdrop.style.paddingBottom = `${Math.round(window.innerHeight - visible)}px`
+          backdrop.style.paddingBottom = `${Math.round(window.innerHeight - visible)}px`
         }
-        requestAnimationFrame(() => target.scrollIntoView({ block: 'center', behavior: 'smooth' }))
+        requestAnimationFrame(() => {
+          const rect = target.getBoundingClientRect()
+          if (!visible) {
+            target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+            return
+          }
+          if (overlay) {
+            target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+            return
+          }
+          // 普通页面：把输入框挪到可视区上三分之一处，离键盘留出余量。
+          const desiredTop = Math.round(visible * 0.35)
+          if (rect.top > desiredTop) {
+            window.scrollBy({ top: rect.top - desiredTop, behavior: 'smooth' })
+          }
+        })
       }, 320)
       target.addEventListener('blur', () => {
         window.clearTimeout(timer)
