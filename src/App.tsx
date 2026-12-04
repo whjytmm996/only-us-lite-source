@@ -112,6 +112,12 @@ function formatClock(seconds: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`
 }
 
+/** 片源名里混着采集站技术标识：只留看得懂的中文段。 */
+function shortSourceName(name: string): string {
+  const parts = name.split(' · ').filter(part => /[\u4e00-\u9fa5]/.test(part))
+  return parts.length > 0 ? parts.join(' · ') : name
+}
+
 function ContinueCard({
   film,
   time,
@@ -585,6 +591,8 @@ function App() {
     setCode(normalized)
     setView('room')
     window.history.replaceState({}, '', `${window.location.pathname}?room=${normalized}`)
+    // 从首页热点区点进来时页面还停在原来的滚动位置，会把播放页画面顶上裁掉一截。
+    window.scrollTo(0, 0)
     return true
   }
 
@@ -610,6 +618,7 @@ function App() {
     setCodeError('')
     setSettingsOpen(false)
     window.history.replaceState({}, '', window.location.pathname)
+    window.scrollTo(0, 0)
   }
 
   const inviteLink = `${window.location.origin}${window.location.pathname}?room=${code}`
@@ -1107,6 +1116,18 @@ function App() {
     }).catch(() => undefined)
   }
 
+  // 房间页整页纯黑：光靠 .room-page 顶不住视口边缘、滚动条缝、页面余下高度这些地方。
+  useEffect(() => {
+    const body = document.body
+    const root = document.documentElement
+    body.classList.toggle('is-room', view === 'room')
+    root.classList.toggle('is-room', view === 'room')
+    return () => {
+      body.classList.remove('is-room')
+      root.classList.remove('is-room')
+    }
+  }, [view])
+
   const peerKey = Object.keys(room.peerPresence).sort().join(',')
 
   // 对端刚加入 / 重连时，Leader 立即用播放器真实 currentTime 发一帧快照。
@@ -1138,7 +1159,8 @@ function App() {
   }
 
   return (
-    <div className={view === 'landing' ? 'shell shell-wide' : 'shell'}>
+    <div className={view === 'landing' ? 'shell shell-wide' : view === 'room' ? 'shell shell-room' : 'shell'}>
+      {view !== 'room' && (
       <header className={`nav${navSolid && view === 'landing' ? ' is-solid' : ''}`}>
         <button className="brand" type="button" onClick={leaveRoom}>
           <span className="brand-mark" aria-hidden="true">
@@ -1153,7 +1175,6 @@ function App() {
           <span className="brand-en">ONLY US</span>
         </button>
         <div className="nav-tools">
-          {view === 'room' && <span className="nav-note">双人放映室</span>}
           {view === 'landing' && <InstallButton />}
           <button className="nav-settings" type="button" onClick={() => setSettingsOpen(true)} aria-label="设置">
             <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
@@ -1164,6 +1185,7 @@ function App() {
           </button>
         </div>
       </header>
+      )}
 
       {view === 'landing' ? (
         <main className="landing">
@@ -1216,36 +1238,33 @@ function App() {
               <svg viewBox="0 0 24 24" width="16" height="16"><path d="M19 12H6m5-5-5 5 5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
               退出
             </button>
-
-            <div className="room-code">
+            <button
+              className="room-code"
+              type="button"
+              onClick={() => void copyInvite()}
+              title="点击复制邀请链接"
+            >
               <span>房码</span>
               <strong>{code}</strong>
-            </div>
+              <em>{copied ? '已复制' : '复制链接'}</em>
+            </button>
 
             <div className={`status-pill status-${room.status}`}>
               <i />
               {statusText}
             </div>
-          </section>
 
-          {room.status === 'waiting' && (
-            <div className="invite-banner">
-              <span>把房码 <b>{code}</b> 发给 TA</span>
-              <button type="button" onClick={copyInvite}>{copied ? '已复制' : '复制链接'}</button>
-            </div>
-          )}
+            <button className="room-settings" type="button" onClick={() => setSettingsOpen(true)} aria-label="设置">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z" fill="none" stroke="currentColor" strokeWidth="1.7" />
+                <path d="M19.4 13.6a7.6 7.6 0 0 0 0-3.2l2-1.2-2-3.4-2.1 1.2a7.7 7.7 0 0 0-2.8-1.6L14.2 3h-4.4l-.3 2.4a7.7 7.7 0 0 0-2.8 1.6l-2.1-1.2-2 3.4 2 1.2a7.6 7.6 0 0 0 0 3.2l-2 1.2 2 3.4 2.1-1.2a7.7 7.7 0 0 0 2.8 1.6l.3 2.4h4.4l.3-2.4a7.7 7.7 0 0 0 2.8-1.6l2.1 1.2 2-3.4-2-1.2Z" fill="none" stroke="currentColor" strokeWidth="1.5" />
+              </svg>
+            </button>
+          </section>
 
           {room.error && <div className="error-bar">{room.error}</div>}
 
           <section className="stage">
-            <div className="stage-head">
-              <div>
-                <span className="kicker">{active ? activeLabel : '放映室已就绪'}</span>
-                <h2>{active?.title ?? '等一部片，也等一个人'}</h2>
-                <p>{active?.subtitle ?? '回到首页搜一部片；选好源，两边会同时开始。'}</p>
-              </div>
-            </div>
-
             <Player
               state={room.state}
               selfPeerId={room.selfPeerId}
@@ -1266,6 +1285,17 @@ function App() {
               }}
             />
 
+            <div className="stage-info">
+              <div className="stage-eyebrow">
+                <span className="stage-kicker">{active ? activeLabel : '放映室已就绪'}</span>
+                {active?.year ? <span className="stage-year">{active.year}</span> : null}
+                {activeSource?.name ? <span className="stage-source">{shortSourceName(activeSource.name)}</span> : null}
+              </div>
+              <h1 className="stage-title">{active?.title ?? '等一部片，也等一个人'}</h1>
+              <p className="stage-sub">{active?.subtitle ?? '回到首页搜一部片；选好源，两边会同时开始。'}</p>
+              {active?.overview ? <p className="stage-overview">{active.overview}</p> : null}
+            </div>
+
             {cmsIndex && cmsReference && cmsEpisodeInfo && cmsOptions.length > 0 && (
               <div className="cms-room-bar" aria-label="在线片源切换">
                 <span className="cms-room-kicker">播放源</span>
@@ -1279,19 +1309,19 @@ function App() {
                   </select>
                 </label>
                 {(cmsCurrentLine ?? cmsReference).episodes.length > 1 && (
-                  <label>
-                    <select
-                      value={String(Math.max(cmsCurrentIndex, 0))}
-                      onChange={event => switchCmsEpisode(Number(event.target.value))}
-                      aria-label="切换集数"
-                    >
-                      {(cmsCurrentLine ?? cmsReference).episodes.map((item, index) => (
-                        <option key={`${index}-${item.url}`} value={String(index)}>
-                          {item.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <div className="episode-chips" role="group" aria-label="切换集数">
+                    {(cmsCurrentLine ?? cmsReference).episodes.map((item, index) => (
+                      <button
+                        key={`${index}-${item.url}`}
+                        type="button"
+                        className={`episode-chip${index === Math.max(cmsCurrentIndex, 0) ? ' is-current' : ''}`}
+                        onClick={() => switchCmsEpisode(index)}
+                        aria-current={index === Math.max(cmsCurrentIndex, 0)}
+                      >
+                        {item.name}
+                      </button>
+                    ))}
+                  </div>
                 )}
                 {cmsOptions.length < cmsIndex.lines.length && (
                   <span className="cms-room-note">{cmsOptions.length}/{cmsIndex.lines.length} 条线路可用</span>

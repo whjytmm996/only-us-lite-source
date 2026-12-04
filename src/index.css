@@ -7149,3 +7149,978 @@ body::before {
     margin-top: 18px;
   }
 }
+
+/* ==========================================================================
+   v15：播放页按影牛重做
+   —— 画面满幅出血、无边框无圆角；片名和简介落到画面下方；
+      控件收成「一条进度 + 一行图标」，不再有原生下拉框。
+   ========================================================================== */
+
+/* 1) 播放器：纯黑满幅。高度受视口约束，超出部分上下留黑边（影院画幅，不是裁画面）。 */
+.room-page .player-shell {
+  width: 100vw;
+  margin: 0 0 0 calc(50% - 50vw);
+  border: 0;
+  border-radius: 0;
+  background: #000;
+  box-shadow: none;
+  aspect-ratio: 16 / 9;
+  max-height: calc(100vh - 132px);
+}
+
+.room-page .player-shell.is-empty {
+  background: #000;
+}
+
+/* 2) 控件容器：不再是一个居中的胶囊条，而是盖在画面底部的整幅渐变。 */
+.room-page .player-controls {
+  display: block;
+  padding: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, 0.38) 26%,
+    rgba(0, 0, 0, 0.72) 52%,
+    rgba(0, 0, 0, 0.9) 78%,
+    rgba(0, 0, 0, 0.96) 100%
+  );
+}
+
+/* 3) 进度条独占一行，贴着最底；拖动时手柄才出现，平时只有一根 4px 的细线。 */
+.player-scrub {
+  display: flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 20px;
+}
+
+.room-page .seek-bar {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.room-page .seek-bar::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #fff 0 var(--p, 0%), rgba(255, 255, 255, 0.22) var(--p, 0%) 100%);
+  transition: height 0.14s ease;
+}
+
+.room-page .seek-bar:hover::-webkit-slider-runnable-track,
+.room-page .seek-bar:active::-webkit-slider-runnable-track {
+  height: 6px;
+}
+
+.room-page .seek-bar::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.16);
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.room-page .seek-bar:hover::-webkit-slider-thumb,
+.room-page .seek-bar:active::-webkit-slider-thumb {
+  opacity: 1;
+}
+
+.room-page .seek-bar:hover::-webkit-slider-thumb {
+  margin-top: -3.5px;
+}
+
+.room-page .seek-bar::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.room-page .seek-bar::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: #fff;
+}
+
+.room-page .seek-bar::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  opacity: 0;
+}
+
+.room-page .seek-bar:hover::-moz-range-thumb {
+  opacity: 1;
+}
+
+/* 4) 控制行：播放、时间在左，工具在右；没有描边，只有 hover 的一层亮。 */
+.player-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 14px 12px 12px;
+}
+
+.room-page .player-controls .control-btn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 50%;
+  color: rgba(255, 255, 255, 0.88);
+  background: transparent;
+  backdrop-filter: none;
+  transition: background 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+
+.room-page .player-controls .control-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+.room-page .player-controls .control-btn:active {
+  transform: scale(0.94);
+}
+
+.player-controls .play-btn {
+  width: 42px;
+  height: 42px;
+  margin-right: 4px;
+}
+
+.time-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.time-label b {
+  color: #fff;
+  font-weight: 600;
+}
+
+.time-label i {
+  color: rgba(255, 255, 255, 0.26);
+  font-style: normal;
+}
+
+.buffering-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.75);
+  animation: buffering-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes buffering-pulse {
+  0%,
+  100% {
+    opacity: 0.2;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+.player-tools {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: auto;
+}
+
+/* 5) 倍速 / 清晰度：按钮是文字胶囊，点开是浮在画面上方的菜单。 */
+.menu-wrap {
+  position: relative;
+}
+
+.room-page .tool-text {
+  width: auto;
+  min-width: 46px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.room-page .tool-text.is-open,
+.room-page .tool-text:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.player-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 9;
+  min-width: 124px;
+  padding: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  background: rgba(14, 16, 22, 0.94);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(20px);
+  animation: menu-rise 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes menu-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.player-menu-item {
+  display: flex;
+  width: 100%;
+  height: 34px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  color: rgba(255, 255, 255, 0.68);
+  background: transparent;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+.player-menu-item:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.player-menu-item.is-active {
+  color: #fff;
+  font-weight: 600;
+}
+
+.player-menu-item.is-active svg {
+  color: #fff;
+}
+
+/* 6) 音量：平时只露一个图标，鼠标移上去滑出一根细条。 */
+.volume-wrap {
+  display: flex;
+  align-items: center;
+}
+
+.volume-wrap .volume-bar {
+  width: 0;
+  height: 4px;
+  margin: 0;
+  opacity: 0;
+  accent-color: #fff;
+  cursor: pointer;
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease, margin 0.22s ease;
+}
+
+.volume-wrap:hover .volume-bar,
+.volume-wrap:focus-within .volume-bar {
+  width: 66px;
+  margin: 0 8px 0 2px;
+  opacity: 1;
+}
+
+/* 7) 画面下方信息区：片名是全页最大的字，其余全部让位。 */
+.stage-info {
+  margin: 22px 0 0;
+}
+
+.stage-eyebrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  color: rgba(245, 247, 251, 0.4);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+}
+
+.stage-kicker {
+  color: rgba(245, 247, 251, 0.5);
+}
+
+.stage-year {
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-source {
+  padding: 2px 8px;
+  border-radius: 6px;
+  color: rgba(245, 247, 251, 0.72);
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
+.stage-title {
+  margin: 9px 0 0;
+  color: #f7f8fc;
+  font-size: clamp(26px, 3.4vw, 40px);
+  font-weight: 720;
+  line-height: 1.06;
+  letter-spacing: -0.035em;
+}
+
+.stage-sub {
+  margin: 9px 0 0;
+  color: rgba(245, 247, 251, 0.5);
+  font-size: 13px;
+}
+
+.stage-overview {
+  display: -webkit-box;
+  overflow: hidden;
+  max-width: 760px;
+  margin: 14px 0 0;
+  color: rgba(245, 247, 251, 0.62);
+  font-size: 14px;
+  line-height: 1.78;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+/* 8) 剧集：横排 chip，当前集白底，比下拉框快一拍。 */
+.room-page .cms-room-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  margin-top: 20px;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.episode-chips {
+  display: flex;
+  flex: 1 1 100%;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0 4px;
+  scrollbar-width: none;
+}
+
+.episode-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.episode-chip {
+  flex: none;
+  height: 32px;
+  padding: 0 13px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 9px;
+  color: rgba(245, 247, 251, 0.7);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.episode-chip:hover {
+  border-color: rgba(255, 255, 255, 0.3);
+  color: #fff;
+}
+
+.episode-chip.is-current {
+  border-color: #fff;
+  color: #0b0c12;
+  background: #fff;
+  font-weight: 650;
+}
+
+/* 9) 桌面：房码、邀请、错误条回到版心宽度（播放器已经满幅，它们不该跟着撑满屏幕）。 */
+@media (min-width: 641px) {
+  .room-page .room-bar,
+  .room-page .invite-banner,
+  .room-page .error-bar {
+    width: 100%;
+    margin-inline: 0;
+  }
+
+  .room-page .room-bar {
+    padding: 2px 0 14px;
+  }
+}
+
+/* 10) 手机：画面仍是 16:9 满幅；控件只留播放、时间、倍速、表情、全屏。 */
+@media (max-width: 640px) {
+  .room-page .player-shell {
+    max-height: none;
+  }
+
+  .room-page .player-controls {
+    padding: 0;
+    background: linear-gradient(
+      180deg,
+      rgba(0, 0, 0, 0) 0%,
+      rgba(0, 0, 0, 0.46) 22%,
+      rgba(0, 0, 0, 0.82) 46%,
+      rgba(0, 0, 0, 0.94) 100%
+    );
+  }
+
+  .player-scrub {
+    height: 18px;
+    padding: 0 10px;
+  }
+
+  .player-bar {
+    gap: 4px;
+    padding: 0 8px 8px 4px;
+  }
+
+  .room-page .player-controls .control-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .player-controls .play-btn {
+    width: 38px;
+    height: 38px;
+    margin-right: 2px;
+  }
+
+  .time-label {
+    gap: 4px;
+    font-size: 11.5px;
+  }
+
+  .room-page .tool-text {
+    min-width: 40px;
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+
+  /* 手机没有鼠标，音量、画中画、投屏都交给系统；表情是双人场的核心，留着。 */
+  .volume-wrap,
+  .pip-btn,
+  .cast-btn {
+    display: none;
+  }
+
+  .player-menu {
+    min-width: 112px;
+  }
+
+  .stage-info {
+    margin-top: 16px;
+  }
+
+  .stage-title {
+    font-size: clamp(24px, 7.6vw, 32px);
+  }
+
+  .stage-overview {
+    font-size: 13.5px;
+    -webkit-line-clamp: 4;
+  }
+
+  .room-page .cms-room-bar {
+    margin-top: 16px;
+    padding: 10px 12px;
+  }
+
+  .episode-chip {
+    height: 30px;
+    padding: 0 12px;
+    font-size: 12px;
+  }
+}
+
+/* ==========================================================================
+   v15b：房间页独占视口
+   —— 顶部不再是「导航 + 房码 + 邀请」三行，只留一条浮在画面上的房间条；
+      画面从窗口最顶上开始，片名落到画面下方。
+   ========================================================================== */
+
+.shell:has(.room-page) {
+  padding-top: 0;
+}
+
+.room-page {
+  position: relative;
+  padding-top: 0;
+}
+
+/* 房码条浮在画面上：整条透明，只有内容可点，挡住画面的地方用一层极淡的渐变。 */
+.room-page .room-bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 5;
+  width: auto !important;
+  margin: 0 !important;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 24px 40px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.28) 46%, rgba(0, 0, 0, 0) 100%);
+  pointer-events: none;
+}
+
+.room-page .room-bar > * {
+  pointer-events: auto;
+}
+
+/* 房码在画面上要看得清：给胶囊一点底色。 */
+.room-page .room-bar .room-code {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(12, 14, 20, 0.62);
+  backdrop-filter: blur(10px);
+}
+
+.room-page .room-bar .back-btn {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(12, 14, 20, 0.62);
+  backdrop-filter: blur(10px);
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.room-page .room-bar .back-btn:hover {
+  color: #fff;
+  background: rgba(30, 33, 42, 0.82);
+}
+
+.room-page .room-bar .status-pill {
+  margin-left: auto;
+}
+
+.room-settings {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 50%;
+  color: rgba(255, 255, 255, 0.6);
+  background: rgba(12, 14, 20, 0.62);
+  backdrop-filter: blur(10px);
+  transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.room-settings:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+  color: #fff;
+  background: rgba(30, 33, 42, 0.82);
+}
+
+/* 画面贴顶：高度只让出片名那一截，首屏就是影院。 */
+.room-page .player-shell {
+  margin-top: 0;
+  max-height: calc(100vh - 96px);
+}
+
+.room-page .stage {
+  margin-top: 0;
+}
+
+@media (max-width: 640px) {
+  .room-page .room-bar {
+    gap: 8px;
+    padding: 10px 12px 26px;
+  }
+
+  .room-page .room-bar .room-code {
+    padding: 4px 9px;
+  }
+
+  .room-page .room-bar .room-code span {
+    font-size: 10px;
+  }
+
+  .room-page .room-bar .room-code strong {
+    font-size: 15px;
+  }
+
+  .room-page .room-bar .status-pill {
+    padding: 5px 8px;
+    font-size: 0;
+    letter-spacing: 0;
+  }
+
+  .room-page .room-bar .status-pill i {
+    width: 7px;
+    height: 7px;
+  }
+
+  .room-settings {
+    width: 30px;
+    height: 30px;
+  }
+
+  .room-page .player-shell {
+    max-height: none;
+  }
+
+  .room-page .stage-info {
+    margin: 16px 0 0;
+    padding: 0 2px;
+  }
+}
+
+/* ==========================================================================
+   v15c 定稿：房间页占满整幅窗口
+   —— 桌面：顶部一条 56px 工具条，画面从它下面顶到窗口底；
+      手机：工具条压在画面上，画面 16:9 贴顶，片名从下方开始。
+   ========================================================================== */
+
+.shell:has(main.room-page) {
+  padding-top: 0;
+}
+
+.room-page {
+  position: relative;
+  width: 100vw;
+  margin-left: calc(50% - 50vw);
+  padding: 0;
+}
+
+/* 画面外的信息区回到版心，不跟画面一起撑到屏幕两边。 */
+.stage-info {
+  width: min(1180px, calc(100% - 48px));
+  margin: 26px auto 0;
+}
+
+.room-page .cms-room-bar {
+  width: min(1180px, calc(100% - 48px));
+  margin: 20px auto 0;
+}
+
+.room-page .player-shell {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+/* 桌面：房码条固定在顶端，画面就是剩下的整块窗口。 */
+@media (min-width: 641px) {
+  .room-page .room-bar {
+    position: fixed;
+    top: 0;
+    right: 0;
+    left: 0;
+    height: 56px;
+    z-index: 20;
+    padding: 0 28px;
+    background: linear-gradient(180deg, rgba(8, 10, 16, 0.96) 0%, rgba(8, 10, 16, 0.62) 100%);
+    backdrop-filter: blur(18px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .room-page .player-shell {
+    width: 100vw;
+    height: calc(100vh - 56px);
+    margin-top: 56px;
+    aspect-ratio: auto;
+    max-height: none;
+  }
+
+  .room-page .player-shell.is-empty {
+    height: calc(100vh - 56px);
+  }
+}
+
+@media (max-width: 640px) {
+  .stage-info {
+    width: calc(100% - 32px);
+    margin: 16px auto 0;
+  }
+
+  .room-page .cms-room-bar {
+    width: calc(100% - 32px);
+    margin: 16px auto 0;
+  }
+
+  .room-page .player-shell {
+    width: 100vw;
+    margin: 0;
+    aspect-ratio: 16 / 9;
+    max-height: none;
+  }
+
+  /* 手机：工具条压进画面顶部，高度收到 46px，只留房码与状态。 */
+  .room-page .room-bar {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 6;
+    padding: 8px 12px 28px;
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0.76) 0%, rgba(0, 0, 0, 0.3) 55%, rgba(0, 0, 0, 0) 100%);
+  }
+}
+
+/* ==========================================================================
+   v15d：房码做成可点复制的胶囊，房间页不再需要一整条邀请横幅
+   ========================================================================== */
+
+/* 房间页的 shell 不参与首页那套顶部留白，画面才能从窗口最顶上开始。 */
+.shell-room {
+  padding-top: 0;
+}
+
+.room-page .room-bar .room-code {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: rgba(12, 14, 20, 0.62);
+  backdrop-filter: blur(10px);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.room-page .room-bar .room-code:hover {
+  border-color: rgba(255, 255, 255, 0.3);
+  background: rgba(30, 33, 42, 0.84);
+}
+
+.room-page .room-bar .room-code span {
+  color: rgba(255, 255, 255, 0.44);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.room-page .room-bar .room-code strong {
+  color: #fff;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+}
+
+.room-page .room-bar .room-code em {
+  color: rgba(255, 255, 255, 0.38);
+  font-size: 10.5px;
+  font-style: normal;
+  letter-spacing: 0.04em;
+}
+
+@media (max-width: 640px) {
+  .room-page .room-bar .room-code {
+    height: 28px;
+    padding: 0 9px;
+    gap: 5px;
+  }
+
+  .room-page .room-bar .room-code em {
+    display: none;
+  }
+}
+
+/* ==========================================================================
+   v15e：手机信息区对齐与工具精简
+   ========================================================================== */
+
+/* 信息区跟页面留 16px 呼吸；桌面回到 48px 的版心边距。 */
+.room-page .stage-info {
+  width: calc(100% - 32px);
+  margin: 16px auto 0;
+  padding: 0;
+}
+
+@media (min-width: 641px) {
+  .room-page .stage-info {
+    width: min(1180px, calc(100% - 96px));
+    margin: 26px auto 0;
+  }
+}
+
+/* 手机只留播放、时间、倍速、表情、全屏；这几个在深色画面里太挤，且系统已有对应手势。 */
+@media (max-width: 640px) {
+  .room-page .player-controls .volume-wrap,
+  .room-page .player-controls .pip-btn,
+  .room-page .player-controls .cast-btn {
+    display: none;
+  }
+}
+
+/* ==========================================================================
+   v15f：首屏留出片名
+   —— 桌面不再让画面吃掉整块窗口，底部留出片名 + 副标题的空间；
+      手机标题收小一号，房码条压薄，少挡画面。
+   ========================================================================== */
+
+@media (min-width: 641px) {
+  .room-page .player-shell,
+  .room-page .player-shell.is-empty {
+    height: calc(100vh - 184px);
+  }
+
+  .room-page .stage-title {
+    font-size: clamp(28px, 2.6vw, 36px);
+  }
+}
+
+@media (max-width: 640px) {
+  .room-page .room-bar {
+    padding: 6px 12px 22px;
+  }
+
+  .room-page .stage-title {
+    font-size: clamp(22px, 6.6vw, 27px);
+    line-height: 1.14;
+  }
+
+  .room-page .stage-info {
+    margin-top: 14px;
+  }
+}
+
+/* ==========================================================================
+   v15g：菜单按钮去掉浏览器默认按钮皮；手机房码条回到画面上方
+   ========================================================================== */
+
+/* 倍速 / 清晰度是纯文字按钮，不能带 ButtonFace 那层灰底。 */
+.room-page .player-controls .tool-text {
+  display: grid;
+  place-items: center;
+  height: 32px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.72);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.room-page .player-controls .tool-text:hover,
+.room-page .player-controls .tool-text.is-open {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* 控制条右侧留白跟进度条对齐。 */
+.player-bar {
+  padding-right: 20px;
+}
+
+/* 手机画面只有 219px 高，房码条压上去就去掉三分之一：改成画面上方的一行。 */
+@media (max-width: 640px) {
+  .room-page .room-bar {
+    position: static;
+    padding: 10px 12px 12px;
+    background: transparent;
+  }
+
+  .room-page .stage-title {
+    font-size: clamp(22px, 6vw, 25px);
+  }
+
+  .room-page .stage-overview {
+    font-size: 13px;
+  }
+}
+
+/* 复制提示别太暗，不然看着像随机噪点。 */
+.room-page .room-bar .room-code em {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+/* ==========================================================================
+   v15h：播放页整页纯黑
+   —— 画面上下那圈 #000 与页面底色对齐，不再有蓝黑色带；片名区也落在黑里。
+   ========================================================================== */
+
+.room-page {
+  background: #000;
+}
+
+/* 视口外沿、滚动条缝、页面余下高度也都得是黑的。 */
+html.is-room,
+body.is-room {
+  background: #000;
+}
+
+html.is-room {
+  min-height: 100vh;
+}
+
+body.is-room {
+  min-height: 100vh;
+}
+
+/* 页面那层蓝黑光晕在纯黑影院里是脏色，直接关掉。 */
+body.is-room::before {
+  display: none;
+}
+
+body.is-room .shell-room {
+  background: #000;
+}
+
+.room-page .stage-info {
+  margin-top: 30px;
+}
+
+@media (min-width: 641px) {
+  .room-page .room-bar {
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0.97) 0%, rgba(0, 0, 0, 0.58) 100%);
+    border-bottom-color: rgba(255, 255, 255, 0.05);
+  }
+
+  .room-page .stage-info {
+    margin-top: 34px;
+  }
+}
+
+@media (max-width: 640px) {
+  .room-page {
+    background: #000;
+  }
+
+  .room-page .stage-info {
+    margin-top: 18px;
+  }
+}
+
+
+
+
+
+
+
+

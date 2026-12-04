@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type Hls from 'hls.js/light'
 import { castHls, ensureGoogleCast, watchCastState } from '../lib/cast'
 import { getSetting, saveSetting } from '../lib/db'
@@ -10,6 +10,7 @@ const SEEK_STEP_SECONDS = 5
 const REACTION_COOLDOWN_MS = 1500
 const CONTROLS_HIDE_MS = 2800
 const BUFFER_WAIT_MS = 2000
+const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
 const REACTIONS: Array<{ kind: ReactionKind; emoji: string; label: string }> = [
   { kind: 'laugh', emoji: '😂', label: '笑死' },
@@ -19,12 +20,6 @@ const REACTIONS: Array<{ kind: ReactionKind; emoji: string; label: string }> = [
 
 function reactionLabel(kind: ReactionKind): string {
   return REACTIONS.find(item => item.kind === kind)?.label ?? ''
-}
-
-/** 片源名里可能混着采集站的技术标识（jinyingm3u8、1080p 之类）：只留看得懂的中文段。 */
-function displaySourceName(name: string): string {
-  const parts = name.split(' · ').filter(part => /[\u4e00-\u9fa5]/.test(part))
-  return parts.length > 0 ? parts.join(' · ') : name
 }
 
 function castErrorMessage(error: unknown): string {
@@ -354,6 +349,8 @@ export function Player({
   const [floatingReactions, setFloatingReactions] = useState<FloatingReaction[]>([])
   const [reactionReady, setReactionReady] = useState(true)
   const [reactionOpen, setReactionOpen] = useState(false)
+  // 倍速 / 清晰度改成弹出菜单：原生 select 在深色画面里太像报表控件。
+  const [menu, setMenu] = useState<'rate' | 'quality' | null>(null)
   const [castSupported, setCastSupported] = useState(false)
   const [castState, setCastState] = useState<'idle' | 'connecting' | 'connected'>('idle')
   const [castNotice, setCastNotice] = useState('')
@@ -369,6 +366,7 @@ export function Player({
   const reactionCooldownTimerRef = useRef<number | null>(null)
   const reactionTimersRef = useRef<Map<string, number>>(new Map())
   const reactionLauncherRef = useRef<HTMLDivElement>(null)
+  const menuAnchorRef = useRef<HTMLDivElement>(null)
   const lastPartnerReactionRef = useRef('')
   const partnerWaitTimerRef = useRef<number | null>(null)
   const partnerWaitRef = useRef(false)
@@ -767,7 +765,7 @@ export function Player({
   const revealControls = () => {
     setControlsVisible(true)
     if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current)
-    if (playing && !buffering && !reactionOpen) {
+    if (playing && !buffering && !reactionOpen && !menu) {
       controlsTimerRef.current = window.setTimeout(() => setControlsVisible(false), CONTROLS_HIDE_MS)
     }
   }
@@ -948,6 +946,27 @@ export function Player({
     }
   }, [reactionOpen])
 
+  // 倍速 / 清晰度菜单：点画面别处或按 Esc 就收起，不留在画面上。
+  useEffect(() => {
+    if (!menu) return
+    const closeOnOutside = (event: PointerEvent) => {
+      const anchor = menuAnchorRef.current
+      if (anchor && event.target instanceof Node && anchor.contains(event.target)) return
+      setMenu(null)
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      setMenu(null)
+    }
+    document.addEventListener('pointerdown', closeOnOutside, true)
+    window.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutside, true)
+      window.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [menu])
+
   useEffect(() => {
     if (!partnerReaction || partnerReaction.id === lastPartnerReactionRef.current) return
     lastPartnerReactionRef.current = partnerReaction.id
@@ -990,7 +1009,7 @@ export function Player({
       window.clearTimeout(controlsTimerRef.current)
       controlsTimerRef.current = null
     }
-    if (playing && !buffering && !reactionOpen) {
+    if (playing && !buffering && !reactionOpen && !menu) {
       setControlsVisible(true)
       controlsTimerRef.current = window.setTimeout(() => setControlsVisible(false), CONTROLS_HIDE_MS)
     } else {
@@ -1002,7 +1021,7 @@ export function Player({
         controlsTimerRef.current = null
       }
     }
-  }, [playing, buffering, state.url, reactionOpen])
+  }, [playing, buffering, state.url, reactionOpen, menu])
 
   const requestWakeLock = async () => {
     const wakeLock = (navigator as WakeLockNavigator).wakeLock
@@ -1546,7 +1565,6 @@ export function Player({
   const progress = duration > 0 ? (scrubbing ?? currentTime) : 0
   const isEmpty = !state.url
   const isLive = !Number.isFinite(duration)
-  const currentSource = currentSourceRef.current
   const sourceCount = Math.max(sources.length, 1)
 
   return (
@@ -1691,27 +1709,8 @@ export function Player({
 
       {!isEmpty && (
         <div className={`player-controls${controlsVisible ? ' is-visible' : ''}`}>
-          <button
-            className="control-btn"
-            type="button"
-            onClick={toggle}
-            aria-label={playing ? '暂停' : '播放'}
-            aria-keyshortcuts="Space"
-            title={playing ? '暂停（空格）' : '播放（空格）'}
-          >
-            {playing ? (
-              <svg viewBox="0 0 24 24" width="20" height="20"><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor" /></svg>
-            ) : (
-              <svg viewBox="0 0 24 24" width="20" height="20"><path d="M8 5v14l11-7z" fill="currentColor" /></svg>
-            )}
-          </button>
-
-          {isLive ? (
-            <span className="live-pill"><i />LIVE {buffering && <em>缓冲中</em>}</span>
-          ) : (
-            <div className="player-timeline">
-              <span className="time-label">{formatTime(progress)}</span>
-
+          {!isLive && (
+            <div className="player-scrub">
               <input
                 className="seek-bar"
                 type="range"
@@ -1719,6 +1718,7 @@ export function Player({
                 max={Math.max(duration, 0.1)}
                 step={0.1}
                 value={Math.min(progress, Math.max(duration, 0.1))}
+                style={{ '--p': `${duration > 0 ? Math.min(100, Math.max(0, (progress / duration) * 100)) : 0}%` } as CSSProperties}
                 onChange={event => {
                   const value = Number(event.target.value)
                   setScrubbing(value)
@@ -1729,142 +1729,240 @@ export function Player({
                 onTouchEnd={commitSeek}
                 aria-label="播放进度"
               />
-
-              <span className="time-label">{formatTime(duration)}</span>
             </div>
           )}
 
-          {buffering && !isLive && <span className="buffering-pill">缓冲中</span>}
-
-          <select
-            className="rate-select"
-            value={String(state.playbackRate || 1)}
-            onChange={event => changeRate(Number(event.target.value))}
-            aria-label="播放倍速"
-          >
-            {[0.5, 0.75, 1, 1.25, 1.5, 2].map(rate => (
-              <option key={rate} value={rate}>{rate}x</option>
-            ))}
-          </select>
-
-          {qualityLevels.length > 1 && (
-            <select
-              className="rate-select quality-select"
-              value={qualityLevel}
-              onChange={event => changeQuality(Number(event.target.value))}
-              aria-label="清晰度"
-            >
-              <option value={-1}>自动</option>
-              {qualityLevels.map(level => (
-                <option key={level.index} value={level.index}>{level.label}</option>
-              ))}
-            </select>
-          )}
-
-          {document.pictureInPictureEnabled && (
-            <button className="control-btn small pip-btn" type="button" onClick={togglePictureInPicture} aria-label="画中画">
-              <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 5h16v11H4zM9 10h9v4H9z" fill="none" stroke="currentColor" strokeWidth="1.7" /></svg>
-            </button>
-          )}
-
-          <input
-            className="volume-bar"
-            type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={volume}
-            onChange={event => changeVolume(Number(event.target.value))}
-            aria-label="音量"
-          />
-
-          <button
-            className="control-btn small mute-btn"
-            type="button"
-            onClick={toggleMute}
-            aria-label={muted ? '取消静音' : '静音'}
-            aria-keyshortcuts="M"
-            title={muted ? '取消静音（M）' : '静音（M）'}
-          >
-            {muted ? (
-              <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9v6h4l5 4V5L8 9H4zm12.5 3 2.5 2.5-1 1L15.5 13 13 15.5l-1-1L14.5 12 12 9.5l1-1L15.5 11l2.5-2.5 1 1z" fill="currentColor" /></svg>
-            ) : (
-              <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9v6h4l5 4V5L8 9H4zm11.5-1.5a6 6 0 0 1 0 9l-1-1a4.5 4.5 0 0 0 0-7z" fill="currentColor" /></svg>
-            )}
-          </button>
-
-          <div className="reaction-launcher" ref={reactionLauncherRef}>
+          <div className="player-bar">
             <button
-              className={`control-btn small reaction-trigger${reactionOpen ? ' is-open' : ''}`}
+              className="control-btn play-btn"
               type="button"
-              onClick={toggleReactionOpen}
-              aria-label="表情"
-              aria-haspopup="true"
-              aria-expanded={reactionOpen}
-              aria-controls="player-reaction-menu"
-              title="表情（1 / 2 / 3）"
+              onClick={toggle}
+              aria-label={playing ? '暂停' : '播放'}
+              aria-keyshortcuts="Space"
+              title={playing ? '暂停（空格）' : '播放（空格）'}
             >
-              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-                <circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
-                <circle cx="9.2" cy="10.2" r="1.15" fill="currentColor" />
-                <circle cx="14.8" cy="10.2" r="1.15" fill="currentColor" />
-                <path d="M8.4 14.1c.95 1.3 2.1 2 3.6 2s2.65-.7 3.6-2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-              </svg>
+              {playing ? (
+                <svg viewBox="0 0 24 24" width="22" height="22"><path d="M7.5 4.5h3.4v15H7.5zM13.1 4.5h3.4v15h-3.4z" fill="currentColor" /></svg>
+              ) : (
+                <svg viewBox="0 0 24 24" width="22" height="22"><path d="M7.2 4.4 20 12 7.2 19.6z" fill="currentColor" /></svg>
+              )}
             </button>
-            {reactionOpen && (
-              <div className="reaction-popover" id="player-reaction-menu" role="group" aria-label="选择表情">
-                {REACTIONS.map((item, index) => (
-                  <button
-                    key={item.kind}
-                    className="reaction-option"
-                    type="button"
-                    onClick={() => sendReaction(item.kind)}
-                    disabled={!reactionReady}
-                    aria-label={`${item.label}，发给 TA（快捷键 ${index + 1}）`}
-                    title={`${item.label}（${index + 1}）`}
-                  >
-                    <span aria-hidden="true">{item.emoji}</span>
-                    <em>{item.label}</em>
-                    <kbd>{index + 1}</kbd>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
 
-          <button
-            className="control-btn small fullscreen-btn"
-            type="button"
-            onClick={toggleFullscreen}
-            aria-label="全屏"
-            aria-keyshortcuts="F"
-            title="全屏（F）"
-          >
-            <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 4h6v2H6v4H4V4zm10 0h6v6h-2V6h-4V4zM4 14h2v4h4v2H4v-6zm14 0h2v6h-6v-2h4v-4z" fill="currentColor" /></svg>
-          </button>
+            {isLive ? (
+              <span className="live-pill"><i />LIVE {buffering && <em>缓冲中</em>}</span>
+            ) : (
+              <span className="time-label">
+                <b>{formatTime(progress)}</b>
+                <i>/</i>
+                {formatTime(duration)}
+              </span>
+            )}
+
+            {buffering && !isLive && <span className="buffering-dot" aria-hidden="true" />}
+
+            <div className="player-tools" ref={menuAnchorRef}>
+
+              {qualityLevels.length > 1 && (
+                <div className="menu-wrap">
+                  <button
+                    className={`tool-btn tool-text${menu === 'quality' ? ' is-open' : ''}`}
+                    type="button"
+                    onClick={() => setMenu(menu === 'quality' ? null : 'quality')}
+                    aria-label="清晰度"
+                    aria-haspopup="true"
+                    aria-expanded={menu === 'quality'}
+                  >
+                    {qualityLevel >= 0 ? (qualityLevels.find(level => level.index === qualityLevel)?.label ?? '自动') : '自动'}
+                  </button>
+                  {menu === 'quality' && (
+                    <div className="player-menu" role="menu" aria-label="清晰度">
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={qualityLevel === -1}
+                        className={`player-menu-item${qualityLevel === -1 ? ' is-active' : ''}`}
+                        onClick={() => {
+                          changeQuality(-1)
+                          setMenu(null)
+                        }}
+                      >
+                        自动
+                        {qualityLevel === -1 && (
+                          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4.5 12.5 9 17l10.5-10.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" /></svg>
+                        )}
+                      </button>
+                      {qualityLevels.map(level => (
+                        <button
+                          key={level.index}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={qualityLevel === level.index}
+                          className={`player-menu-item${qualityLevel === level.index ? ' is-active' : ''}`}
+                          onClick={() => {
+                            changeQuality(level.index)
+                            setMenu(null)
+                          }}
+                        >
+                          {level.label}
+                          {qualityLevel === level.index && (
+                            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4.5 12.5 9 17l10.5-10.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" /></svg>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="menu-wrap">
+                <button
+                  className={`tool-btn tool-text${menu === 'rate' ? ' is-open' : ''}`}
+                  type="button"
+                  onClick={() => setMenu(menu === 'rate' ? null : 'rate')}
+                  aria-label={`播放倍速 ${Number(state.playbackRate || 1)}x`}
+                  aria-haspopup="true"
+                  aria-expanded={menu === 'rate'}
+                >
+                  {Number(state.playbackRate || 1)}x
+                </button>
+                {menu === 'rate' && (
+                  <div className="player-menu" role="menu" aria-label="播放倍速">
+                    {PLAYBACK_RATES.map(rate => {
+                      const activeRate = Math.abs(Number(state.playbackRate || 1) - rate) < 0.01
+                      return (
+                        <button
+                          key={rate}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={activeRate}
+                          className={`player-menu-item${activeRate ? ' is-active' : ''}`}
+                          onClick={() => {
+                            changeRate(rate)
+                            setMenu(null)
+                          }}
+                        >
+                          {rate}x
+                          {activeRate && (
+                            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4.5 12.5 9 17l10.5-10.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" /></svg>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="volume-wrap">
+                <button
+                  className="control-btn tool-btn mute-btn"
+                  type="button"
+                  onClick={toggleMute}
+                  aria-label={muted ? '取消静音' : '静音'}
+                  aria-keyshortcuts="M"
+                  title={muted ? '取消静音（M）' : '静音（M）'}
+                >
+                  {muted ? (
+                    <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" /><path d="m15.1 9.3 1 1 1.4-1.4 1 1-1.4 1.4 1.4 1.4-1 1-1.4-1.4-1 1-1-1 1.4-1.4-1.4-1.4z" fill="currentColor" /></svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9v6h4l5 4V5L8 9H4zm11.6-1.4a6.4 6.4 0 0 1 0 8.8l-1.1-1.1a4.8 4.8 0 0 0 0-6.6z" fill="currentColor" /></svg>
+                  )}
+                </button>
+                <input
+                  className="volume-bar"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={volume}
+                  style={{ '--v': `${Math.round(volume * 100)}%` } as CSSProperties}
+                  onChange={event => changeVolume(Number(event.target.value))}
+                  aria-label="音量"
+                />
+              </div>
+
+              <div className="reaction-launcher" ref={reactionLauncherRef}>
+                <button
+                  className={`control-btn tool-btn reaction-trigger${reactionOpen ? ' is-open' : ''}`}
+                  type="button"
+                  onClick={toggleReactionOpen}
+                  aria-label="表情"
+                  aria-haspopup="true"
+                  aria-expanded={reactionOpen}
+                  aria-controls="player-reaction-menu"
+                  title="表情（1 / 2 / 3）"
+                >
+                  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                    <circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
+                    <circle cx="9.2" cy="10.2" r="1.15" fill="currentColor" />
+                    <circle cx="14.8" cy="10.2" r="1.15" fill="currentColor" />
+                    <path d="M8.4 14.1c.95 1.3 2.1 2 3.6 2s2.65-.7 3.6-2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                </button>
+                {reactionOpen && (
+                  <div className="reaction-popover" id="player-reaction-menu" role="group" aria-label="选择表情">
+                    {REACTIONS.map((item, index) => (
+                      <button
+                        key={item.kind}
+                        className="reaction-option"
+                        type="button"
+                        onClick={() => sendReaction(item.kind)}
+                        disabled={!reactionReady}
+                        aria-label={`${item.label}，发给 TA（快捷键 ${index + 1}）`}
+                        title={`${item.label}（${index + 1}）`}
+                      >
+                        <span aria-hidden="true">{item.emoji}</span>
+                        <em>{item.label}</em>
+                        <kbd>{index + 1}</kbd>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {document.pictureInPictureEnabled && (
+                <button
+                  className="control-btn tool-btn pip-btn"
+                  type="button"
+                  onClick={togglePictureInPicture}
+                  aria-label="画中画"
+                  title="画中画"
+                >
+                  <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 5.2h16v10.6H4z" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /><path d="M9.6 9.6h8.2v4.2H9.6z" fill="currentColor" /></svg>
+                </button>
+              )}
+
+              {castSupported && (
+                <button
+                  className={`control-btn tool-btn cast-btn${castState !== 'idle' ? ' is-active' : ''}`}
+                  type="button"
+                  onClick={() => {
+                    void openCast()
+                  }}
+                  aria-label={castState === 'connected' ? '投屏到电视，当前已连接' : '投屏到电视'}
+                  aria-pressed={castState === 'connected'}
+                  title={castState === 'connected' ? '已投到电视，点击更换设备' : '投屏到电视'}
+                >
+                  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                    <rect x="3" y="4.5" width="18" height="11.5" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                    <path d="M8 20h8M12 16v4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                    <path d="M3.5 12.5a7 7 0 0 1 7 7M3.5 9.5a10 10 0 0 1 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                </button>
+              )}
+
+              <button
+                className="control-btn tool-btn fullscreen-btn"
+                type="button"
+                onClick={toggleFullscreen}
+                aria-label="全屏"
+                aria-keyshortcuts="F"
+                title="全屏（F）"
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 4h6v2H6v4H4V4zm10 0h6v6h-2V6h-4V4zM4 14h2v4h4v2H4v-6zm14 0h2v6h-6v-2h4v-4z" fill="currentColor" /></svg>
+              </button>
+            </div>
+          </div>
         </div>
-      )}
-      {!isEmpty && currentSource && (
-        <span className="player-source-label">{displaySourceName(currentSource.name)}</span>
-      )}
-      {!isEmpty && castSupported && (
-        <button
-          className={`cast-btn cast-float${castState !== 'idle' ? ' is-active' : ''}`}
-          type="button"
-          onClick={() => {
-            void openCast()
-          }}
-          aria-label={castState === 'connected' ? '投屏到电视，当前已连接' : '投屏到电视'}
-          aria-pressed={castState === 'connected'}
-          title={castState === 'connected' ? '已投到电视，点击更换设备' : '投屏到电视'}
-        >
-          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-            <rect x="3" y="4.5" width="18" height="11.5" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
-            <path d="M8 20h8M12 16v4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            <path d="M3.5 12.5a7 7 0 0 1 7 7M3.5 9.5a10 10 0 0 1 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          </svg>
-          <span>{castState === 'connected' ? '投屏中' : castState === 'connecting' ? '连接中' : '投屏'}</span>
-        </button>
       )}
     </div>
   )
