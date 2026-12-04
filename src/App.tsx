@@ -233,6 +233,7 @@ function App() {
     document.addEventListener('focusin', keepVisible)
     return () => document.removeEventListener('focusin', keepVisible)
   }, [])
+  const roomStageRef = useRef<HTMLElement | null>(null)
   const playerTimeRef = useRef(0)
   const playerDurationRef = useRef(0)
   const lastProgressSaveRef = useRef<Record<string, number>>({})
@@ -1130,8 +1131,37 @@ function App() {
     }
   }, [view])
 
-  const peerKey = Object.keys(room.peerPresence).sort().join(',')
+  // 画面按素材比例收边，左栏底部会剩一截纯黑；把画面在左栏里垂直居中，
+  // 同时把右栏内容整体下移同样的距离，两边首行对齐、上下留白对称。
+  useEffect(() => {
+    if (view !== 'room') return
+    const stage = roomStageRef.current
+    if (!stage) return
+    const desktop = window.matchMedia('(min-width: 641px)')
+    const apply = () => {
+      const main = stage.querySelector<HTMLElement>('.room-stage-main')
+      const shell = stage.querySelector<HTMLElement>('.player-shell')
+      if (!desktop.matches || !main || !shell) {
+        stage.style.removeProperty('--side-shift')
+        return
+      }
+      const gap = (main.clientHeight - shell.getBoundingClientRect().height) / 2
+      stage.style.setProperty('--side-shift', `${Math.max(0, Math.round(gap))}px`)
+    }
+    apply()
+    const ro = new ResizeObserver(apply)
+    const main = stage.querySelector('.room-stage-main')
+    const shell = stage.querySelector('.player-shell')
+    if (main) ro.observe(main)
+    if (shell) ro.observe(shell)
+    desktop.addEventListener('change', apply)
+    return () => {
+      ro.disconnect()
+      desktop.removeEventListener('change', apply)
+    }
+  }, [view, active?.id, room.state.url])
 
+  const peerKey = Object.keys(room.peerPresence).sort().join(',')
   // 对端刚加入 / 重连时，Leader 立即用播放器真实 currentTime 发一帧快照。
   // room.state.time 只每 4 秒由 tick 更新，不能拿它当“当前进度”去招待新加入的人。
   useEffect(() => {
@@ -1273,7 +1303,7 @@ function App() {
 
           {room.error && <div className="error-bar">{room.error}</div>}
 
-          <section className="room-stage">
+          <section className="room-stage" ref={roomStageRef}>
             <div className="room-stage-main">
               <Player
                 state={room.state}
@@ -1365,15 +1395,22 @@ function App() {
                       <strong>选集</strong>
                       <span>{(cmsCurrentLine ?? cmsReference).episodes.length} 集</span>
                     </div>
-                    <label className="side-line">
-                      <select value={cmsLineId ?? cmsReference.id} onChange={event => switchCmsLine(event.target.value)} aria-label="切换线路">
+                    {cmsOptions.length > 1 && (
+                      <div className="line-chips" role="group" aria-label="切换线路">
                         {cmsOptions.map(option => (
-                          <option key={option.line.id} value={option.line.id}>
-                            {`${option.line.sourceName} · ${option.line.episodes.length} 集`}
-                          </option>
+                          <button
+                            key={option.line.id}
+                            type="button"
+                            className={`line-chip${(cmsLineId ?? cmsReference.id) === option.line.id ? ' is-current' : ''}`}
+                            onClick={() => switchCmsLine(option.line.id)}
+                            aria-pressed={(cmsLineId ?? cmsReference.id) === option.line.id}
+                          >
+                            {option.line.sourceName}
+                            <span>{option.line.episodes.length}集</span>
+                          </button>
                         ))}
-                      </select>
-                    </label>
+                      </div>
+                    )}
                     <div className="episode-grid" role="group" aria-label="切换集数">
                       {(cmsCurrentLine ?? cmsReference).episodes.map((item, index) => (
                         <button

@@ -8730,3 +8730,85 @@ body.is-room .shell-room {
     display: none;
   }
 }
+
+/* ==========================================================================
+   v17：控件条拉满整幅、房间页不再多滚 72px、线路改胶囊
+   ========================================================================== */
+
+/* 1) 之前继承了基础 .player-controls 的 align-items:center，进度条和控件行缩成中间一簇。
+      影牛是控件横跨整幅：播放键在最左，工具组贴最右，进度条从画面左沿拉到右沿。 */
+.room-page .player-controls {
+  align-items: stretch;
+}
+
+/* 2) 底部 72px 是首页 shell 给页脚留的，房间页整屏定高，多出来就是一截能滚动的黑边。 */
+.shell-room {
+  padding-bottom: 0;
+}
+
+/* 3) 右栏线路：原生 select 在深色界面里是一块没设计的灰板，改成胶囊，且只有多条线路才出现。 */
+.room-page .line-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -2px 0 14px;
+}
+
+.room-page .line-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: #1a1a1d;
+  color: rgba(255, 255, 255, 0.6);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.room-page .line-chip span {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.34);
+}
+
+.room-page .line-chip:hover {
+  background: #26262a;
+  color: #fff;
+}
+
+.room-page .line-chip.is-current {
+  background: #fff;
+  color: #000;
+}
+
+.room-page .line-chip.is-current span {
+  color: rgba(0, 0, 0, 0.44);
+}
+
+/* 4) 手机控制条：音量/画中画/投屏系统已有入口，留在一起会把 219px 的画面挤成一条缝。 */
+@media (max-width: 640px) {
+  .room-page .room-stage-main .player-controls .volume-wrap,
+  .room-page .room-stage-main .player-controls .pip-btn,
+  .room-page .room-stage-main .player-controls .cast-btn {
+    display: none;
+  }
+}
+
+/* 5) 左栏底部那截纯黑没法消掉（16:9 素材装不满 1.28:1 的栏），
+      那就把画面垂直居中，右栏内容跟着下移同样的距离 —— 首行对齐、上下留白对称。 */
+@media (min-width: 641px) {
+  .room-page .room-stage-main {
+    align-items: center;
+  }
+
+  .room-page .room-side {
+    padding-top: calc(18px + var(--side-shift, 0px));
+  }
+}
