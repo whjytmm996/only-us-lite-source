@@ -4727,11 +4727,11 @@ input:focus-visible {
   border-radius: 14px;
   background: linear-gradient(135deg, #25263a, #11121b);
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
-  transition: transform 0.28s ease, box-shadow 0.28s ease;
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.26s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .catalog-cover.catalog-open img {
-  transition: transform 0.4s ease;
+  transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .catalog-cover-shade {
@@ -6154,4 +6154,28 @@ a {
 
 .source-advanced + .source-form-actions {
   margin-top: 12px;
+}
+
+/* v9 微交互：等待 TA 时黄点缓慢呼吸；连上后（status-connected）保持常亮不闪。 */
+@keyframes status-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 3px rgba(229, 185, 92, 0.12);
+    opacity: 1;
+  }
+
+  50% {
+    box-shadow: 0 0 0 6px rgba(229, 185, 92, 0.04);
+    opacity: 0.55;
+  }
+}
+
+.status-pill:not(.status-connected) i {
+  animation: status-breathe 2.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-pill:not(.status-connected) i {
+    animation: none;
+  }
 }
