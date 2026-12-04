@@ -1,0 +1,25 @@
+name: one-shot-source-sync
+on:
+  push:
+    paths: ['.github/workflows/one-shot-source-sync.yml']
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sync source from mirror
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://only-us-source.pages.dev/source.zip?t=${{ github.sha }}" -o /tmp/source.zip
+          echo "a7d9e97f034379995100a813cbb4e3388189f89cc8c9e73f42bdca1385956b3f  /tmp/source.zip" | sha256sum -c -
+          rm -rf /tmp/src && mkdir -p /tmp/src
+          unzip -q /tmp/source.zip -d /tmp/src
+          find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github -exec rm -rf {} +
+          cp -a /tmp/src/. .
+          git config user.name "Only Us Bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "sync: ui-v6-apple-polish-keyboard-colors-touch (20261204-085435)" || echo "no changes"
+          git push
