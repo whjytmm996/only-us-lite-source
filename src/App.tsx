@@ -178,6 +178,8 @@ function App() {
   const [progress, setProgress] = useState<PlaybackProgress[]>([])
   const [pendingStart, setPendingStart] = useState<{ film: Film; source?: FilmSource; time: number } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // 房间右栏默认看选集，点「详情」切到简介。
+  const [sidePanel, setSidePanel] = useState<'episodes' | 'info'>('episodes')
   // 首页导航浮在影片大图上：页面顶上时透明，滚过之后变成毛玻璃，保证字能看清。
   const [navSolid, setNavSolid] = useState(false)
   useEffect(() => {
@@ -1234,9 +1236,16 @@ function App() {
       ) : (
         <main className="room-page">
           <section className="room-bar">
-            <button className="back-btn" type="button" onClick={leaveRoom}>
-              <svg viewBox="0 0 24 24" width="16" height="16"><path d="M19 12H6m5-5-5 5 5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
-              退出
+            <button className="back-btn room-home" type="button" onClick={leaveRoom} title="返回首页">
+              <span className="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 32 32" width="15" height="15">
+                  <rect x="4" y="7" width="18" height="13" rx="3" fill="currentColor" opacity=".9" />
+                  <rect x="20" y="13" width="8" height="12" rx="3" fill="currentColor" opacity=".55" />
+                  <circle cx="9" cy="13.5" r="1.6" fill="#0a0b10" />
+                  <circle cx="17" cy="13.5" r="1.6" fill="#0a0b10" />
+                </svg>
+              </span>
+              <span className="room-home-text">一起看</span>
             </button>
             <button
               className="room-code"
@@ -1264,70 +1273,129 @@ function App() {
 
           {room.error && <div className="error-bar">{room.error}</div>}
 
-          <section className="stage">
-            <Player
-              state={room.state}
-              selfPeerId={room.selfPeerId}
-              poster={active?.poster}
-              sources={activeSources}
-              partnerReaction={room.partnerReaction}
-              partnerBuffering={room.partnerBuffering}
-              onReaction={room.sendReaction}
-              onEvent={handlePlayerEvent}
-              onHealth={health => void updateSourceHealth(health)}
-              onDiagnostic={recordDiagnostic}
-              onLocalSourceChange={setLocalSourceId}
-              onPresence={patch => void room.setPresence(patch)}
-              onLocalTime={(time, duration) => {
-                playerTimeRef.current = time
-                playerDurationRef.current = duration
-                if (active) persistProgress(active.id, playingSourceId || activeSource?.id, time, duration)
-              }}
-            />
-
-            <div className="stage-info">
-              <div className="stage-eyebrow">
-                <span className="stage-kicker">{active ? activeLabel : '放映室已就绪'}</span>
-                {active?.year ? <span className="stage-year">{active.year}</span> : null}
-                {activeSource?.name ? <span className="stage-source">{shortSourceName(activeSource.name)}</span> : null}
-              </div>
-              <h1 className="stage-title">{active?.title ?? '等一部片，也等一个人'}</h1>
-              <p className="stage-sub">{active?.subtitle ?? '回到首页搜一部片；选好源，两边会同时开始。'}</p>
-              {active?.overview ? <p className="stage-overview">{active.overview}</p> : null}
+          <section className="room-stage">
+            <div className="room-stage-main">
+              <Player
+                state={room.state}
+                selfPeerId={room.selfPeerId}
+                poster={active?.poster}
+                title={active?.title}
+                episodeLabel={cmsEpisodeInfo ? cmsEpisodeInfo.name : undefined}
+                sources={activeSources}
+                partnerReaction={room.partnerReaction}
+                partnerBuffering={room.partnerBuffering}
+                onReaction={room.sendReaction}
+                onEvent={handlePlayerEvent}
+                onHealth={health => void updateSourceHealth(health)}
+                onDiagnostic={recordDiagnostic}
+                onLocalSourceChange={setLocalSourceId}
+                onPresence={patch => void room.setPresence(patch)}
+                onLocalTime={(time, duration) => {
+                  playerTimeRef.current = time
+                  playerDurationRef.current = duration
+                  if (active) persistProgress(active.id, playingSourceId || activeSource?.id, time, duration)
+                }}
+              />
             </div>
 
-            {cmsIndex && cmsReference && cmsEpisodeInfo && cmsOptions.length > 0 && (
-              <div className="cms-room-bar" aria-label="在线片源切换">
-                <span className="cms-room-kicker">播放源</span>
-                <label>
-                  <select value={cmsLineId ?? cmsReference.id} onChange={event => switchCmsLine(event.target.value)} aria-label="切换线路">
-                    {cmsOptions.map(option => (
-                      <option key={option.line.id} value={option.line.id}>
-                        {`${option.line.sourceName} · ${option.line.episodes.length} 集`}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {(cmsCurrentLine ?? cmsReference).episodes.length > 1 && (
-                  <div className="episode-chips" role="group" aria-label="切换集数">
-                    {(cmsCurrentLine ?? cmsReference).episodes.map((item, index) => (
-                      <button
-                        key={`${index}-${item.url}`}
-                        type="button"
-                        className={`episode-chip${index === Math.max(cmsCurrentIndex, 0) ? ' is-current' : ''}`}
-                        onClick={() => switchCmsEpisode(index)}
-                        aria-current={index === Math.max(cmsCurrentIndex, 0)}
-                      >
-                        {item.name}
-                      </button>
-                    ))}
-                  </div>
+            <aside className="room-side">
+              <div className="room-side-head">
+                <h1 className="stage-title">{active?.title ?? '等一部片，也等一个人'}</h1>
+                <p className="stage-meta">
+                  {active?.year ? <span>{active.year}</span> : null}
+                  {active?.genres?.length ? <span>{active.genres.slice(0, 2).join(' / ')}</span> : null}
+                  <span className="stage-kicker">{active ? activeLabel : '放映室已就绪'}</span>
+                  {(cmsCurrentLine ?? cmsReference)?.episodes.length ? (
+                    <span>{(cmsCurrentLine ?? cmsReference)!.episodes.length} 集</span>
+                  ) : null}
+                </p>
+              </div>
+
+              <div className="room-side-actions">
+                {active && (
+                  <button
+                    className={`round-action${savedFilms.some(item => item.id === active.id) ? ' is-on' : ''}`}
+                    type="button"
+                    onClick={() => void upsertFilm(active)}
+                    disabled={savedFilms.some(item => item.id === active.id)}
+                    title={savedFilms.some(item => item.id === active.id) ? '已在片库' : '收藏到片库'}
+                    aria-label={savedFilms.some(item => item.id === active.id) ? '已在片库' : '收藏到片库'}
+                  >
+                    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                      {savedFilms.some(item => item.id === active.id) ? (
+                        <path d="M4.5 12.5 9 17l10.5-10.5" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+                      ) : (
+                        <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                      )}
+                    </svg>
+                  </button>
                 )}
-                {cmsOptions.length < cmsIndex.lines.length && (
-                  <span className="cms-room-note">{cmsOptions.length}/{cmsIndex.lines.length} 条线路可用</span>
+                <button
+                  className={`pill-action${sidePanel === 'info' ? ' is-on' : ''}`}
+                  type="button"
+                  onClick={() => setSidePanel(sidePanel === 'info' ? 'episodes' : 'info')}
+                  aria-pressed={sidePanel === 'info'}
+                >
+                  <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                    <circle cx="12" cy="12" r="8.6" fill="none" stroke="currentColor" strokeWidth="1.7" />
+                    <path d="M12 10.8v5.4M12 7.9v.1" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+                  </svg>
+                  详情
+                </button>
+                <button className="pill-action" type="button" onClick={() => void copyInvite()}>
+                  <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                    <path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v3.2h14V15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  {copied ? '已复制' : '分享'}
+                </button>
+              </div>
+
+              <div className="room-side-body">
+                {sidePanel === 'info' ? (
+                  <div className="side-info">
+                    <p className="stage-sub">{active?.subtitle ?? '回到首页搜一部片；选好源，两边会同时开始。'}</p>
+                    {active?.overview ? <p className="side-overview">{active.overview}</p> : <p className="side-empty">这部片没有简介数据。</p>}
+                    {activeSource?.name ? (
+                      <p className="side-note">当前片源 · {shortSourceName(activeSource.name)}</p>
+                    ) : null}
+                  </div>
+                ) : cmsIndex && cmsReference && cmsEpisodeInfo && cmsOptions.length > 0 ? (
+                  <div className="side-episodes">
+                    <div className="side-head">
+                      <strong>选集</strong>
+                      <span>{(cmsCurrentLine ?? cmsReference).episodes.length} 集</span>
+                    </div>
+                    <label className="side-line">
+                      <select value={cmsLineId ?? cmsReference.id} onChange={event => switchCmsLine(event.target.value)} aria-label="切换线路">
+                        {cmsOptions.map(option => (
+                          <option key={option.line.id} value={option.line.id}>
+                            {`${option.line.sourceName} · ${option.line.episodes.length} 集`}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="episode-grid" role="group" aria-label="切换集数">
+                      {(cmsCurrentLine ?? cmsReference).episodes.map((item, index) => (
+                        <button
+                          key={`${index}-${item.url}`}
+                          type="button"
+                          className={`episode-cell${index === Math.max(cmsCurrentIndex, 0) ? ' is-current' : ''}`}
+                          onClick={() => switchCmsEpisode(index)}
+                          aria-current={index === Math.max(cmsCurrentIndex, 0)}
+                          title={item.name}
+                        >
+                          {index + 1}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="side-empty">
+                    {active ? '这部片是单文件直链，没有分集。' : '片库里挑一部，选集会出现在这里。'}
+                  </p>
                 )}
               </div>
-            )}
+            </aside>
           </section>
 </main>
       )}

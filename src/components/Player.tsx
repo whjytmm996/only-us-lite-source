@@ -113,6 +113,8 @@ type PlayerProps = {
   state: RoomState
   selfPeerId: string
   poster?: string
+  title?: string
+  episodeLabel?: string
   sources?: FilmSource[]
   partnerReaction?: ReactionPayload | null
   partnerBuffering?: boolean
@@ -285,6 +287,8 @@ export function Player({
   state,
   selfPeerId,
   poster,
+  title,
+  episodeLabel,
   sources = [],
   partnerReaction = null,
   partnerBuffering = false,
@@ -329,6 +333,7 @@ export function Player({
 
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
+  const [videoAspect, setVideoAspect] = useState(0)
   const [scrubbing, setScrubbing] = useState<number | null>(null)
   const [needsGesture, setNeedsGesture] = useState(false)
   const [muted, setMuted] = useState(false)
@@ -1257,6 +1262,10 @@ export function Player({
     setLoadError('')
     setStage('可以播放')
     setDuration(video.duration || 0)
+    // 容器按素材真实比例收边：宽银幕片就不会在画面和控制条之间留一条黑带。
+    if (video.videoWidth > 0 && video.videoHeight > 0) {
+      setVideoAspect(video.videoWidth / video.videoHeight)
+    }
     const rate = Number(state.playbackRate) || 1
     video.playbackRate = rate
     const source = currentSourceRef.current
@@ -1571,6 +1580,7 @@ export function Player({
     <div
       className={`player-shell${isEmpty ? ' is-empty' : ''}${!controlsVisible && !isEmpty ? ' is-controls-hidden' : ''}`}
       ref={shellRef}
+      style={{ '--ar': videoAspect > 0 ? videoAspect : 16 / 9 } as CSSProperties}
       onPointerMove={revealControls}
       onPointerDown={revealControls}
       onFocusCapture={revealControls}
@@ -1618,6 +1628,35 @@ export function Player({
           setVolume(video.volume)
         }}
       />
+
+      {!isEmpty && (title || episodeLabel) && (
+        <div className={`player-topbar${controlsVisible ? ' is-visible' : ''}`}>
+          <div className="player-topbar-text">
+            {title && <strong>{title}</strong>}
+            {episodeLabel && <span>{episodeLabel}</span>}
+          </div>
+        </div>
+      )}
+
+      {!isEmpty && !loadError && (
+        <button
+          className={`player-center-play${playing ? ' is-playing' : ''}${controlsVisible ? ' is-visible' : ''}`}
+          type="button"
+          onClick={toggle}
+          aria-label={playing ? '暂停' : '播放'}
+          tabIndex={-1}
+        >
+          {playing ? (
+            <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true">
+              <path d="M7.4 4.4h3.5v15.2H7.4zM13.1 4.4h3.5v15.2h-3.5z" fill="currentColor" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true">
+              <path d="M8.2 4.5 20 12 8.2 19.5z" fill="currentColor" />
+            </svg>
+          )}
+        </button>
+      )}
 
       {isEmpty && (
         <div className="player-empty">

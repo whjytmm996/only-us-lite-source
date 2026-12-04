@@ -8124,3 +8124,609 @@ body.is-room .shell-room {
 
 
 
+
+/* ==========================================================================
+   v16：播放页按影牛分栏重排
+   —— 左播放器满幅、右栏独立滚动（片名 / 操作 / 选集），控件行在上、进度条贴底。
+   ========================================================================== */
+
+.room-page .room-stage {
+  display: flex;
+  height: calc(100vh - 56px);
+  background: #000;
+}
+
+.room-page .room-stage-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+}
+
+/* 播放器改成填满左区，不再自己出血、不再算视口高度。 */
+.room-page .room-stage-main .player-shell,
+.room-page .room-stage-main .player-shell.is-empty {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: #000;
+  box-shadow: none;
+}
+
+/* ---------------- 右栏 ---------------- */
+
+.room-page .room-side {
+  width: clamp(320px, 25vw, 412px);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: 26px 26px 8px;
+  border-left: 1px solid rgba(255, 255, 255, 0.07);
+  background: #000;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.room-page .room-side::-webkit-scrollbar {
+  width: 6px;
+}
+
+.room-page .room-side::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.room-page .room-side .stage-title {
+  margin: 0;
+  font-size: clamp(22px, 1.9vw, 28px);
+  font-weight: 720;
+  line-height: 1.18;
+  letter-spacing: -0.032em;
+  color: #fff;
+}
+
+.room-page .room-side .stage-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 12px 0 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.room-page .room-side .stage-meta > span + span::before {
+  content: "·";
+  margin-right: 8px;
+  color: rgba(255, 255, 255, 0.3);
+}
+
+.room-page .room-side-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 20px 0 24px;
+}
+
+.room-page .round-action {
+  width: 42px;
+  height: 42px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: #1c1c1f;
+  color: rgba(255, 255, 255, 0.86);
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.room-page .round-action:hover {
+  background: #26262a;
+  color: #fff;
+}
+
+.room-page .round-action.is-on {
+  background: #fff;
+  color: #000;
+  cursor: default;
+}
+
+.room-page .pill-action {
+  height: 42px;
+  padding: 0 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  border-radius: 999px;
+  background: #1c1c1f;
+  color: rgba(255, 255, 255, 0.86);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.room-page .pill-action:hover,
+.room-page .pill-action.is-on {
+  background: #26262a;
+  color: #fff;
+}
+
+.room-page .room-side-body {
+  flex: 1;
+  min-height: 0;
+}
+
+.room-page .side-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.room-page .side-head strong {
+  font-size: 14px;
+  font-weight: 650;
+  color: #fff;
+}
+
+.room-page .side-head span {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.room-page .side-line {
+  display: block;
+  margin-bottom: 14px;
+}
+
+.room-page .side-line select {
+  width: 100%;
+  height: 38px;
+  padding: 0 34px 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: #141416;
+  color: rgba(255, 255, 255, 0.8);
+  font: inherit;
+  font-size: 12.5px;
+  appearance: none;
+  cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, rgba(255, 255, 255, 0.5) 50%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.5) 50%, transparent 50%);
+  background-position: calc(100% - 19px) 17px, calc(100% - 14px) 17px;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+.room-page .episode-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(46px, 1fr));
+  gap: 8px;
+  padding-bottom: 18px;
+}
+
+.room-page .episode-cell {
+  height: 40px;
+  border: 0;
+  border-radius: 10px;
+  background: #1a1a1d;
+  color: rgba(255, 255, 255, 0.74);
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.room-page .episode-cell:hover {
+  background: #26262a;
+  color: #fff;
+}
+
+.room-page .episode-cell.is-current {
+  background: #fff;
+  color: #000;
+  font-weight: 700;
+}
+
+.room-page .side-info .stage-sub {
+  margin: 0 0 14px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.room-page .side-overview {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.75;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.room-page .side-note {
+  margin: 18px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.38);
+}
+
+.room-page .side-empty {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: rgba(255, 255, 255, 0.4);
+}
+
+/* ---------------- 播放器内部：顶部片名、中央播放键 ---------------- */
+
+.player-topbar {
+  position: absolute;
+  inset: 0 0 auto;
+  padding: 18px 24px 46px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0) 100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+  z-index: 3;
+}
+
+.player-topbar.is-visible {
+  opacity: 1;
+}
+
+.player-topbar-text strong {
+  display: block;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: #fff;
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.5);
+}
+
+.player-topbar-text span {
+  display: block;
+  margin-top: 3px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.58);
+}
+
+.player-center-play {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 86px;
+  height: 86px;
+  margin: -43px 0 0 -43px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(22, 22, 24, 0.4);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #fff;
+  cursor: pointer;
+  z-index: 3;
+  transition: opacity 0.22s ease, background 0.18s ease, transform 0.18s ease;
+}
+
+.player-center-play svg {
+  margin-left: 3px;
+}
+
+.player-center-play.is-playing svg {
+  margin-left: 0;
+}
+
+.player-center-play:hover {
+  background: rgba(22, 22, 24, 0.62);
+  transform: scale(1.04);
+}
+
+.player-center-play.is-playing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.player-center-play.is-playing.is-visible {
+  opacity: 0.62;
+  pointer-events: auto;
+}
+
+/* 控件行在上、进度条贴底（DOM 里进度条在前，靠 column-reverse 翻过来）。 */
+.room-page .player-controls {
+  display: flex;
+  flex-direction: column-reverse;
+  padding: 0;
+}
+
+.room-page .player-scrub {
+  height: 18px;
+  padding: 0 14px 6px;
+}
+
+.room-page .player-bar {
+  padding-right: 14px;
+}
+
+.room-page .player-controls .player-bar {
+  padding-left: 14px;
+}
+
+/* ---------------- 手机：竖排，播放器 16:9，右栏落成信息流 ---------------- */
+
+@media (max-width: 640px) {
+  .room-page .room-stage {
+    display: block;
+    height: auto;
+  }
+
+  .room-page .room-stage-main {
+    display: block;
+  }
+
+  .room-page .room-stage-main .player-shell,
+  .room-page .room-stage-main .player-shell.is-empty {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+  }
+
+  .room-page .room-side {
+    width: 100%;
+    padding: 18px 16px 40px;
+    border-left: 0;
+    overflow: visible;
+  }
+
+  .room-page .room-side .stage-title {
+    font-size: clamp(21px, 6vw, 25px);
+  }
+
+  .room-page .room-side-actions {
+    margin: 16px 0 20px;
+  }
+
+  .room-page .round-action,
+  .room-page .pill-action {
+    height: 38px;
+  }
+
+  .room-page .round-action {
+    width: 38px;
+  }
+
+  .room-page .episode-grid {
+    grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+    gap: 7px;
+  }
+
+  .room-page .episode-cell {
+    height: 38px;
+  }
+
+  .player-center-play {
+    width: 68px;
+    height: 68px;
+    margin: -34px 0 0 -34px;
+  }
+
+  .player-center-play svg {
+    width: 26px;
+    height: 26px;
+  }
+
+  .player-topbar {
+    padding: 14px 16px 38px;
+  }
+
+  .player-topbar-text strong {
+    font-size: 15px;
+  }
+}
+
+/* v16b：顶栏是 fixed，主体得自己让出 56px；播放器按 16:9 定高，控制条才贴画面底。 */
+@media (min-width: 641px) {
+  .room-page {
+    padding-top: 56px;
+  }
+
+  .room-page .room-stage-main .player-shell,
+  .room-page .room-stage-main .player-shell.is-empty {
+    width: auto;
+    height: 100%;
+    max-width: 100%;
+    aspect-ratio: 16 / 9;
+  }
+}
+
+.room-page .player-center-play {
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.36);
+}
+
+.room-page .player-center-play:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+/* v16d：容器按 16:9 定宽定高（之前 height:100% 把比例撑破了）；片名浮层常显。 */
+@media (min-width: 641px) {
+  .room-page .room-stage-main .player-shell,
+  .room-page .room-stage-main .player-shell.is-empty {
+    width: min(100%, calc((100vh - 56px) * 16 / 9));
+    height: auto;
+    max-width: 100%;
+    aspect-ratio: 16 / 9;
+  }
+}
+
+.player-topbar {
+  opacity: 1;
+}
+
+.player-shell.is-controls-hidden .player-topbar {
+  opacity: 0;
+}
+
+.room-page .room-side .stage-title {
+  font-size: clamp(21px, 1.7vw, 25px);
+  line-height: 1.22;
+}
+
+/* v16e：容器比例跟素材走，宽银幕片不再在画面和控制条之间留黑带。 */
+@media (min-width: 641px) {
+  .room-page .room-stage-main .player-shell,
+  .room-page .room-stage-main .player-shell.is-empty {
+    width: min(100%, calc((100vh - 56px) * var(--ar, 1.7778)));
+    height: auto;
+    max-width: 100%;
+    aspect-ratio: var(--ar, 1.7778);
+  }
+}
+
+/* 长片名断行别断成孤字。 */
+.room-page .room-side .stage-title {
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+/* v16f：视频绝对定位铺满，否则 video 的固有高度会把 aspect-ratio 容器撑开。 */
+.room-page .room-stage-main .player-shell .player-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* v16g：手机上片名在下方已有，浮层只会挤占 219px 高的画面；桌面渐变收淡。 */
+@media (max-width: 640px) {
+  .room-page .player-topbar {
+    display: none;
+  }
+
+  .room-page .player-center-play.is-visible {
+    opacity: 0.5;
+  }
+}
+
+@media (min-width: 641px) {
+  .player-topbar {
+    padding: 16px 22px 34px;
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0) 100%);
+  }
+
+  .player-topbar-text strong {
+    font-size: 17px;
+  }
+}
+
+/* v16h：画面顶对齐顶栏，和右栏标题同一水平线；进度条再贴底一点。 */
+@media (min-width: 641px) {
+  .room-page .room-stage-main {
+    align-items: flex-start;
+  }
+}
+
+.room-page .player-scrub {
+  height: 16px;
+  padding: 0 14px 5px;
+}
+
+.room-page .room-side {
+  padding-top: 20px;
+}
+
+/* v16j：房间顶栏左边恢复品牌标识（点击回首页），跟影牛一致。 */
+.room-page .room-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 13px 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.room-page .room-home .brand-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(150deg, #8b7cff, #6f5cf0);
+  color: #fff;
+}
+
+/* v16k：手机顶栏只留品牌图标；控制条压薄，别把 219px 的画面吃掉四分之一。 */
+@media (max-width: 640px) {
+  .room-page .room-home {
+    padding: 0 10px;
+    gap: 0;
+  }
+
+  .room-page .room-home .room-home-text {
+    display: none;
+  }
+
+  .room-page .player-bar {
+    min-height: 40px;
+    padding: 0 8px;
+  }
+
+  .room-page .player-controls .control-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .room-page .player-controls .play-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .room-page .player-controls .play-btn svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .room-page .player-scrub {
+    height: 14px;
+    padding: 0 10px 4px;
+  }
+
+  .room-page .player-controls .time-label {
+    font-size: 11px;
+  }
+}
+
+/* v16l：手机控制条元素别互相压。 */
+@media (max-width: 640px) {
+  .room-page .player-controls .time-label {
+    flex: none;
+    white-space: nowrap;
+    gap: 3px;
+  }
+
+  .room-page .player-controls .player-tools {
+    gap: 2px;
+  }
+
+  .room-page .player-controls .buffering-dot {
+    display: none;
+  }
+}
