@@ -9889,7 +9889,7 @@ body.is-room .shell-room {
 
 @media (max-width: 640px) {
   .hero {
-    height: min(62vh, 512px);
+    height: min(56vh, 470px);
     min-height: 368px;
   }
 
@@ -9914,7 +9914,7 @@ body.is-room .shell-room {
   flex-direction: column;
   justify-content: flex-end;
   height: auto;
-  min-height: clamp(420px, calc(100vh - 356px), 620px);
+  min-height: clamp(400px, calc(100vh - 540px), 600px);
 }
 
 .hero-inner {
@@ -10307,4 +10307,85 @@ body.is-room .shell-room {
   .recent-rail .continue-card:hover {
     transform: none;
   }
+}
+
+/* ===== v1.3.8 海报墙全铺：首页主体交给海报，不再一条横滑 ===== */
+.catalog-grid,
+.catalog-grid.is-rail {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 30px 16px;
+  margin-top: 20px;
+  padding: 0;
+  overflow: visible;
+  scroll-snap-type: none;
+}
+
+.catalog-grid .catalog-card,
+.catalog-grid.is-rail .catalog-card {
+  flex: none;
+  width: auto;
+  scroll-snap-align: none;
+}
+
+@media (max-width: 1180px) {
+  .catalog-grid,
+  .catalog-grid.is-rail {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .catalog-grid,
+  .catalog-grid.is-rail {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 26px 14px;
+  }
+}
+
+/* 手机两列：默认只渲染 6 张（条数由组件控制），展开后再补齐 */
+@media (max-width: 640px) {
+  .catalog-grid,
+  .catalog-grid.is-rail {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 22px 12px;
+  }
+}
+
+/* 桌面本来就全铺，展开按钮只在手机有意义 */
+@media (min-width: 641px) {
+  .catalog-expand-link {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .catalog-trending-actions .catalog-expand-link {
+    display: none;
+  }
+}
+/* 手机：标题行只留「继续看」，展开挪到海报下方做成整条按钮 */
+.catalog-more-btn {
+  display: block;
+  width: 100%;
+  height: 44px;
+  margin-top: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  color: rgba(244, 246, 251, 0.82);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.catalog-more-btn:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.catalog-more-btn:active {
+  transform: scale(0.99);
 }

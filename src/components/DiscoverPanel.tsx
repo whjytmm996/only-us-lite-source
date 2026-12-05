@@ -752,6 +752,8 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
   const [discoverLoading, setDiscoverLoading] = useState(false)
   const [discoverError, setDiscoverError] = useState('')
   const [catalogExpanded, setCatalogExpanded] = useState(false)
+  // 手机两列时 20 部要滑十行：默认只渲染 6 张，省流量也不让人滑到烦
+  const [isNarrow, setIsNarrow] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches)
   const detailReturnFocus = useRef<HTMLElement | null>(null)
   const pendingFocusRef = useRef<HTMLElement | null>(null)
   const detailCacheRef = useRef(new Map<string, CatalogDetail>())
@@ -768,6 +770,13 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
       searchAbortRef.current?.abort()
       discoverAbortRef.current?.abort()
     }
+  }, [])
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 640px)')
+    const onChange = () => setIsNarrow(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
   }, [])
 
   useEffect(() => {
@@ -826,6 +835,8 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
   )
   const isAllGenre = activeGenre === '全部'
   const railItems = isAllGenre ? trendingWithSources : discoverWithSources
+  const gridLimit = isNarrow && !catalogExpanded ? 6 : railItems.length
+  const gridItems = railItems.slice(0, gridLimit)
 
   const selectGenre = async (genre: string) => {
     if (genre === activeGenre) return
@@ -1186,23 +1197,13 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
                     ? '刷新中'
                     : `${railItems.length} 部`}
               </span>
-              {railItems.length > 6 && (
-                <button
-                  className="catalog-expand-link"
-                  type="button"
-                  aria-expanded={catalogExpanded}
-                  onClick={() => setCatalogExpanded(value => !value)}
-                >
-                  {catalogExpanded ? '收起' : '全部'}
-                </button>
-              )}
             </div>
           </div>
           <div
             key={isAllGenre ? 'all' : activeGenre}
             className={catalogExpanded ? 'catalog-grid' : 'catalog-grid is-rail'}
           >
-            {railItems.map((item, index) => (
+            {gridItems.map((item, index) => (
               <CatalogResultCard
                 key={item.id}
                 item={item}
@@ -1211,6 +1212,17 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
               />
             ))}
           </div>
+          {/* 手机看完 6 张就地给一个「全部」，比挤在标题行右侧顺手 */}
+          {isNarrow && (
+            <button
+              className="catalog-more-btn"
+              type="button"
+              aria-expanded={catalogExpanded}
+              onClick={() => setCatalogExpanded(value => !value)}
+            >
+              {catalogExpanded ? '收起' : `查看全部 ${railItems.length} 部`}
+            </button>
+          )}
         </div>
       )}
 
