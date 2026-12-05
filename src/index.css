@@ -9974,3 +9974,84 @@ body.is-room .shell-room {
 .catalog-grid.is-rail .catalog-card {
   flex: 0 0 clamp(150px, 14.7%, 216px);
 }
+
+/* v1.3.5 详情页片源选择
+   1) 原生 select 的字体是浏览器 UA 的 Arial，和全站字体对不上；下拉面板在深色页面上是白的。
+      统一收口：字体继承、自绘箭头、color-scheme:dark 让原生面板也走深色。
+   2) 「没有同名条目」时不再默认选中无关片，改成让用户先挑一个。 */
+.cms-film-select select,
+.cms-field select {
+  height: 40px;
+  padding: 0 34px 0 12px;
+  border-radius: 10px;
+  background-color: rgba(0, 0, 0, 0.24);
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23f5f7fb' stroke-opacity='.55' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 13px center;
+  background-size: 10px 6px;
+  font: inherit;
+  font-size: 13px;
+  color-scheme: dark;
+  -webkit-appearance: none;
+  appearance: none;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.cms-film-select select:hover,
+.cms-field select:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+  background-color: rgba(0, 0, 0, 0.34);
+}
+
+/* 房间页的线路选择保持原有 34px 高度，只换字体和箭头。 */
+.cms-room-bar select {
+  height: 34px;
+  padding: 0 28px 0 10px;
+  border-radius: 9px;
+  background-color: rgba(0, 0, 0, 0.3);
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23f5f7fb' stroke-opacity='.55' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 10px 6px;
+  font: inherit;
+  font-size: 13px;
+  color-scheme: dark;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+.cms-field select option,
+.cms-film-select select option,
+.cms-room-bar select option {
+  background: #12161f;
+  color: #f5f7fb;
+}
+
+.cms-unmatched {
+  margin-top: 12px;
+}
+
+.cms-unmatched-note {
+  margin: 0 0 10px;
+  color: var(--muted-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.cms-unmatched .cms-other-list {
+  max-height: 248px;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+
+.cms-unmatched .cms-other-item span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+

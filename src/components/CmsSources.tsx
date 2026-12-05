@@ -3,10 +3,10 @@ import type { Film, PlaybackSource } from '../lib/library'
 import { buildCmsPlayable, searchCms, type CmsFilm, type CmsSearchResponse } from '../lib/cms'
 import {
   cmsCacheKey,
+  cmsTitleMatch,
   deleteCachedCmsSearch,
   getCachedCmsSearch,
   isCmsTrailerName,
-  normalizeCmsName,
   rankCmsFilms,
   setCachedCmsSearch,
 } from '../lib/cms-availability'
@@ -22,8 +22,8 @@ type Props = {
 }
 
 function matchLabel(film: CmsFilm, title: string): string {
-  const same = normalizeCmsName(film.name) === normalizeCmsName(title)
-  return same ? '同名' : '相近'
+  const score = cmsTitleMatch(film.name, title)
+  return score === 3 ? '同名' : score > 0 ? '相近' : '不同名'
 }
 
 /** 详情页里自动加载的在线播放源：进来就查，选好集数点一下就能看。 */
@@ -72,7 +72,10 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
   }, [cacheKey, reloadKey, title])
 
   const films = useMemo(() => (data ? rankCmsFilms(data.films, title, year) : []), [data, title, year])
-  const film = films.find(item => item.key === filmKey) ?? films[0]
+  /** 名字对得上的候选（同档里预告片已排后）。一条都没有时不自动选中——宁可不播，也不播错片。 */
+  const matched = useMemo(() => films.find(item => cmsTitleMatch(item.name, title) > 0) ?? null, [films, title])
+  const picked = films.find(item => item.key === filmKey) ?? null
+  const film = picked ?? matched
   const line = film?.lines.find(item => item.id === lineId) ?? film?.lines[0]
   const episodes = line?.episodes ?? []
   const safeIndex = Math.min(episodeIndex, Math.max(0, episodes.length - 1))
@@ -124,7 +127,9 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
             ? '正在获取…'
             : film
               ? `${liveSources.length} 个站点 · ${film.lines.length} 条线路`
-              : ''}
+              : !loading && films.length > 0
+                ? `${films.length} 条候选 · 没有同名条目`
+                : ''}
           {!loading && (
             <button
               className="cms-refresh"
@@ -148,12 +153,28 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
         </p>
       )}
 
+      {!loading && films.length > 0 && !film && (
+        <div className="cms-unmatched">
+          <p className="cms-unmatched-note">
+            采集站里没有「{title}」这个条目，下面这些是它给的相近结果。挑一个再一起看。
+          </p>
+          <div className="cms-other-list">
+            {films.map(item => (
+              <button key={item.key} type="button" className="cms-other-item" onClick={() => pickFilm(item.key)}>
+                <span>{[item.name, item.year].filter(Boolean).join(' · ')}</span>
+                <em>{item.lines.length} 条线路</em>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {film && line && (
         <>
           {films.length > 1 && (
             <label className="cms-film-select">
               <span>条目</span>
-              <select value={film.key} onChange={event => pickFilm(event.target.value)}>
+              <select value={film.key} onChange={event => pickFilm(event.target.value)} aria-label="选择条目">
                 {films.map(item => (
                   <option key={item.key} value={item.key}>
                     {[item.name, item.year, matchLabel(item, title)].filter(Boolean).join(' · ')}
@@ -165,7 +186,7 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
 
           {isCmsTrailerName(film.name) && (
             <p className="cms-trailer-warn" role="status">
-              这条是预告片或花絮，不是正片。换个「条目」，或点下面「其他线路」看看。
+              这条是预告片，采集站还没上正片。换「条目」看看，或者过几天再来。
             </p>
           )}
 

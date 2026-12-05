@@ -40,13 +40,24 @@ export function isCmsTrailerName(name: string): boolean {
   return TRAILER_WORDS.some(word => name.includes(word))
 }
 
-/** 候选排序：完全同名 > 以片名开头 > 包含片名，其次看年份接近，最后保持接口顺序。预告片一律降权。 */
-export function rankCmsFilms(films: CmsFilm[], title: string, year?: number): CmsFilm[] {
+/**
+ * 候选和片名的契合度：3 完全同名、2 以片名开头、1 包含片名、0 完全无关。
+ *
+ * 0 很重要：采集站在查不到时也会硬塞 12 条别的片（查「沙丘3」返回《花儿与少年第三季》），
+ * 详情页拿它当默选项等于让用户一点就播错片，所以 0 分候选一律不自动选中。
+ */
+export function cmsTitleMatch(filmName: string, title: string): number {
+  const name = normalizeCmsName(filmName)
   const target = normalizeCmsName(title)
+  if (!target) return 0
+  return name === target ? 3 : name.startsWith(target) ? 2 : name.includes(target) ? 1 : 0
+}
+
+/** 候选排序：完全同名 > 以片名开头 > 包含片名，其次看年份接近，最后保持接口顺序。预告片一律在同档内降权。 */
+export function rankCmsFilms(films: CmsFilm[], title: string, year?: number): CmsFilm[] {
   return films
     .map((film, index) => {
-      const name = normalizeCmsName(film.name)
-      const strength = name === target ? 3 : name.startsWith(target) ? 2 : name.includes(target) ? 1 : 0
+      const strength = cmsTitleMatch(film.name, title)
       const releaseYear = Number(film.year) || 0
       const distance = year && releaseYear ? Math.abs(releaseYear - year) : 9999
       const trailer = isCmsTrailerName(film.name)
