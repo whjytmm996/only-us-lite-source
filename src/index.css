@@ -9848,3 +9848,123 @@ body.is-room .shell-room {
   }
 }
 
+
+/* ============ v1.3.4 首页节奏：hero 收一档，首屏让出半行海报 ============ */
+
+/* 之前 hero 吃掉 74% 首屏，热门只能露出 82px 的海报头顶，看着像被裁坏的图。
+   收到约 60% 视口：文字块仍是整页最重的一块，但下方能站住半行海报。 */
+.hero {
+  height: clamp(420px, calc(100vh - 356px), 620px);
+}
+
+.hero-inner {
+  padding: clamp(96px, 11vh, 118px) 0 44px;
+}
+
+/* 大字重再进一档，字距压得更紧；行高 0.95 让两行中文片名更像标题而不是段落。 */
+.hero-title {
+  font-size: clamp(46px, 5.9vw, 96px);
+  letter-spacing: -0.042em;
+  line-height: 0.95;
+}
+
+.hero-actions {
+  margin-top: 20px;
+}
+
+/* 热门区与页脚的间距一起收，节奏跟 hero 同步。 */
+.catalog-trending {
+  margin-top: 22px;
+}
+
+.catalog-grid.is-rail {
+  gap: 22px 16px;
+  margin-top: 16px;
+}
+
+/* 卡片略窄一档：一屏从 6.3 张到 6.5 张，右侧仍断在半张上做「可滑」暗示。 */
+.catalog-grid.is-rail .catalog-card {
+  flex: 0 0 clamp(156px, 15.4%, 226px);
+}
+
+@media (max-width: 640px) {
+  .hero {
+    height: min(62vh, 512px);
+    min-height: 368px;
+  }
+
+  .hero-inner {
+    padding: 84px 0 28px;
+  }
+
+  .catalog-trending {
+    margin-top: 18px;
+  }
+
+  .catalog-grid.is-rail {
+    margin-top: 12px;
+  }
+}
+
+/* 固定高度在窄高比笔记本（1366×768）配长片名时会顶到导航下面，所以整个 hero 改自适应：
+   hero-inner 原本靠 height:100% 顶住底边，现在显式给容器一个底锚，
+   内容再高就整块往上长，绝不把片名顶进导航底下。 */
+.hero {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: auto;
+  min-height: clamp(420px, calc(100vh - 356px), 620px);
+}
+
+.hero-inner {
+  height: auto;
+}
+
+@media (max-width: 640px) {
+  .hero {
+    height: auto;
+    min-height: min(62vh, 512px);
+  }
+}
+
+/* 圆点原来的热区 ::before inset -18px -12px 比 8px 的间距还宽，
+   相邻两颗的命中区互相盖住——点第 3 颗会切到第 4 颗（实测被 Playwright 抓到）。
+   横向只外扩 3px（间距 8px 的一半以内），纵向保留 16px 的拇指容错。 */
+.hero-dot::before {
+  inset: -16px -3px;
+}
+
+/* 有「看过 / 已保存」的老用户：这一条原来 269px 高，把热门整块顶出了首屏。
+   缩略图比例不动（16:9 是最好的辨识），只收标题层级与外边距——它仍排在最前，
+   但不再是和「热门电影」抢同一个重量的第二个主标题。 */
+.home-library {
+  margin-top: 20px;
+}
+
+.home-library .section-head h2 {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.home-library .section-note {
+  font-size: 12.5px;
+}
+
+.home-library .continue-grid {
+  margin-top: 14px;
+}
+
+.home-library .continue-card {
+  flex: 0 0 clamp(208px, 19%, 300px);
+}
+
+@media (max-width: 640px) {
+  .home-library {
+    margin-top: 16px;
+  }
+
+  .home-library .section-head h2 {
+    font-size: 18px;
+  }
+}
