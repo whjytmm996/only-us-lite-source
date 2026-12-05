@@ -1378,16 +1378,16 @@ function App() {
             films={films}
             onPlay={startFilm}
             onSaveFilm={upsertFilm}
+            recentCount={savedFilms.length}
             librarySlot={savedFilms.length > 0 ? (
-              <section className="continue-strip home-recent home-library" aria-label="看过与已保存">
-                <div className="section-head">
-                  <div>
-                    <span className="kicker">看过 · 已保存</span>
-                    <h2>看过的片，直接重开</h2>
-                  </div>
-                  <span className="section-note">{savedFilms.length} 部 · {cloudSession ? '直链已在本机与云端，不用再输入' : '直链已在本机，不用再输入'}</span>
+              <section className="recent-strip" id="recent" aria-label="继续看">
+                <div className="recent-strip-head">
+                  <h2>继续看</h2>
+                  <span>
+                    {savedFilms.length} 部 · 直链在本机{cloudSession ? '与云端' : ''}
+                  </span>
                 </div>
-                <div className="continue-grid">
+                <div className="recent-rail">
                   {savedFilms.map(film => {
                     const saved = progressByFilmAll.get(film.id)
                     return (

@@ -36,7 +36,10 @@ type Props = {
   films: Film[]
   onPlay: (film: Film, source?: PlaybackSource) => void
   onSaveFilm: (film: Film) => Promise<Film>
-  librarySlot?: ReactNode}
+  librarySlot?: ReactNode
+  /** 看过/已保存的片数，只用于在海报区头部给一个「继续看」跳转入口。 */
+  recentCount?: number
+}
 
 type SearchMode = 'idle' | 'loading' | 'remote' | 'local'
 
@@ -261,15 +264,20 @@ function HeroCarousel({ items, onOpen }: { items: CatalogFilm[]; onOpen: (item: 
 
 function CatalogResultCard({
   item,
+  index = 0,
   onOpen,
 }: {
   item: CatalogFilm
+  index?: number
   onOpen: (trigger?: HTMLButtonElement) => void
 }) {
   const local = item.localSources && item.localSources.length > 0
   const [posterBroken, setPosterBroken] = useState(false)
   return (
-    <article className={`catalog-card${local ? ' has-source' : ''}`}>
+    <article
+      className={`catalog-card${local ? ' has-source' : ''}`}
+      style={{ ['--i' as string]: Math.min(index, 11) }}
+    >
       <button
         className="catalog-cover catalog-open"
         type="button"
@@ -723,7 +731,7 @@ function CatalogDetailModal({
 // 首页分类：「全部」回到周热门，其余走 TMDB discover；标签必须命中后端白名单类型名。
 const GENRE_TAGS = ['全部', '动作', '喜剧', '科幻', '剧情', '爱情', '悬疑', '动画', '奇幻', '冒险']
 
-export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props) {
+export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCount = 0 }: Props) {
   const [query, setQuery] = useState('')
   const [submitted, setSubmitted] = useState('')
   const [mode, setMode] = useState<SearchMode>('idle')
@@ -821,6 +829,12 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
 
   const selectGenre = async (genre: string) => {
     if (genre === activeGenre) return
+    // 换类型后卡片数会变，页面高度骤缩会把视线甩走；先把海报区锚在视口上沿再换
+    const anchor = document.querySelector('.catalog-trending')
+    if (anchor) {
+      const top = anchor.getBoundingClientRect().top + window.scrollY - 96
+      if (window.scrollY > top + 40) window.scrollTo({ top, behavior: 'smooth' })
+    }
     setActiveGenre(genre)
     setCatalogExpanded(false)
     if (genre === '全部') return
@@ -1102,9 +1116,23 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
         </div>
       </div>
 
-      {error && <p className={`discover-error${mode === 'local' ? ' is-warning' : ''}`}>{error}</p>}
+      {mode === 'idle' && (
+        <div className="genre-chips" role="group" aria-label="影片类型">
+          {GENRE_TAGS.map(tag => (
+            <button
+              key={tag}
+              type="button"
+              className={`genre-chip${activeGenre === tag ? ' is-active' : ''}`}
+              aria-pressed={activeGenre === tag}
+              onClick={() => void selectGenre(tag)}
+            >
+              {tag}
+            </button>
+          ))}
+        </div>
+      )}
 
-      {mode === 'idle' && librarySlot}
+      {error && <p className={`discover-error${mode === 'local' ? ' is-warning' : ''}`}>{error}</p>}
 
       {mode === 'loading' && (
         <div className="catalog-section catalog-search-loading" role="status" aria-live="polite">
@@ -1134,36 +1162,23 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
         <LocalFilmGrid films={localResults} onPlay={onPlay} title="本机片库先给你" />
       )}
 
-      {mode === 'idle' && (
-        <div className="genre-chips" role="group" aria-label="影片类型">
-          {GENRE_TAGS.map(tag => (
-            <button
-              key={tag}
-              type="button"
-              className={`genre-chip${activeGenre === tag ? ' is-active' : ''}`}
-              aria-pressed={activeGenre === tag}
-              onClick={() => void selectGenre(tag)}
-            >
-              {tag}
-            </button>
-          ))}
-        </div>
-      )}
-
       {(mode === 'idle' || searchEmpty) && railItems.length > 0 && (
         <div className="catalog-section catalog-trending" id="catalog-trending">
           <div className="catalog-trending-head">
             <div className="catalog-trending-title">
               <h3>{isAllGenre ? '热门电影' : `「${activeGenre}」电影`}</h3>
-              <p>
-                {searchEmpty
-                  ? '没搜到，就从热门里挑一部。'
-                  : isAllGenre
-                    ? '最近大家都在看的，点开选个片源就能一起看。'
-                    : `按「${activeGenre}」挑出来的片，点开选个片源就能一起看。`}
-              </p>
+              {searchEmpty && <p>没搜到，就从热门里挑一部。</p>}
             </div>
             <div className="catalog-trending-actions">
+              {recentCount > 0 && (
+                <button
+                  className="catalog-recent-link"
+                  type="button"
+                  onClick={() => document.getElementById('recent')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                >
+                  继续看 {recentCount}
+                </button>
+              )}
               <span>
                 {!isAllGenre && discoverLoading
                   ? '加载中'
@@ -1183,11 +1198,15 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
               )}
             </div>
           </div>
-          <div className={catalogExpanded ? 'catalog-grid' : 'catalog-grid is-rail'}>
-            {railItems.map(item => (
+          <div
+            key={isAllGenre ? 'all' : activeGenre}
+            className={catalogExpanded ? 'catalog-grid' : 'catalog-grid is-rail'}
+          >
+            {railItems.map((item, index) => (
               <CatalogResultCard
                 key={item.id}
                 item={item}
+                index={index}
                 onOpen={trigger => void openDetail(item, trigger)}
               />
             ))}
@@ -1226,6 +1245,9 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
         <p className="discover-error is-warning">{trendingError}</p>
       )}
 
+      {/* 继续看放到海报墙之后：首屏纯给 hero、类型和海报，历史只当第二屏的快捷入口。 */}
+      {mode === 'idle' && librarySlot}
+
       {searchEmpty && (
         <div className="discover-empty" role="status">
           <strong>没有找到「{submitted}」</strong>
@@ -1235,10 +1257,11 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
 
       {mode === 'remote' && results.length > 0 && (
         <div className="catalog-grid">
-          {results.map(item => (
+          {results.map((item, index) => (
             <CatalogResultCard
               key={item.id}
               item={item}
+              index={index}
               onOpen={trigger => void openDetail(item, trigger)}
             />
           ))}

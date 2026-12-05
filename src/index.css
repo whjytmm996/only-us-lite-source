@@ -10096,3 +10096,215 @@ body.is-room .shell-room {
   .genre-chips { gap: 7px; }
   .genre-chip { height: 32px; padding: 0 13px; font-size: 12.5px; }
 }
+
+/* ===== v1.3.7 首页视觉节奏：继续看收纳成一行 + 模块入场与悬停动效 ===== */
+
+/* 1) 继续看：从 269px 的大块压成 96px 一行横滑，收在海报墙之后，首屏整片交给海报 */
+.recent-strip {
+  margin: 30px 0 0;
+  padding-top: 22px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  animation: ou-rise 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: 0.16s;
+}
+
+/* 海报区头部的「继续看 N」跳转，不占额外高度 */
+.catalog-recent-link {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(244, 246, 251, 0.86);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.catalog-recent-link:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.09);
+  color: #fff;
+}
+
+.catalog-recent-link:active {
+  transform: scale(0.97);
+}
+
+.recent-strip-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.recent-strip-head h2 {
+  margin: 0;
+  color: #f4f6fb;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.recent-strip-head span {
+  color: rgba(255, 255, 255, 0.3);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.recent-rail {
+  display: flex;
+  gap: 10px;
+  padding-bottom: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.recent-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.recent-rail .continue-card {
+  flex: 0 0 208px;
+  scroll-snap-align: start;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.032);
+  transition: background 0.2s ease, border-color 0.2s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.recent-rail .continue-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.recent-rail .continue-cover {
+  border-radius: 9px;
+}
+
+/* 2) 首屏入场：hero 先到，工具栏、类型、继续看、海报依次浮起 */
+@keyframes ou-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.discover-panel .hero {
+  animation: ou-hero-in 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes ou-hero-in {
+  from {
+    opacity: 0;
+    transform: scale(1.02);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.discover-panel .hero-inner > * {
+  animation: ou-rise 0.62s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.discover-panel .hero-inner > *:nth-child(1) { animation-delay: 0.18s; }
+.discover-panel .hero-inner > *:nth-child(2) { animation-delay: 0.26s; }
+
+.discover-toolbar {
+  animation: ou-rise 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: 0.08s;
+}
+
+.genre-chips {
+  animation: ou-rise 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: 0.12s;
+}
+
+.catalog-trending {
+  animation: ou-rise 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: 0.2s;
+}
+
+/* 3) 海报逐张错开进场：--i 由组件给，最多 12 张排延时，后面的一起进 */
+.catalog-grid .catalog-card {
+  animation: ou-card-in 0.62s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(0.1s + var(--i, 0) * 42ms);
+}
+
+@keyframes ou-card-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 4) 悬停再给一点反馈：整卡抬、封面微推、光晕收紧 */
+.catalog-card:hover .catalog-cover.catalog-open {
+  transform: translateY(-6px);
+  box-shadow: 0 26px 54px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+.catalog-card:hover .catalog-cover.catalog-open img {
+  transform: scale(1.045);
+}
+
+.catalog-card:hover .catalog-cover-shade {
+  opacity: 1;
+}
+
+.catalog-card:hover .catalog-cover-cta {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* 5) 分类 chip 按压有物理反馈，切换时不生硬 */
+.genre-chip {
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.genre-chip:active {
+  transform: scale(0.96);
+}
+
+/* 6) 手机：继续看卡片收窄，一行能露出下一张的边 */
+@media (max-width: 640px) {
+  .recent-strip { margin: 26px 0 0; padding-top: 18px; }
+  .recent-rail .continue-card { flex: 0 0 178px; }
+  .recent-rail .continue-cover { width: 62px; height: 40px; }
+  .catalog-card:hover .catalog-cover.catalog-open { transform: none; }
+  .catalog-recent-link { height: 28px; padding: 0 10px; font-size: 11.5px; }
+  /* 手机一行放不下「继续看 + 20 部 + 全部」，砍掉数量这一项 */
+  .catalog-trending-actions > span { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recent-strip,
+  .discover-panel .hero,
+  .discover-panel .hero-inner > *,
+  .discover-toolbar,
+  .genre-chips,
+  .catalog-trending,
+  .catalog-grid .catalog-card {
+    animation: none !important;
+  }
+  .catalog-card:hover .catalog-cover.catalog-open,
+  .catalog-card:hover .catalog-cover.catalog-open img,
+  .recent-rail .continue-card:hover {
+    transform: none;
+  }
+}
