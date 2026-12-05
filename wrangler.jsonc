@@ -7,7 +7,7 @@
     {
       "binding": "ROOM_DB",
       "database_name": "only-us-rooms-apac",
-      "database_id": "<YOUR_D1_DATABASE_ID>"
+      "database_id": "272764fc-005e-41c7-bae7-179d56ffd39b"
     }
   ],
   "durable_objects": {

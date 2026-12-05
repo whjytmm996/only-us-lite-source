@@ -4,6 +4,7 @@ import { castHls, ensureGoogleCast, watchCastState } from '../lib/cast'
 import { getSetting, saveSetting } from '../lib/db'
 import type { FilmSource } from '../lib/library'
 import type { ReactionKind, ReactionPayload, RoomState, SyncEvent } from '../lib/types'
+import type { PartnerView } from '../lib/use-room'
 
 const AUDIO_PREF_KEY = 'player.audio.v1'
 const SEEK_STEP_SECONDS = 5
@@ -118,13 +119,23 @@ type PlayerProps = {
   sources?: FilmSource[]
   partnerReaction?: ReactionPayload | null
   partnerBuffering?: boolean
+  /** TA 的在场视图：时间与接收时刻，用来在进度条上画出 TA 的位置。 */
+  partnerView?: PartnerView | null
   onReaction?: (reaction: ReactionPayload) => void
   onEvent: (event: SyncEvent, time: number, paused: boolean, playbackRate?: number) => void
   onLocalTime?: (time: number, duration: number) => void
   onHealth?: (health: SourceHealth) => void
   onDiagnostic?: (diagnostic: Diagnostic & { sourceId: string }) => void
   onLocalSourceChange?: (sourceId: string) => void
-  onPresence?: (patch: { ready?: boolean; buffering?: boolean; filmId?: string; sourceId?: string }) => void
+  onPresence?: (patch: {
+    ready?: boolean
+    buffering?: boolean
+    filmId?: string
+    sourceId?: string
+    time?: number
+    duration?: number
+    playing?: boolean
+  }) => void
 }
 
 type HlsErrorData = {
@@ -292,6 +303,7 @@ export function Player({
   sources = [],
   partnerReaction = null,
   partnerBuffering = false,
+  partnerView = null,
   onReaction,
   onEvent,
   onLocalTime,
@@ -420,6 +432,32 @@ export function Player({
     onPresenceRef.current = onPresence
     onReactionRef.current = onReaction
   }, [onEvent, onLocalTime, onHealth, onDiagnostic, onLocalSourceChange, onPresence, onReaction])
+
+  // 位置心跳：每 ~1 秒把真实 currentTime 广播出去，TA 的进度点才能跟上。
+  // 只上实时通道（不写库），所以频率压到 1.1s；暂停/拖动/起播时强制立刻发一帧。
+  const presenceAtRef = useRef(0)
+  const reportPosition = (force = false) => {
+    const video = videoRef.current
+    if (!video) return
+    const now = Date.now()
+    if (!force && now - presenceAtRef.current < 1100) return
+    const total = video.duration
+    if (!Number.isFinite(total) || total <= 0) return
+    presenceAtRef.current = now
+    // 只带位置三件套：filmId / sourceId 变化另有事件负责，避免心跳被当成“换片”而写库。
+    onPresenceRef.current?.({
+      time: Math.round(video.currentTime * 10) / 10,
+      duration: Math.round(total * 10) / 10,
+      playing: !video.paused,
+    })
+  }
+
+  // 1 秒一次的本地时钟：只用来判断 TA 的位置是否失效（渲染期不碰 Date.now）。
+  const [nowTs, setNowTs] = useState(0)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTs(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   // 音量 / 静音是纯本机偏好：存 IndexedDB 的 settings 表，刷新、换片后保持。
   useEffect(() => {
@@ -1355,6 +1393,7 @@ export function Player({
     setScrubbing(null)
     onLocalTimeRef.current?.(video.currentTime, video.duration)
     emit('seek', video.currentTime, video.paused, true)
+    reportPosition(true)
   }
 
   const handleTimeUpdate = () => {
@@ -1365,6 +1404,7 @@ export function Player({
     lastTimeUiRef.current = video.currentTime
     onLocalTimeRef.current?.(video.currentTime, video.duration)
     setCurrentTime(video.currentTime)
+    reportPosition()
   }
 
   const toggleMute = () => {
@@ -1576,6 +1616,24 @@ export function Player({
   const isLive = !Number.isFinite(duration)
   const sourceCount = Math.max(sources.length, 1)
 
+  // TA 的位置：只用收到的绝对值 + CSS 过渡补间（不猜、不外推）。
+  // 失效只对“TA 在播却没消息”生效——暂停时位置本来就不变，点不该消失。
+  const partnerMark = (() => {
+    if (isLive || !partnerView) return null
+    const raw = partnerView.time
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return null
+    if (partnerView.filmId && state.filmId && partnerView.filmId !== state.filmId) return null
+    const total = duration > 0 ? duration : Number(partnerView.duration) || 0
+    if (!(total > 0)) return null
+    if (partnerView.playing !== false && nowTs > 0 && nowTs - partnerView.receivedAt > 12000) return null
+    const clamped = Math.min(Math.max(raw, 0), total)
+    return {
+      ratio: clamped / total,
+      label: formatTime(clamped),
+      paused: partnerView.playing === false,
+    }
+  })()
+
   return (
     <div
       className={`player-shell${isEmpty ? ' is-empty' : ''}${!controlsVisible && !isEmpty ? ' is-controls-hidden' : ''}`}
@@ -1592,8 +1650,14 @@ export function Player({
         preload="metadata"
         poster={poster}
         onLoadedMetadata={handleLoadedMetadata}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
+        onPlay={() => {
+          setPlaying(true)
+          reportPosition(true)
+        }}
+        onPause={() => {
+          setPlaying(false)
+          reportPosition(true)
+        }}
         onWaiting={() => {
           setBuffering(true)
           onPresenceRef.current?.({
@@ -1750,24 +1814,34 @@ export function Player({
         <div className={`player-controls${controlsVisible ? ' is-visible' : ''}`}>
           {!isLive && (
             <div className="player-scrub">
-              <input
-                className="seek-bar"
-                type="range"
-                min={0}
-                max={Math.max(duration, 0.1)}
-                step={0.1}
-                value={Math.min(progress, Math.max(duration, 0.1))}
-                style={{ '--p': `${duration > 0 ? Math.min(100, Math.max(0, (progress / duration) * 100)) : 0}%` } as CSSProperties}
-                onChange={event => {
-                  const value = Number(event.target.value)
-                  setScrubbing(value)
-                  if (videoRef.current) videoRef.current.currentTime = value
-                }}
-                onPointerUp={commitSeek}
-                onKeyUp={commitSeek}
-                onTouchEnd={commitSeek}
-                aria-label="播放进度"
-              />
+              <div className="scrub-inner">
+                <input
+                  className="seek-bar"
+                  type="range"
+                  min={0}
+                  max={Math.max(duration, 0.1)}
+                  step={0.1}
+                  value={Math.min(progress, Math.max(duration, 0.1))}
+                  style={{ '--p': `${duration > 0 ? Math.min(100, Math.max(0, (progress / duration) * 100)) : 0}%` } as CSSProperties}
+                  onChange={event => {
+                    const value = Number(event.target.value)
+                    setScrubbing(value)
+                    if (videoRef.current) videoRef.current.currentTime = value
+                  }}
+                  onPointerUp={commitSeek}
+                  onKeyUp={commitSeek}
+                  onTouchEnd={commitSeek}
+                  aria-label="播放进度"
+                />
+                {partnerMark && (
+                  <span
+                    className={`peer-dot${partnerMark.paused ? ' is-paused' : ''}`}
+                    style={{ '--peer': partnerMark.ratio } as CSSProperties}
+                    title={`TA 在 ${partnerMark.label}`}
+                    aria-label={`TA 在 ${partnerMark.label}`}
+                  />
+                )}
+              </div>
             </div>
           )}
 

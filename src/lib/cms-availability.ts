@@ -32,7 +32,15 @@ export function normalizeCmsName(value: string): string {
   return value.toLowerCase().replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）[\]【】_/|]+/g, '')
 }
 
-/** 候选排序：完全同名 > 以片名开头 > 包含片名，其次看年份接近，最后保持接口顺序。 */
+// 采集站常把「预告 / 花絮 / 特辑 / 解说 / 片段」当成同名条目，名字还以正片开头，
+// 于是排序时压过真片——用户点《沙丘3》结果播了预告片。这里显式识别并降权。
+const TRAILER_WORDS = ['预告', '花絮', '特辑', '彩蛋', '解说', '片段', '抢先看', '幕后']
+
+export function isCmsTrailerName(name: string): boolean {
+  return TRAILER_WORDS.some(word => name.includes(word))
+}
+
+/** 候选排序：完全同名 > 以片名开头 > 包含片名，其次看年份接近，最后保持接口顺序。预告片一律降权。 */
 export function rankCmsFilms(films: CmsFilm[], title: string, year?: number): CmsFilm[] {
   const target = normalizeCmsName(title)
   return films
@@ -41,8 +49,16 @@ export function rankCmsFilms(films: CmsFilm[], title: string, year?: number): Cm
       const strength = name === target ? 3 : name.startsWith(target) ? 2 : name.includes(target) ? 1 : 0
       const releaseYear = Number(film.year) || 0
       const distance = year && releaseYear ? Math.abs(releaseYear - year) : 9999
-      return { film, strength, distance, index }
+      const trailer = isCmsTrailerName(film.name)
+      return { film, strength, distance, index, trailer }
     })
-    .sort((a, b) => b.strength - a.strength || a.distance - b.distance || a.index - b.index)
+    .sort(
+      (a, b) =>
+        // 先比片名契合度，只在同等契合时把预告片排到后面——不能因为「不是预告片」就让无关片顶上来。
+        b.strength - a.strength ||
+        Number(a.trailer) - Number(b.trailer) ||
+        a.distance - b.distance ||
+        a.index - b.index,
+    )
     .map(item => item.film)
 }

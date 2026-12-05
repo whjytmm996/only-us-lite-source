@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Player } from './components/Player'
 import { SourceManager } from './components/SourceManager'
 import { DiscoverPanel } from './components/DiscoverPanel'
@@ -57,9 +57,24 @@ import {
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
+/**
+ * 随机字节。crypto.getRandomValues 只在安全上下文（https / localhost）里存在，
+ * 局域网 IP、应用内浏览器、部分电视与车机 WebView 上会是 undefined——
+ * 没有兜底的话建房会直接抛错，用户点「创建房间」毫无反应。
+ */
+function randomBytes(length: number): Uint8Array {
+  const bytes = new Uint8Array(length)
+  const webCrypto = globalThis.crypto
+  if (webCrypto && typeof webCrypto.getRandomValues === 'function') {
+    webCrypto.getRandomValues(bytes)
+    return bytes
+  }
+  for (let index = 0; index < length; index += 1) bytes[index] = Math.floor(Math.random() * 256)
+  return bytes
+}
+
 function makeCode(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(6))
-  return Array.from(bytes, byte => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join('')
+  return Array.from(randomBytes(6), byte => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join('')
 }
 
 function normalizeCode(value: string): string {
@@ -69,9 +84,59 @@ function normalizeCode(value: string): string {
     .slice(0, 6)
 }
 
-function copyText(text: string): Promise<void> {
-  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text)
-  return Promise.reject(new Error('clipboard unavailable'))
+/**
+ * execCommand('copy') 兜底。异步剪贴板在下面这些环境里会 reject 甚至不存在：
+ * 应用内浏览器（微信 / QQ / 钉钉）、非安全上下文、iframe 未授权 clipboard-write、
+ * 页面失焦、用户拒绝剪贴板权限。这些场景下只有老接口还能真的把链接写进剪贴板。
+ */
+function legacyCopy(text: string): boolean {
+  if (typeof document === 'undefined') return false
+  let area: HTMLTextAreaElement | null = null
+  const selection = document.getSelection()
+  const savedRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null
+  try {
+    area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.setAttribute('aria-hidden', 'true')
+    // 必须在视口内可聚焦，但又要完全看不见：固定定位到屏幕外 + 透明。
+    area.style.position = 'fixed'
+    area.style.top = '0'
+    area.style.left = '-9999px'
+    area.style.opacity = '0'
+    area.style.fontSize = '16px'
+    document.body.appendChild(area)
+    area.focus({ preventScroll: true })
+    area.select()
+    area.setSelectionRange(0, text.length)
+    const ok = document.execCommand('copy')
+    return Boolean(ok)
+  } catch {
+    return false
+  } finally {
+    if (area?.parentNode) area.parentNode.removeChild(area)
+    if (savedRange && selection) {
+      selection.removeAllRanges()
+      selection.addRange(savedRange)
+    }
+  }
+}
+
+/**
+ * 复制文本：异步剪贴板 → execCommand → 抛错（由调用方展示可手动复制的链接）。
+ * 绝不静默失败：拿不到链接时用户必须看得到链接本身。
+ */
+async function copyText(text: string): Promise<void> {
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch {
+      /* 权限被拒 / 页面失焦 / iframe 策略禁止：继续走老接口 */
+    }
+  }
+  if (legacyCopy(text)) return
+  throw new Error('copy unavailable')
 }
 
 function makeSourceId(): string {
@@ -158,9 +223,11 @@ function App() {
 
   // 邀请链接直接进房：?room=CODE 已携带房码，不再让用户多点一次“加入”。
   // /admin 路径进后台控制台（owner 专用，不在主导航暴露）。
+  // /m/:id 是详情深链：它带 ?room= 时也要先看片，房码留在 state 里，点「和 TA 一起看」再进房。
   const isAdminPath = window.location.pathname.replace(/\/+$/, '') === '/admin'
+  const isDetailPath = /^\/m\//.test(window.location.pathname)
   const [view, setView] = useState<'landing' | 'room' | 'admin'>(
-    isAdminPath ? 'admin' : initialCode.length === 6 ? 'room' : 'landing',
+    isAdminPath ? 'admin' : !isDetailPath && initialCode.length === 6 ? 'room' : 'landing',
   )
   const [code, setCode] = useState(initialCode)
   const [codeInput, setCodeInput] = useState(initialCode)
@@ -173,7 +240,12 @@ function App() {
   const [sourceError, setSourceError] = useState('')
   const [sourceNotice, setSourceNotice] = useState('')
   const [importText, setImportText] = useState('')
-  const [copied, setCopied] = useState(false)
+  // 房码胶囊和「分享」是两个独立入口，共用同一个布尔值会互相把「已复制」状态串过去。
+  const [copied, setCopied] = useState<'' | 'pill' | 'share'>('')
+  // 自动复制失败时，把链接摊开让用户手动复制——不能点了没反应。
+  const [inviteFallback, setInviteFallback] = useState('')
+  // 空房间里「复制房码」是独立动作：只发改 6 位码，不发长链接。
+  const [copiedCode, setCopiedCode] = useState(false)
   const [localSourceId, setLocalSourceId] = useState('')
   const [progress, setProgress] = useState<PlaybackProgress[]>([])
   const [pendingStart, setPendingStart] = useState<{ film: Film; source?: FilmSource; time: number } | null>(null)
@@ -584,7 +656,7 @@ function App() {
       })
   }
 
-  const enterRoom = (nextCode: string): boolean => {
+  const enterRoom = (nextCode: string, push = true): boolean => {
     const normalized = normalizeCode(nextCode)
     if (normalized.length !== 6) {
       setCodeError('房码是 6 位字母或数字')
@@ -593,7 +665,9 @@ function App() {
     setCodeError('')
     setCode(normalized)
     setView('room')
-    window.history.replaceState({}, '', `${window.location.pathname}?room=${normalized}`)
+    // pushState 让返回键回到首页，而不是直接退出站点；从等待页挑片回房时用 replace，避免堆历史。
+    if (push) window.history.pushState({ room: normalized }, '', `${window.location.pathname}?room=${normalized}`)
+    else window.history.replaceState({ room: normalized }, '', `${window.location.pathname}?room=${normalized}`)
     // 从首页热点区点进来时页面还停在原来的滚动位置，会把播放页画面顶上裁掉一截。
     window.scrollTo(0, 0)
     return true
@@ -605,13 +679,16 @@ function App() {
     enterRoom(nextCode)
   }
 
-  const leaveRoom = () => {
+  // 只清页面态、不碰 history——浏览器返回键由 popstate 调用，不能再 replaceState 一次。
+  const resetRoomState = () => {
     if (active) {
       persistProgress(active.id, playingSourceId || activeSource?.id, playerTimeRef.current, playerDurationRef.current, true)
     }
     setView('landing')
     setPendingStart(null)
-    setCopied(false)
+    setCopied('')
+    setCopiedCode(false)
+    setInviteFallback('')
     setCustomUrl('')
     setUrlError('')
     setSourceError('')
@@ -620,21 +697,94 @@ function App() {
     setLocalSourceId('')
     setCodeError('')
     setSettingsOpen(false)
+    window.scrollTo(0, 0)
+  }
+
+  const leaveRoom = () => {
+    resetRoomState()
+    window.history.replaceState({}, '', window.location.pathname)
+  }
+
+  // 「先去挑片」：人回首页浏览，房码留着——挑完片回到同一个房，不新开一个把对方丢在空房。
+  const browseForFilm = () => {
+    setView('landing')
     window.history.replaceState({}, '', window.location.pathname)
     window.scrollTo(0, 0)
   }
 
-  const inviteLink = `${window.location.origin}${window.location.pathname}?room=${code}`
+  // 返回键/手势：URL 不再带 room 就退回首页，别把人困在房间里或直接退出站点。
+  useEffect(() => {
+    const onPopState = () => {
+      const roomParam = new URLSearchParams(window.location.search).get('room')
+      if (!roomParam) resetRoomState()
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, active?.id])
 
-  const copyInvite = async () => {
+  const inviteLink = `${window.location.origin}${window.location.pathname}?room=${code}`
+  const copiedTimerRef = useRef<number | undefined>(undefined)
+  const fallbackInputRef = useRef<HTMLInputElement>(null)
+
+  const copyInvite = async (target: 'pill' | 'share') => {
+    // 房码还没生成时不要复制一条 ?room= 空链接出去。
+    if (normalizeCode(code).length !== 6) {
+      setCopied('')
+      setInviteFallback('')
+      setCodeError('房码还没生成，请重新创建房间')
+      return
+    }
     try {
       await copyText(inviteLink)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
+      window.clearTimeout(copiedTimerRef.current)
+      setCopied(target)
+      setInviteFallback('')
+      setCodeError('')
+      copiedTimerRef.current = window.setTimeout(() => setCopied(''), 1800)
     } catch {
-      setCopied(false)
+      // 自动复制被拦下时给出可见出口：把链接摊开、自动全选，用户长按即可复制。
+      setCopied('')
+      setInviteFallback(inviteLink)
     }
   }
+
+  useEffect(() => () => window.clearTimeout(copiedTimerRef.current), [])
+
+  const codeTimerRef = useRef<number | undefined>(undefined)
+
+  // 只复制 6 位房码：念给对方 / 贴进输入框，比整条链接更适合口播。
+  const copyCode = async () => {
+    const normalized = normalizeCode(code)
+    if (normalized.length !== 6) {
+      setCodeError('房码还没生成，请重新创建房间')
+      return
+    }
+    try {
+      await copyText(normalized)
+      window.clearTimeout(codeTimerRef.current)
+      setCopiedCode(true)
+      setCodeError('')
+      codeTimerRef.current = window.setTimeout(() => setCopiedCode(false), 1800)
+    } catch {
+      setCodeError('复制不了，直接把这 6 位念给对方吧')
+    }
+  }
+
+  useEffect(() => () => window.clearTimeout(codeTimerRef.current), [])
+
+  useEffect(() => {
+    if (!inviteFallback) return
+    const input = fallbackInputRef.current
+    input?.focus({ preventScroll: true })
+    input?.select()
+    // 浮层必须能关掉，否则复制一直失败时它会永久压住播放器。
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setInviteFallback('')
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [inviteFallback])
 
   const upsertFilm = async (input: Film): Promise<Film> => {
     const saved = await saveFilm(input)
@@ -824,7 +974,9 @@ function App() {
       return
     }
     setPendingStart({ film, time })
-    createRoom()
+    // 从空房间跳去挑片时房码还在——回到同一个房，别新开一个把对方留在空房。
+    if (normalizeCode(code).length === 6) enterRoom(code, false)
+    else createRoom()
   }
 
   // 首页点内置影片：建房间后自动加载这一部（原来只建房间、不选片）。
@@ -835,7 +987,8 @@ function App() {
       return
     }
     setPendingStart({ film, source, time: resumeTimeOf(film.id) })
-    createRoom()
+    if (normalizeCode(code).length === 6) enterRoom(code, false)
+    else createRoom()
   }
 
   useEffect(() => {
@@ -1280,12 +1433,12 @@ function App() {
             <button
               className="room-code"
               type="button"
-              onClick={() => void copyInvite()}
+              onClick={() => void copyInvite('pill')}
               title="点击复制邀请链接"
             >
               <span>房码</span>
               <strong>{code}</strong>
-              <em>{copied ? '已复制' : '复制链接'}</em>
+              <em>{copied === 'pill' ? '已复制' : '复制链接'}</em>
             </button>
 
             <div className={`status-pill status-${room.status}`}>
@@ -1303,7 +1456,71 @@ function App() {
 
           {room.error && <div className="error-bar">{room.error}</div>}
 
-          <section className="room-stage" ref={roomStageRef}>
+          {inviteFallback ? (
+            <div className="invite-fallback" role="alert">
+              <span>
+                这个浏览器不允许自动写剪贴板（应用内浏览器 / 权限被拒）。链接已展开，长按或右键复制发给 TA。
+              </span>
+              <input
+                ref={fallbackInputRef}
+                value={inviteFallback}
+                readOnly
+                aria-label="邀请链接"
+                onFocus={event => event.currentTarget.select()}
+              />
+              <button type="button" onClick={() => void copyInvite('share')}>
+                再试一次
+              </button>
+              <button
+                type="button"
+                className="invite-fallback-close"
+                aria-label="关闭邀请链接提示"
+                onClick={() => setInviteFallback('')}
+              >
+                ×
+              </button>
+            </div>
+          ) : null}
+
+          <section className={`room-stage${active ? '' : ' is-waiting'}`} ref={roomStageRef}>
+            {/* 空房间是产品最关键的一屏：房码要大到能念出来，对方进来要有明确状态翻转。 */}
+            <div className="waiting">
+              <div className="waiting-inner">
+                <span className="waiting-kicker">
+                  {room.peerCount > 0 ? 'TA 已进入放映室' : '放映室已就绪 · 等一个人'}
+                </span>
+                <strong className="waiting-code">{normalizeCode(code) || '······'}</strong>
+                <p className="waiting-sub">
+                  {room.peerCount > 0
+                    ? '房间对上了。挑一部片，两边会同一秒开始，进度自动对齐。'
+                    : '把房码念给 TA，或者把链接发过去。两台设备进同一个房码，画面就同步了。'}
+                </p>
+                <div className="waiting-actions">
+                  {room.peerCount > 0 ? (
+                    <button className="waiting-primary" type="button" onClick={browseForFilm}>
+                      去挑一部片
+                    </button>
+                  ) : (
+                    <button className="waiting-primary" type="button" onClick={() => void copyInvite('share')}>
+                      {copied === 'share' ? '已复制链接' : '复制邀请链接'}
+                    </button>
+                  )}
+                  <button className="waiting-ghost" type="button" onClick={() => void copyCode()}>
+                    {copiedCode ? '已复制房码' : '复制房码'}
+                  </button>
+                  {room.peerCount > 0 ? null : (
+                    <button className="waiting-ghost" type="button" onClick={browseForFilm}>
+                      我先去挑片
+                    </button>
+                  )}
+                </div>
+                <p className="waiting-hint">
+                  {room.peerCount > 0 ? '两边都进来了，选片后自动同步' : '对方也可以在首页输入这 6 位房码进房'}
+                </p>
+                {codeError ? <p className="waiting-error">{codeError}</p> : null}
+              </div>
+            </div>
+
             <div className="room-stage-main">
               <Player
                 state={room.state}
@@ -1314,12 +1531,21 @@ function App() {
                 sources={activeSources}
                 partnerReaction={room.partnerReaction}
                 partnerBuffering={room.partnerBuffering}
+                partnerView={room.partnerView}
                 onReaction={room.sendReaction}
                 onEvent={handlePlayerEvent}
                 onHealth={health => void updateSourceHealth(health)}
                 onDiagnostic={recordDiagnostic}
                 onLocalSourceChange={setLocalSourceId}
-                onPresence={patch => void room.setPresence(patch)}
+                onPresence={patch => {
+                  // 位置心跳（只有 time/duration/playing）走实时通道，不落库。
+                  const persist =
+                    patch.ready !== undefined ||
+                    patch.buffering !== undefined ||
+                    patch.filmId !== undefined ||
+                    patch.sourceId !== undefined
+                  void room.setPresence(patch, persist ? undefined : { persist: false })
+                }}
                 onLocalTime={(time, duration) => {
                   playerTimeRef.current = time
                   playerDurationRef.current = duration
@@ -1332,6 +1558,9 @@ function App() {
               <div className="room-side-head">
                 <h1 className="stage-title">{active?.title ?? '等一部片，也等一个人'}</h1>
                 <p className="stage-meta">
+                  {typeof active?.voteAverage === 'number' && active.voteAverage > 0 ? (
+                    <span className="stage-score">TMDB {active.voteAverage.toFixed(1)}</span>
+                  ) : null}
                   {active?.year ? <span>{active.year}</span> : null}
                   {active?.genres?.length ? <span>{active.genres.slice(0, 2).join(' / ')}</span> : null}
                   <span className="stage-kicker">{active ? activeLabel : '放映室已就绪'}</span>
@@ -1372,11 +1601,11 @@ function App() {
                   </svg>
                   详情
                 </button>
-                <button className="pill-action" type="button" onClick={() => void copyInvite()}>
+                <button className="pill-action" type="button" onClick={() => void copyInvite('share')}>
                   <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
                     <path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v3.2h14V15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
-                  {copied ? '已复制' : '分享'}
+                  {copied === 'share' ? '已复制' : '分享'}
                 </button>
               </div>
 

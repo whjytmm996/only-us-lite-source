@@ -10,18 +10,14 @@ function json(body, status = 200) {
   })
 }
 
-function allowedOrigin(request, env) {
+function allowedOrigin(request) {
   const origin = request.headers.get('Origin') || ''
   if (!origin) return true
   try {
     const url = new URL(origin)
     if (url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost')) return true
     if (url.protocol !== 'https:') return false
-    const allow = String(env?.ALLOWED_ORIGIN || '')
-      .split(',')
-      .map(item => item.trim())
-      .filter(Boolean)
-    return allow.includes(url.origin)
+    return url.hostname === 'only-us-lite.pages.dev' || url.hostname.endsWith('.only-us-lite.pages.dev')
   } catch {
     return false
   }
@@ -36,7 +32,7 @@ export class RoomSocket {
   async fetch(request) {
     const url = new URL(request.url)
     if (url.pathname !== '/ws') return json({ error: 'not_found' }, 404)
-    if (!allowedOrigin(request, this.ctx.env)) return json({ error: 'origin_not_allowed' }, 403)
+    if (!allowedOrigin(request)) return json({ error: 'origin_not_allowed' }, 403)
 
     const upgrade = request.headers.get('Upgrade')
     if (upgrade !== 'websocket') return json({ error: 'upgrade_required' }, 426)

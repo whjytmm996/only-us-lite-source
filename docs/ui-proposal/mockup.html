@@ -1,0 +1,793 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>一起看 · UI 改版方案预览</title>
+<style>
+  :root {
+    --bg: #0a0a0c;
+    --surface: #141416;
+    --surface-2: #1b1b1e;
+    --line: rgba(255, 255, 255, 0.08);
+    --line-strong: rgba(255, 255, 255, 0.16);
+    --text: #f5f5f7;
+    --text-2: rgba(245, 245, 247, 0.56);
+    --text-3: rgba(245, 245, 247, 0.34);
+    --ink: #0a0a0c;
+    --hi: #4ade80;
+    --mid: #fbbf24;
+    --radius-card: 12px;
+    --radius-panel: 16px;
+    --pill: 999px;
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: #060608;
+    color: var(--text);
+    font-family: var(--font);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- 预览器外壳 ---------- */
+  .stage {
+    max-width: 1320px;
+    margin: 0 auto;
+    padding: 28px 24px 80px;
+  }
+  .stage-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 24px;
+    padding: 8px 4px 22px;
+  }
+  .stage-head h1 {
+    margin: 0;
+    font-size: 26px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+  }
+  .stage-head p {
+    margin: 6px 0 0;
+    font-size: 13px;
+    color: var(--text-2);
+  }
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tab {
+    height: 34px;
+    padding: 0 15px;
+    border: 1px solid var(--line);
+    border-radius: var(--pill);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-2);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    transition: 0.16s ease;
+  }
+  .tab:hover { color: var(--text); border-color: var(--line-strong); }
+  .tab.is-on { background: #fff; border-color: #fff; color: var(--ink); font-weight: 600; }
+
+  .frame {
+    position: relative;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: var(--bg);
+    overflow: hidden;
+    box-shadow: 0 40px 120px rgba(0, 0, 0, 0.7);
+  }
+  .screen { display: none; }
+  .screen.is-on { display: block; }
+
+  .note {
+    position: absolute;
+    z-index: 40;
+    width: max-content;
+    max-width: 272px;
+    padding: 8px 12px 8px 33px;
+    border: 1px solid rgba(120, 170, 255, 0.35);
+    border-radius: 10px;
+    background: rgba(18, 28, 46, 0.94);
+    color: #b9d0ff;
+    font-size: 11.5px;
+    line-height: 1.55;
+    backdrop-filter: blur(10px);
+  }
+  .note b { color: #fff; font-weight: 700; }
+  .note::before {
+    content: attr(data-n);
+    position: absolute;
+    left: 9px;
+    top: 9px;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #3b6fd4;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+  }
+
+  /* ---------- 公共组件 ---------- */
+  .nav {
+    position: relative;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 26px;
+    padding: 16px 34px;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 15px; }
+  .brand i {
+    display: grid; place-items: center;
+    width: 28px; height: 28px;
+    border-radius: 9px;
+    background: linear-gradient(140deg, #6b7bff, #8b5cf6);
+    font-size: 13px; font-style: normal;
+  }
+  .nav-links { display: flex; align-items: center; gap: 4px; }
+  .nav-links a {
+    padding: 7px 13px;
+    border-radius: var(--pill);
+    color: var(--text-2);
+    font-size: 13.5px;
+    text-decoration: none;
+  }
+  .nav-links a.is-on { background: rgba(255, 255, 255, 0.09); color: var(--text); font-weight: 600; }
+  .nav-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    height: 42px; padding: 0 22px;
+    border: 0; border-radius: var(--pill);
+    background: #fff; color: var(--ink);
+    flex: none;
+    font: inherit; font-size: 14.5px; font-weight: 650;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .btn.sm { height: 34px; padding: 0 15px; font-size: 13px; }
+  .btn.ghost {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+    border: 1px solid var(--line);
+  }
+  .round {
+    display: grid; place-items: center;
+    width: 42px; height: 42px;
+    border: 1px solid var(--line-strong);
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+    font: inherit; font-size: 17px;
+    cursor: pointer;
+  }
+
+  .kicker {
+    display: block;
+    color: var(--text-3);
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+  }
+
+  .rail-head {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    margin: 0 0 14px;
+  }
+  .rail-head h3 { margin: 0; font-size: 21px; font-weight: 750; letter-spacing: -0.02em; }
+  .rail-head .more { color: var(--text-2); font-size: 12.5px; text-decoration: none; }
+
+  .rail { display: flex; gap: 14px; overflow: hidden; }
+  .card { width: 152px; flex: none; }
+  .card .art {
+    position: relative;
+    aspect-ratio: 2 / 3;
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    background: var(--art, linear-gradient(160deg, #23252c, #14151a));
+  }
+  .card .art::after {
+    content: "";
+    position: absolute; inset: 0;
+    background: linear-gradient(180deg, transparent 55%, rgba(0, 0, 0, 0.55));
+  }
+  .card .score {
+    position: absolute; right: 7px; bottom: 7px; z-index: 2;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.62);
+    font-size: 11px; font-weight: 700;
+  }
+  .card .t { margin: 9px 0 0; font-size: 13.5px; font-weight: 650; }
+  .card .m { margin: 3px 0 0; color: var(--text-3); font-size: 11.5px; }
+
+  /* 用渐变模拟海报，避免依赖外链 */
+  .p1 { --art: linear-gradient(160deg, #2b3a55, #16202e 60%, #0d1218); }
+  .p2 { --art: linear-gradient(160deg, #5a2b2b, #2a1414 60%, #120a0a); }
+  .p3 { --art: linear-gradient(160deg, #2e4a3a, #16261d 60%, #0b120e); }
+  .p4 { --art: linear-gradient(160deg, #4a3a2b, #241a12 60%, #120c08); }
+  .p5 { --art: linear-gradient(160deg, #3a2b4a, #1d1424 60%, #0e0812); }
+  .p6 { --art: linear-gradient(160deg, #2b4a4a, #122424 60%, #081212); }
+  .p7 { --art: linear-gradient(160deg, #4a2b3a, #24121d 60%, #12080e); }
+
+  /* ---------- 1. 首页 ---------- */
+  .hero {
+    position: relative;
+    height: 470px;
+    display: flex;
+    align-items: flex-end;
+    padding: 0 34px 54px;
+    background:
+      radial-gradient(900px 460px at 72% 18%, rgba(96, 118, 190, 0.34), transparent 68%),
+      linear-gradient(180deg, #10131c 0%, #0a0a0c 82%);
+  }
+  .hero::after {
+    content: "";
+    position: absolute; inset: 0;
+    background: linear-gradient(90deg, rgba(10, 10, 12, 0.94) 0%, rgba(10, 10, 12, 0.55) 46%, transparent 78%);
+  }
+  .hero-copy { position: relative; z-index: 2; max-width: 620px; }
+  .hero-copy h1 {
+    margin: 10px 0 0;
+    font-size: 54px;
+    font-weight: 800;
+    line-height: 1.06;
+    letter-spacing: -0.038em;
+  }
+  .hero-copy .meta { margin: 12px 0 0; color: var(--text-2); font-size: 13.5px; }
+  .hero-copy .desc {
+    margin: 14px 0 0;
+    max-width: 470px;
+    color: var(--text-2);
+    font-size: 13.5px;
+    line-height: 1.72;
+  }
+  .hero-actions { display: flex; align-items: center; gap: 10px; margin-top: 22px; }
+
+  .continue {
+    margin: -34px 34px 0;
+    position: relative; z-index: 10;
+    display: flex; align-items: center; gap: 16px;
+    padding: 14px 18px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-panel);
+    background: rgba(20, 20, 22, 0.92);
+    backdrop-filter: blur(16px);
+  }
+  .continue .thumb {
+    width: 54px; height: 76px;
+    border-radius: 8px;
+    background: linear-gradient(160deg, #5a2b2b, #1a0d0d);
+    flex: none;
+  }
+  .continue .info { min-width: 0; }
+  .continue .info strong { display: block; font-size: 14.5px; }
+  .continue .info span { color: var(--text-2); font-size: 12px; }
+  .bar {
+    height: 3px; width: 100%;
+    margin-top: 9px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.1);
+  }
+  .bar i { display: block; height: 100%; width: 42%; border-radius: 2px; background: #fff; }
+  .continue .code {
+    margin-left: auto;
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 12px;
+    border: 1px dashed var(--line-strong);
+    border-radius: 10px;
+  }
+  .continue .code b { font-size: 17px; letter-spacing: 0.12em; }
+  .continue .code small { color: var(--text-3); font-size: 10.5px; }
+
+  .section { padding: 40px 34px 0; }
+  .section.tight { padding-top: 34px; }
+
+  /* ---------- 2. 详情页 ---------- */
+  .detail-hero {
+    position: relative;
+    height: 520px;
+    display: flex; align-items: flex-end;
+    padding: 0 34px 40px;
+    background:
+      radial-gradient(760px 460px at 62% 30%, rgba(120, 40, 40, 0.4), transparent 70%),
+      linear-gradient(180deg, #14171d 0%, #0a0a0c 88%);
+  }
+  .detail-hero::after {
+    content: "";
+    position: absolute; inset: 0;
+    background: linear-gradient(90deg, rgba(10, 10, 12, 0.96) 0%, rgba(10, 10, 12, 0.6) 44%, transparent 76%);
+  }
+  .detail-hero .copy { position: relative; z-index: 2; max-width: 640px; }
+  .detail-hero h1 {
+    margin: 8px 0 0;
+    font-size: 52px;
+    font-weight: 800;
+    letter-spacing: -0.04em;
+    line-height: 1.08;
+  }
+  .detail-hero .orig { margin: 7px 0 0; color: var(--text-3); font-size: 13px; }
+  .detail-hero .meta { margin: 11px 0 0; font-size: 13px; color: var(--text-2); }
+  .detail-hero .meta b { color: var(--hi); font-weight: 700; }
+  .detail-hero .desc {
+    margin: 15px 0 0; max-width: 520px;
+    color: var(--text-2); font-size: 13.5px; line-height: 1.72;
+  }
+  .detail-actions { display: flex; align-items: center; gap: 10px; margin-top: 20px; }
+
+  .detail-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 268px;
+    gap: 40px;
+    padding: 34px 34px 56px;
+  }
+
+  .panel {
+    padding: 20px 22px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-panel);
+    background: var(--surface);
+  }
+  .panel-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 14px; }
+  .panel-head h3 { margin: 0; font-size: 17px; font-weight: 750; }
+  .panel-head span { color: var(--text-3); font-size: 11.5px; }
+
+  .src-row {
+    display: flex; align-items: center; gap: 14px;
+    padding: 12px 0;
+    border-top: 1px solid var(--line);
+  }
+  .src-row:first-of-type { border-top: 0; }
+  .src-row .who { min-width: 0; flex: 1; }
+  .src-row .who strong { display: block; font-size: 13.5px; font-weight: 650; }
+  .src-row .who span { color: var(--text-3); font-size: 11.5px; }
+  .src-row .tag {
+    padding: 3px 8px; border-radius: 6px;
+    background: rgba(74, 222, 128, 0.12);
+    color: var(--hi);
+    font-size: 10.5px; font-weight: 650;
+  }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
+  .chip {
+    height: 30px; padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--pill);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-2);
+    font: inherit; font-size: 12px;
+  }
+  .chip.is-on { background: #fff; border-color: #fff; color: var(--ink); font-weight: 650; }
+
+  .aside h4 { margin: 0 0 14px; font-size: 13px; color: var(--text-2); font-weight: 650; }
+  .facts { margin: 0; font-size: 12.5px; }
+  .facts div { display: flex; gap: 14px; padding: 7px 0; }
+  .facts dt { width: 46px; flex: none; color: var(--text-3); }
+  .facts dd { margin: 0; color: var(--text-2); line-height: 1.55; }
+
+  /* ---------- 3. 放映室 ---------- */
+  .room { position: relative; background: #000; }
+  .room-bar {
+    position: absolute; top: 0; left: 0; right: 0; z-index: 30;
+    display: flex; align-items: center; gap: 12px;
+    height: 56px; padding: 0 22px;
+    background: linear-gradient(180deg, rgba(8, 10, 16, 0.94), rgba(8, 10, 16, 0.2));
+  }
+  .room-code {
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    background: rgba(12, 14, 20, 0.6);
+  }
+  .room-code small { color: var(--text-3); font-size: 10px; letter-spacing: 0.1em; }
+  .room-code b { font-size: 17px; letter-spacing: 0.14em; }
+  .room-code em { color: var(--text-3); font-size: 10.5px; font-style: normal; }
+
+  .peers { display: flex; align-items: center; gap: -6px; }
+  .peer {
+    width: 26px; height: 26px; margin-right: -7px;
+    border: 2px solid #0a0a0c; border-radius: 50%;
+    display: grid; place-items: center;
+    font-size: 11px; font-weight: 700;
+  }
+  .peer.a { background: linear-gradient(140deg, #6b7bff, #8b5cf6); }
+  .peer.b { background: linear-gradient(140deg, #f59e0b, #ef4444); }
+  .sync {
+    margin-left: 8px;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 11px;
+    border-radius: var(--pill);
+    background: rgba(74, 222, 128, 0.12);
+    color: var(--hi);
+    font-size: 11.5px; font-weight: 650;
+  }
+  .sync i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+  .room-body { display: grid; grid-template-columns: minmax(0, 1fr) 340px; }
+  .stage-area {
+    position: relative;
+    height: 560px;
+    background: radial-gradient(760px 420px at 50% 40%, #1a1d24, #050506 72%);
+    display: grid; place-items: center;
+  }
+  .stage-area .ph { color: var(--text-3); font-size: 12px; }
+
+  .player-ui {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    padding: 0 22px 16px;
+    background: linear-gradient(0deg, rgba(0, 0, 0, 0.86), transparent);
+  }
+  .track { position: relative; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.16); }
+  .track .fill { position: absolute; inset: 0 auto 0 0; width: 46%; border-radius: 2px; background: #fff; }
+  .track .peer-mark {
+    position: absolute; top: 50%; left: 61%;
+    transform: translate(-50%, -50%);
+    width: 16px; height: 16px;
+    border: 2px solid #fff; border-radius: 50%;
+    background: linear-gradient(140deg, #f59e0b, #ef4444);
+    box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.25);
+  }
+  .controls { display: flex; align-items: center; gap: 14px; margin-top: 11px; color: rgba(255, 255, 255, 0.86); font-size: 12.5px; }
+  .controls .sp { margin-left: auto; display: flex; gap: 14px; }
+
+  .side { border-left: 1px solid var(--line); background: #0c0c0e; padding: 22px 20px; }
+  .side h2 { margin: 0; font-size: 19px; font-weight: 750; letter-spacing: -0.02em; }
+  .side .sub { margin: 6px 0 0; color: var(--text-3); font-size: 11.5px; }
+  .sync-card {
+    margin-top: 18px;
+    padding: 13px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  .sync-card .row { display: flex; align-items: center; gap: 9px; font-size: 12.5px; }
+  .sync-card .row + .row { margin-top: 9px; color: var(--text-2); }
+  .sync-card .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--hi); }
+  .sync-card .dot.warn { background: var(--mid); }
+  .eps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 7px; margin-top: 18px; }
+  .eps button {
+    height: 34px; border: 1px solid var(--line); border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04); color: var(--text-2);
+    font: inherit; font-size: 12px;
+  }
+  .eps button.is-on { background: #fff; border-color: #fff; color: var(--ink); font-weight: 700; }
+
+  /* ---------- 4. 空房间 ---------- */
+  .waiting {
+    height: 640px;
+    display: grid; place-items: center;
+    background:
+      radial-gradient(700px 400px at 50% 30%, rgba(80, 96, 170, 0.22), transparent 70%),
+      var(--bg);
+  }
+  .waiting-inner { text-align: center; }
+  .waiting-inner .kicker { letter-spacing: 0.16em; }
+  .waiting-code {
+    margin: 16px 0 0;
+    font-size: 68px;
+    font-weight: 800;
+    letter-spacing: 0.16em;
+    line-height: 1;
+  }
+  .waiting-sub { margin: 16px 0 0; color: var(--text-2); font-size: 13.5px; }
+  .waiting-actions { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 26px; }
+  .qr {
+    width: 116px; height: 116px; margin: 26px auto 0;
+    border-radius: 12px;
+    background:
+      repeating-conic-gradient(#fff 0 25%, #0a0a0c 0 50%) 0 0 / 16px 16px;
+    border: 8px solid #fff;
+    opacity: 0.9;
+  }
+  .waiting-hint { margin: 14px 0 0; color: var(--text-3); font-size: 11.5px; }
+
+  .toast {
+    position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%);
+    display: inline-flex; align-items: center; gap: 9px;
+    padding: 9px 15px;
+    border: 1px solid rgba(74, 222, 128, 0.3);
+    border-radius: var(--pill);
+    background: rgba(14, 26, 18, 0.94);
+    color: #b6f0c8;
+    font-size: 12.5px;
+  }
+  .toast i { width: 7px; height: 7px; border-radius: 50%; background: var(--hi); }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="stage-head">
+    <div>
+      <h1>一起看 · UI 改版方案</h1>
+      <p>借影牛的视觉语言（暗底 / 大字重 / 白色药丸 / 海报墙节奏），把「两个人」做成信息主角。可点击切换四个关键屏。</p>
+    </div>
+    <div class="tabs">
+      <button class="tab is-on" data-go="home">① 首页</button>
+      <button class="tab" data-go="detail">② 影片详情</button>
+      <button class="tab" data-go="room">③ 放映室</button>
+      <button class="tab" data-go="wait">④ 空房间</button>
+    </div>
+  </div>
+
+  <div class="frame">
+    <!-- ================= 首页 ================= -->
+    <section class="screen is-on" id="home">
+      <div class="note" data-n="1" style="left:34px; top:96px;"><b>导航只留三项</b>：发现 / 片库 / 我的。影牛那套「片单·热搜·短剧」对两人产品是噪音。</div>
+      <div class="note" data-n="2" style="right:34px; top:150px;">主 CTA 永远只有一个动作：<b>建一间房</b>。不做"加入"入口，避免两个入口打架。</div>
+      <div class="note" data-n="3" style="right:34px; top:246px;"><b>双人专属：继续一起看</b>。影牛没有这一条——它把"上次和谁看到哪"直接顶到首屏。</div>
+
+      <nav class="nav">
+        <div class="brand"><i>◐</i> 一起看</div>
+        <div class="nav-links">
+          <a class="is-on" href="#">发现</a>
+          <a href="#">片库</a>
+          <a href="#">我的</a>
+        </div>
+        <div class="nav-right">
+          <button class="btn sm ghost">输入房码</button>
+          <button class="btn sm">创建放映室</button>
+        </div>
+      </nav>
+
+      <div class="hero">
+        <div class="hero-copy">
+          <span class="kicker">正在热播 · 电影</span>
+          <h1>沙丘：第二部</h1>
+          <p class="meta"><b style="color:var(--hi)">TMDB 8.5</b> · 2024 · 科幻 / 冒险 · 166 分钟</p>
+          <p class="desc">保罗与契妮联手向背叛家族的阴谋者复仇，同时要阻止一场他早已预见的未来。一个房码，两台设备，同一帧画面。</p>
+          <div class="hero-actions">
+            <button class="btn">▶ 和 TA 一起看</button>
+            <button class="round">＋</button>
+            <button class="round">↗</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="continue">
+        <div class="thumb"></div>
+        <div class="info" style="flex:1">
+          <strong>沙丘：第二部</strong>
+          <span>昨晚 23:41 停在 01:12:08 · 和「阿澈」一起看的</span>
+          <div class="bar"><i></i></div>
+        </div>
+        <div class="code">
+          <div>
+            <small>房码</small>
+            <b>8TA9W4</b>
+          </div>
+          <button class="btn sm">回到房间</button>
+        </div>
+      </div>
+
+      <section class="section">
+        <div class="rail-head">
+          <div>
+            <span class="kicker">先随便看看</span>
+            <h3 style="margin-top:6px">今晚看点什么</h3>
+          </div>
+          <a class="more" href="#">全部 ›</a>
+        </div>
+        <div class="rail">
+          <div class="card"><div class="art p1"><span class="score" style="color:var(--hi)">8.6</span></div><p class="t">奥德赛</p><p class="m">2026 · 动作</p></div>
+          <div class="card"><div class="art p2"><span class="score" style="color:var(--mid)">7.3</span></div><p class="t">生化危机：爆发夜</p><p class="m">2026 · 科幻</p></div>
+          <div class="card"><div class="art p3"><span class="score" style="color:var(--hi)">8.5</span></div><p class="t">蜘蛛侠：崭新之日</p><p class="m">2026 · 动作</p></div>
+          <div class="card"><div class="art p4"><span class="score" style="color:var(--mid)">7.7</span></div><p class="t">蚊子杯：最后一役</p><p class="m">2026 · 剧情</p></div>
+          <div class="card"><div class="art p5"><span class="score" style="color:var(--hi)">8.7</span></div><p class="t">欢迎来龙餐馆</p><p class="m">2026 · 剧情</p></div>
+          <div class="card"><div class="art p6"><span class="score" style="color:var(--mid)">7.1</span></div><p class="t">空枪</p><p class="m">2026 · 剧情</p></div>
+          <div class="card"><div class="art p7"><span class="score" style="color:var(--hi)">8.2</span></div><p class="t">八仙！</p><p class="m">2026 · 喜剧</p></div>
+        </div>
+      </section>
+
+      <section class="section tight" style="padding-bottom:56px">
+        <div class="rail-head">
+          <div>
+            <span class="kicker">你们看过的</span>
+            <h3 style="margin-top:6px">重开一部</h3>
+          </div>
+          <a class="more" href="#">片库 ›</a>
+        </div>
+        <div class="rail">
+          <div class="card"><div class="art p3"><span class="score" style="color:var(--hi)">8.5</span></div><p class="t">沙丘</p><p class="m">看完 · 3 天前</p></div>
+          <div class="card"><div class="art p4"><span class="score" style="color:var(--mid)">7.6</span></div><p class="t">奥本海默</p><p class="m">看到 41% · 上周</p></div>
+          <div class="card"><div class="art p5"><span class="score" style="color:var(--hi)">8.1</span></div><p class="t">坠落的审判</p><p class="m">看完 · 上周</p></div>
+          <div class="card"><div class="art p1"><span class="score" style="color:var(--mid)">7.2</span></div><p class="t">周处除三害</p><p class="m">看到 12% · 上个月</p></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ================= 详情页 ================= -->
+    <section class="screen" id="detail">
+      <div class="note" data-n="1" style="right:34px; top:110px;">从<b>弹层改成独立页面</b> <code style="color:#9fb8ff">/m/:id</code>：可分享、可刷新、可被搜索引擎看见，返回键行为也正常。</div>
+      <div class="note" data-n="2" style="right:34px; top:232px;">播放源不再和"添加源"挤在一起：<b>在线源在上、本机源在下、手动添加收进折叠</b>。</div>
+
+      <nav class="nav" style="position:absolute;left:0;right:0;top:0;">
+        <div class="brand"><i>◐</i> 一起看</div>
+        <div class="nav-links"><a href="#">发现</a><a href="#">片库</a><a href="#">我的</a></div>
+        <div class="nav-right"><button class="btn sm ghost">输入房码</button></div>
+      </nav>
+
+      <div class="detail-hero">
+        <div class="copy">
+          <span class="kicker">电影 · 166 分钟</span>
+          <h1>沙丘：第二部</h1>
+          <p class="orig">Dune: Part Two</p>
+          <p class="meta"><b>TMDB 8.5</b> · 2024 · 科幻 / 冒险 / 剧情</p>
+          <p class="desc">保罗·厄崔迪与契妮及弗雷曼人联手，踏上向摧毁他家族的阴谋者复仇之路。当他面临一生挚爱与已知宇宙命运之间的抉择时，必须努力阻止只有他能预见的可怕未来。</p>
+          <div class="detail-actions">
+            <button class="btn">▶ 和 TA 一起看</button>
+            <button class="round" title="收藏">＋</button>
+            <button class="round" title="分享">↗</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="detail-body">
+        <div>
+          <div class="panel">
+            <div class="panel-head">
+              <h3>在线片源</h3>
+              <span>13 个站点 · 7 条线路</span>
+            </div>
+            <div class="src-row">
+              <div class="who"><strong>金鹰资源</strong><span>4K · 12 集 · 直连</span></div>
+              <span class="tag">最快</span>
+              <button class="btn sm">一起看</button>
+            </div>
+            <div class="src-row">
+              <div class="who"><strong>非凡资源</strong><span>1080P · 12 集 · 走站内代理</span></div>
+              <button class="btn sm ghost">一起看</button>
+            </div>
+            <div class="src-row">
+              <div class="who"><strong>量子资源</strong><span>1080P · 12 集</span></div>
+              <button class="btn sm ghost">一起看</button>
+            </div>
+
+            <div class="chips">
+              <button class="chip is-on">第 1 集</button>
+              <button class="chip">第 2 集</button>
+              <button class="chip">第 3 集</button>
+              <button class="chip">第 4 集</button>
+              <button class="chip">…</button>
+            </div>
+          </div>
+
+          <section style="padding:32px 0 0">
+            <div class="rail-head">
+              <h3 style="font-size:17px">剧照</h3>
+              <a class="more" href="#">全部 ›</a>
+            </div>
+            <div class="rail">
+              <div class="card" style="width:210px"><div class="art" style="aspect-ratio:16/9" ></div></div>
+              <div class="card" style="width:210px"><div class="art p2" style="aspect-ratio:16/9"></div></div>
+              <div class="card" style="width:210px"><div class="art p3" style="aspect-ratio:16/9"></div></div>
+              <div class="card" style="width:210px"><div class="art p4" style="aspect-ratio:16/9"></div></div>
+            </div>
+          </section>
+        </div>
+
+        <aside class="aside">
+          <h4>信息</h4>
+          <dl class="facts">
+            <div><dt>导演</dt><dd>丹尼斯·维伦纽瓦</dd></div>
+            <div><dt>主演</dt><dd>提莫西·查拉梅 / 赞达亚 / 丽贝卡·弗格森</dd></div>
+            <div><dt>类型</dt><dd>科幻 / 冒险 / 剧情</dd></div>
+            <div><dt>片长</dt><dd>166 分钟</dd></div>
+            <div><dt>上映</dt><dd>2024-03-08</dd></div>
+          </dl>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ================= 放映室 ================= -->
+    <section class="screen" id="room">
+      <div class="note" data-n="1" style="left:22px; top:66px;">房码常驻左上，<b>点一下就复制</b>；旁边是两个人的在线状态，不用去猜"TA 进来了没"。</div>
+      <div class="note" data-n="2" style="right:360px; bottom:150px;">进度条上叠一个<b>TA 的位置点</b>。落后/超前一眼可见，不用问"你卡了吗"。</div>
+      <div class="note" data-n="3" style="right:366px; top:96px;">右栏从"信息面板"升级成<b>同看面板</b>：同步状态、延迟、选集都在这。</div>
+
+      <div class="room">
+        <div class="room-bar">
+          <div class="room-code">
+            <small>房码</small>
+            <b>8TA9W4</b>
+            <em>复制链接</em>
+          </div>
+          <div class="peers">
+            <span class="peer a">我</span>
+            <span class="peer b">TA</span>
+          </div>
+          <span class="sync"><i></i> 已同步 · 延迟 42ms</span>
+          <div style="margin-left:auto; display:flex; gap:10px;">
+            <button class="btn sm ghost">设置</button>
+            <button class="btn sm ghost">退出</button>
+          </div>
+        </div>
+
+        <div class="room-body">
+          <div class="stage-area">
+            <span class="ph">16 : 9 播放画面</span>
+            <div class="player-ui">
+              <div class="track">
+                <div class="fill"></div>
+                <div class="peer-mark" title="TA 在这里"></div>
+              </div>
+              <div class="controls">
+                <span>▶</span>
+                <span>01:12:08 / 02:46:00</span>
+                <span class="sp">
+                  <span>倍速 1.0×</span>
+                  <span>字幕</span>
+                  <span>投屏</span>
+                  <span>全屏</span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <aside class="side">
+            <h2>沙丘：第二部</h2>
+            <p class="sub">第 1 集 · 金鹰资源 · 4K</p>
+
+            <div class="sync-card">
+              <div class="row"><span class="dot"></span> 两个人都在线</div>
+              <div class="row"><span class="dot warn"></span> TA 正在缓冲 · 落后 1.2 秒</div>
+              <div class="row">播放进度已锁定 · 由你控制</div>
+            </div>
+
+            <div style="margin-top:20px; display:flex; gap:8px;">
+              <button class="chip is-on">选集</button>
+              <button class="chip">简介</button>
+              <button class="chip">线路</button>
+            </div>
+
+            <div class="eps">
+              <button class="is-on">1</button><button>2</button><button>3</button><button>4</button><button>5</button>
+              <button>6</button><button>7</button><button>8</button><button>9</button><button>10</button>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 空房间 ================= -->
+    <section class="screen" id="wait">
+      <div class="note" data-n="1" style="left:50%; margin-left:-486px; top:104px;">这一屏现在是"等一部片"的占位。<b>它应该是产品最重要的一屏</b>——房码大到能念出来。</div>
+      <div class="note" data-n="2" style="left:50%; margin-left:152px; top:318px;">对方一进来，这里立刻变成"TA 已进入"，并把两边进度对齐。</div>
+
+      <div class="waiting">
+        <div class="waiting-inner">
+          <span class="kicker">放映室已就绪 · 等一个人</span>
+          <div class="waiting-code">8TA9W4</div>
+          <p class="waiting-sub">把房码念给 TA，或者把链接发过去。两台设备进同一个房码，画面就同步了。</p>
+          <div class="waiting-actions">
+            <button class="btn">复制邀请链接</button>
+            <button class="btn ghost">念给 TA 听</button>
+          </div>
+          <div class="qr"></div>
+          <p class="waiting-hint">手机扫码直接进房</p>
+        </div>
+        <div class="toast"><i></i> TA 已进入放映室 · 正在对齐进度</div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+  const tabs = [...document.querySelectorAll('.tab')]
+  const screens = [...document.querySelectorAll('.screen')]
+  tabs.forEach(tab => tab.addEventListener('click', () => {
+    tabs.forEach(t => t.classList.toggle('is-on', t === tab))
+    screens.forEach(s => s.classList.toggle('is-on', s.id === tab.dataset.go))
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }))
+</script>
+</body>
+</html>

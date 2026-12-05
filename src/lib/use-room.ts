@@ -16,12 +16,45 @@ const SOCKET_RETRY_MS = 500
 const SOCKET_RETRY_MAX_MS = 5_000
 const CLIENT_RE = /^[A-Za-z0-9_-]{16,64}$/
 
+/**
+ * AbortSignal.timeout 是 Safari 16 / Chrome 103 才有的。
+ * 旧 WebView、iOS 15 Safari、部分电视浏览器上它不存在，直接调用会抛 TypeError，
+ * 结果是每一次 post / poll 都在发请求前就失败，房间永远连不上。
+ */
+function timeoutSignal(ms: number): { signal: AbortSignal; cancel: () => void } {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return { signal: AbortSignal.timeout(ms), cancel: () => undefined }
+  }
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), ms)
+  return { signal: controller.signal, cancel: () => window.clearTimeout(timer) }
+}
+
 export type PeerPresence = {
   ready: boolean
   buffering: boolean
   filmId?: string
   sourceId?: string
+  // 在场感：TA 的播放位置只走实时通道（WS / P2P / Realtime），不落库。
+  time?: number
+  duration?: number
+  playing?: boolean
+  /** 本机收到这条 presence 的时刻，只在本机内存里用，绝不上传输层 */
+  seenAt?: number
   updatedAt: number
+}
+
+/** 对端（TA）的在场视图：位置 + 本地接收时间，用于插值出“TA 现在在哪一帧”。 */
+export type PartnerView = {
+  ready: boolean
+  buffering: boolean
+  filmId?: string
+  sourceId?: string
+  time?: number
+  duration?: number
+  playing?: boolean
+  /** 本机收到这条 presence 的时刻，避免两端系统时钟不一致 */
+  receivedAt: number
 }
 
 const EMPTY_PRESENCE: PeerPresence = {
@@ -67,7 +100,7 @@ type PostInput = {
 
 type Transport = {
   pushState: (state: RoomState) => void
-  setPresence: (presence: PeerPresence) => void
+  setPresence: (presence: PeerPresence, options?: { persist?: boolean }) => void
   leave: (presence: PeerPresence) => void
 }
 
@@ -98,7 +131,9 @@ function samePresence(a: Record<string, PeerPresence>, b: Record<string, PeerPre
       left.ready === right.ready &&
       left.buffering === right.buffering &&
       left.filmId === right.filmId &&
-      left.sourceId === right.sourceId
+      left.sourceId === right.sourceId &&
+      left.time === right.time &&
+      left.playing === right.playing
     )
   })
 }
@@ -118,10 +153,11 @@ type UseRoomResult = {
   selfUserId: string
   ready: boolean
   peerPresence: Record<string, PeerPresence>
+  partnerView: PartnerView | null
   partnerReady: boolean
   partnerBuffering: boolean
   partnerReaction: ReactionPayload | null
-  setPresence: (patch: Partial<PeerPresence>) => Promise<void>
+  setPresence: (patch: Partial<PeerPresence>, options?: { persist?: boolean }) => Promise<void>
   push: (patch: PushInput) => void
   sendReaction: (reaction: ReactionPayload) => void
 }
@@ -208,31 +244,36 @@ export function useRoom(code: string | null): UseRoomResult {
     lastPartnerReactionRef.current = ''
 
     const post = async (input: PostInput, keepalive = false): Promise<RoomPost> => {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          accept: 'application/json',
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({ clientId, ...input }),
-        cache: 'no-store',
-        keepalive,
-        // 页面卸载时的 keepalive 请求不挂 signal；正常同步 10 秒不返回就重试，避免 flushing 永久卡死。
-        ...(keepalive ? {} : { signal: AbortSignal.timeout(POST_TIMEOUT_MS) }),
-      })
-      if (!response.ok) {
-        let message = `房间同步服务返回 ${response.status}`
-        let code = 'http_error'
-        try {
-          const body = (await response.json()) as { error?: string; code?: string }
-          if (body.error) message = body.error
-          if (body.code) code = body.code
-        } catch {
-          /* 非 JSON 错误体 */
+      const timeout = keepalive ? null : timeoutSignal(POST_TIMEOUT_MS)
+      try {
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            accept: 'application/json',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ clientId, ...input }),
+          cache: 'no-store',
+          keepalive,
+          // 页面卸载时的 keepalive 请求不挂 signal；正常同步 10 秒不返回就重试，避免 flushing 永久卡死。
+          ...(timeout ? { signal: timeout.signal } : {}),
+        })
+        if (!response.ok) {
+          let message = `房间同步服务返回 ${response.status}`
+          let code = 'http_error'
+          try {
+            const body = (await response.json()) as { error?: string; code?: string }
+            if (body.error) message = body.error
+            if (body.code) code = body.code
+          } catch {
+            /* 非 JSON 错误体 */
+          }
+          throw Object.assign(new Error(message), { code })
         }
-        throw Object.assign(new Error(message), { code })
+        return (await response.json()) as RoomPost
+      } finally {
+        timeout?.cancel()
       }
-      return (await response.json()) as RoomPost
     }
 
     const applyRemote = (next: RoomState) => {
@@ -264,8 +305,20 @@ export function useRoom(code: string | null): UseRoomResult {
 
     const updatePresence = (map: Record<string, PeerPresence>) => {
       const others: Record<string, PeerPresence> = {}
+      // 只在这条 presence 真的换了内容时刷新接收时刻（seenAt），重复包不能让 TA 的点往前跳。
+      // seenAt 是本机字段，永远不外发；渲染时直接读它，避免渲染期访问 ref / Date.now。
+      const now = Date.now()
       for (const [id, presence] of Object.entries(map)) {
-        if (id !== clientId) others[id] = presence
+        if (id === clientId) continue
+        const previous = presenceMapRef.current[id]
+        const same =
+          previous &&
+          previous.updatedAt === presence.updatedAt &&
+          previous.ready === presence.ready &&
+          previous.buffering === presence.buffering &&
+          previous.time === presence.time &&
+          previous.playing === presence.playing
+        others[id] = same && previous.seenAt ? { ...presence, seenAt: previous.seenAt } : { ...presence, seenAt: now }
       }
       const nextIds = Object.keys(others)
       const peerJoined = nextIds.some(id => !knownPeers.has(id))
@@ -307,11 +360,12 @@ export function useRoom(code: string | null): UseRoomResult {
     const poll = async () => {
       if (cancelled || polling) return
       polling = true
+      const timeout = timeoutSignal(POLL_TIMEOUT_MS)
       try {
         const response = await fetch(`${endpoint}?since=${lastVersionRef.current}`, {
           headers: { accept: 'application/json' },
           cache: 'no-store',
-          signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
+          signal: timeout.signal,
         })
         if (!response.ok) throw new Error(`房间同步服务返回 ${response.status}`)
         const body = (await response.json()) as RoomGet
@@ -325,6 +379,7 @@ export function useRoom(code: string | null): UseRoomResult {
       } catch {
         if (!cancelled && joined) setError('同步连接中断，正在自动重连…')
       } finally {
+        timeout.cancel()
         polling = false
         // 实时通道在线时只保留 30 秒一次 D1 看门狗，防止 WebSocket 静默假死；
         // 两路都断线才切回 500ms 高频回退。
@@ -731,12 +786,13 @@ export function useRoom(code: string | null): UseRoomResult {
         stateDirty = true
         void flushState()
       },
-      setPresence: presence => {
+      setPresence: (presence, options) => {
         if (cancelled || !joined) return
         p2pRef.current?.send({ type: 'presence', presence })
         sendSocket({ type: 'presence', presence })
         sendRealtime('presence', { clientId, presence })
-        void post({ presence }).catch(() => undefined)
+        // 位置心跳（每 1 秒一次）只走实时通道，不写 D1，避免无意义的写入放大。
+        if (options?.persist !== false) void post({ presence }).catch(() => undefined)
         const peerId = Object.keys(presenceMapRef.current).find(id => id !== clientId)
         if (peerId) p2pRef.current?.ensure(peerId)
       },
@@ -807,10 +863,10 @@ export function useRoom(code: string | null): UseRoomResult {
     }
   }, [code])
 
-  const setPresence = useCallback(async (patch: Partial<PeerPresence>) => {
+  const setPresence = useCallback(async (patch: Partial<PeerPresence>, options?: { persist?: boolean }) => {
     const next = { ...currentPresenceRef.current, ...patch, updatedAt: Date.now() }
     currentPresenceRef.current = next
-    transportRef.current?.setPresence(next)
+    transportRef.current?.setPresence(next, options)
   }, [])
 
   const push = useCallback((patch: PushInput) => {
@@ -841,6 +897,26 @@ export function useRoom(code: string | null): UseRoomResult {
     reactionSenderRef.current?.(reaction)
   }, [])
 
+  // 只服务两个人：TA 就是房间里的另一端。取 updatedAt 最新的那条，避免重连残留。
+  let partnerView: PartnerView | null = null
+  let partnerStamp = -1
+  for (const [id, presence] of Object.entries(peerPresence)) {
+    if (id === selfUserId) continue
+    const stamp = presence.updatedAt ?? 0
+    if (stamp < partnerStamp) continue
+    partnerStamp = stamp
+    partnerView = {
+      ready: presence.ready,
+      buffering: presence.buffering,
+      filmId: presence.filmId,
+      sourceId: presence.sourceId,
+      time: presence.time,
+      duration: presence.duration,
+      playing: presence.playing,
+      receivedAt: presence.seenAt ?? 0,
+    }
+  }
+
   return {
     state,
     status,
@@ -850,6 +926,7 @@ export function useRoom(code: string | null): UseRoomResult {
     selfUserId,
     ready,
     peerPresence,
+    partnerView,
     partnerReady: Object.entries(peerPresence).some(([userId, presence]) => userId !== selfUserId && presence.ready),
     partnerBuffering: Object.entries(peerPresence).some(
       ([userId, presence]) => userId !== selfUserId && Boolean(presence.buffering),

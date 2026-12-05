@@ -12,7 +12,7 @@ const SOURCES = [
   { title: 'Blender 频道直播 HLS', url: 'https://ireplay.tv/test/hd_blender.m3u8' },
 ]
 
-const ORIGIN = process.env.CHECK_ORIGIN || 'https://example.com'
+const ORIGIN = 'https://only-us-lite.pages.dev'
 
 async function check(source) {
   const isHls = /\.m3u8(\?|$)/i.test(source.url)

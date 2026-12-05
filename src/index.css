@@ -8208,6 +8208,12 @@ body.is-room .shell-room {
   color: rgba(255, 255, 255, 0.3);
 }
 
+/* 评分是右栏唯一的暖色，跟详情页 hero 那颗黄一致。 */
+.room-page .room-side .stage-meta .stage-score {
+  color: #f2c14e;
+  font-weight: 700;
+}
+
 .room-page .room-side-actions {
   display: flex;
   align-items: center;
@@ -8812,3 +8818,1033 @@ body.is-room .shell-room {
     padding-top: calc(18px + var(--side-shift, 0px));
   }
 }
+
+/* ==========================================================================
+   v18：详情页整页化 —— 满幅剧照 hero + 超大标题 + 白胶囊播放 + 右侧信息栏
+   影牛详情页的结构；片源（本机 / 采集站 / 手填）留在左栏内容流里。
+   ========================================================================== */
+
+.dt-page {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: #0a0a0b;
+  outline: none;
+}
+
+.dt-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 56px;
+  padding: 0 20px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(10, 10, 11, 0.82);
+  backdrop-filter: saturate(1.25) blur(14px);
+  -webkit-backdrop-filter: saturate(1.25) blur(14px);
+}
+
+.dt-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.72);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.dt-back:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.dt-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.dt-brand .brand-mark {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: linear-gradient(150deg, #8b7cff, #6f5cf0);
+  color: #fff;
+}
+
+.dt-page-body {
+  padding-bottom: 72px;
+}
+
+/* ---------------- hero ---------------- */
+
+.dt-hero {
+  position: relative;
+  min-height: clamp(400px, 64vh, 640px);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+  background: #0a0a0b;
+}
+
+.dt-hero-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 24%;
+}
+
+.dt-hero-fade {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(10, 10, 11, 0.66) 0%, rgba(10, 10, 11, 0.12) 28%, rgba(10, 10, 11, 0.58) 66%, #0a0a0b 100%),
+    linear-gradient(90deg, rgba(10, 10, 11, 0.9) 0%, rgba(10, 10, 11, 0.42) 48%, rgba(10, 10, 11, 0) 82%);
+}
+
+.dt-hero-inner {
+  position: relative;
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 120px 40px 30px;
+}
+
+.dt-kicker {
+  margin: 0 0 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.dt-title {
+  margin: 0;
+  font-size: clamp(34px, 4.4vw, 62px);
+  font-weight: 800;
+  line-height: 1.03;
+  letter-spacing: -0.035em;
+  color: #fff;
+  text-wrap: balance;
+}
+
+.dt-original {
+  margin: 9px 0 0;
+  font-size: 13.5px;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.dt-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  margin: 14px 0 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.66);
+}
+
+.dt-meta > span + span::before {
+  content: "·";
+  margin-right: 10px;
+  color: rgba(255, 255, 255, 0.28);
+}
+
+/* 影牛首页那颗豆瓣黄是唯一的暖色锚点，这里给评分同一处颜色。 */
+.dt-score {
+  font-weight: 700;
+  color: #f2c14e;
+}
+
+.dt-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 22px 0 0;
+}
+
+.dt-play {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 46px;
+  padding: 0 26px;
+  border: 0;
+  border-radius: 999px;
+  background: #fff;
+  color: #0a0a0b;
+  font: inherit;
+  font-size: 14.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: background 0.16s ease, transform 0.16s ease;
+}
+
+.dt-play:hover {
+  background: #eaebee;
+  transform: translateY(-1px);
+}
+
+.dt-play:active {
+  transform: none;
+}
+
+.dt-overview {
+  display: -webkit-box;
+  max-width: 620px;
+  margin: 22px 0 0;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.72;
+  color: rgba(255, 255, 255, 0.6);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+/* ---------------- 主体：左片源 / 右信息 ---------------- */
+
+.dt-body {
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 6px 40px 40px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 52px;
+  align-items: start;
+}
+
+.dt-main {
+  min-width: 0;
+  scroll-margin-top: 72px;
+}
+
+.dt-source-head {
+  margin-top: 4px;
+}
+
+.dt-aside {
+  position: sticky;
+  top: 76px;
+  padding-left: 24px;
+  border-left: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.dt-aside h4 {
+  margin: 0 0 14px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: rgba(255, 255, 255, 0.38);
+}
+
+.dt-facts {
+  margin: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.dt-facts > div {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.dt-facts dt {
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.32);
+}
+
+.dt-facts dd {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.dt-cast,
+.dt-offers {
+  margin-top: 26px;
+}
+
+.dt-cast-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.dt-cast-member {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dt-cast-member img,
+.dt-cast-fallback {
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  border-radius: 10px;
+  background: #17171b;
+}
+
+.dt-cast-fallback {
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.3);
+}
+
+.dt-cast-member strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.8);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dt-cast-member em {
+  font-style: normal;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.36);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 详情页里的采集站头部别跟 hero 抢戏。 */
+.dt-main .catalog-source-section > h3,
+.dt-main .cms-auto-head h3 {
+  font-size: 14px;
+}
+
+@media (max-width: 1080px) {
+  .dt-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .dt-aside {
+    position: static;
+    margin-top: 30px;
+    padding: 24px 0 0;
+    border-left: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+  }
+
+  .dt-cast-list {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .dt-topbar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .dt-hero {
+    min-height: clamp(340px, 56vh, 500px);
+  }
+
+  .dt-hero-inner {
+    padding: 96px 20px 24px;
+  }
+
+  .dt-title {
+    font-size: clamp(28px, 8.2vw, 38px);
+  }
+
+  .dt-meta {
+    font-size: 12.5px;
+    gap: 8px;
+  }
+
+  .dt-meta > span + span::before {
+    margin-right: 8px;
+  }
+
+  .dt-play {
+    height: 44px;
+    padding: 0 22px;
+    font-size: 14px;
+  }
+
+  .dt-overview {
+    margin-top: 18px;
+    font-size: 13.5px;
+    -webkit-line-clamp: 4;
+  }
+
+  .dt-body {
+    padding: 4px 20px 28px;
+  }
+
+  .dt-cast-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+
+/* ================= v18.1 详情页修整（对齐 + 信息密度） ================= */
+
+/* hero 上下留白收紧，整屏仍是一屏 */
+.dt-hero-inner {
+  padding: 96px 40px 34px;
+}
+
+/* 和 hero 拉开距离，别贴着大图 */
+.dt-body {
+  padding: 30px 40px 48px;
+}
+
+/* 两个分区标题统一成一组：左对齐、同一字号，和 cms-auto-head 完全一致 */
+.dt-main .catalog-source-head {
+  justify-content: flex-start;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.dt-main .catalog-source-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: #f5f7fb;
+}
+
+.dt-main .catalog-source-head .catalog-source-count {
+  font-size: 11.5px;
+}
+
+.dt-source-head {
+  margin-top: 30px;
+}
+
+/* 决策行不拉满整列：一屏只留一处最抢眼的 CTA */
+.dt-main .cms-play {
+  max-width: 520px;
+}
+
+/* 主演改 credits 列表：32px 圆头像 + 两行字，6 张竖版大图不再抢戏 */
+.dt-cast-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+}
+
+.dt-cast-member {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 1px;
+}
+
+.dt-cast-member img,
+.dt-cast-fallback {
+  grid-row: 1 / span 2;
+  width: 32px;
+  height: 32px;
+  aspect-ratio: auto;
+  border-radius: 50%;
+}
+
+.dt-cast-fallback {
+  font-size: 13px;
+}
+
+.dt-cast-member strong {
+  grid-column: 2;
+  font-size: 12.5px;
+}
+
+.dt-cast-member em {
+  grid-column: 2;
+}
+
+@media (max-width: 1080px) {
+  .dt-cast-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .dt-hero-inner {
+    padding: 72px 20px 26px;
+  }
+
+  .dt-body {
+    padding: 22px 20px 32px;
+  }
+
+  /* 手机上换行后行首不能挂一个孤零零的 · */
+  .dt-meta {
+    gap: 3px 14px;
+  }
+
+  .dt-meta > span + span::before {
+    content: none;
+  }
+
+  .dt-main .cms-play {
+    max-width: none;
+  }
+
+  .dt-cast-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* hero 底部要彻底压成页面底色，否则大图会被生硬切断 */
+.dt-hero-fade {
+  background:
+    linear-gradient(180deg, rgba(10, 10, 11, 0.66) 0%, rgba(10, 10, 11, 0.12) 28%, rgba(10, 10, 11, 0.62) 58%, #0a0a0b 94%),
+    linear-gradient(90deg, rgba(10, 10, 11, 0.9) 0%, rgba(10, 10, 11, 0.42) 48%, rgba(10, 10, 11, 0) 82%);
+}
+
+/* 两个分区头部统一成「标题在左、计数在右」 */
+.dt-main .catalog-source-head {
+  justify-content: space-between;
+  align-items: center;
+}
+
+/* 线路行里的按钮和 select 等高，别吊着 7px */
+.dt-main .cms-play-go {
+  height: 38px;
+  padding: 0 18px;
+  border-radius: 10px;
+}
+
+/* 渐变提前压黑，大图下沿不再出现一条硬边 */
+.dt-hero-fade {
+  background:
+    linear-gradient(180deg, rgba(10, 10, 11, 0.7) 0%, rgba(10, 10, 11, 0.14) 26%, rgba(10, 10, 11, 0.55) 52%, #0a0a0b 78%),
+    linear-gradient(90deg, rgba(10, 10, 11, 0.9) 0%, rgba(10, 10, 11, 0.42) 48%, rgba(10, 10, 11, 0) 82%);
+}
+
+/* 顶栏浮在大图上，不要在上面切一条黑带 */
+.dt-hero {
+  margin-top: -56px;
+}
+
+.dt-hero-inner {
+  padding-top: 112px;
+}
+
+.dt-topbar {
+  border-bottom-color: rgba(255, 255, 255, 0.05);
+}
+
+/* 渐变让大图多活一会儿，只在最后 12% 压黑 */
+.dt-hero-fade {
+  background:
+    linear-gradient(180deg, rgba(10, 10, 11, 0.62) 0%, rgba(10, 10, 11, 0.1) 24%, rgba(10, 10, 11, 0.42) 56%, rgba(10, 10, 11, 0.92) 84%, #0a0a0b 100%),
+    linear-gradient(90deg, rgba(10, 10, 11, 0.9) 0%, rgba(10, 10, 11, 0.42) 48%, rgba(10, 10, 11, 0) 82%);
+}
+
+/* 详情加载/失败提示改成悬浮条，别把整页 hero 顶下去 */
+.dt-page > .dt-page-body > .catalog-detail-state {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  z-index: 6;
+  width: max-content;
+  max-width: min(560px, calc(100vw - 32px));
+  margin: 0;
+  transform: translateX(-50%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(22, 22, 26, 0.92);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+/* 片源两行同宽，别一个 768 一个 520 */
+.dt-main .cms-film-select {
+  max-width: 520px;
+}
+
+/* 顶栏滚过内容时别透得太厉害 */
+.dt-topbar {
+  background: rgba(10, 10, 11, 0.92);
+}
+
+/* ==========================================================================
+   邀请链接兜底条
+   —— 应用内浏览器 / 权限被拒时自动复制会失败，这里把链接摊开让用户手动复制。
+   做成底部浮层：房间页是整屏定高布局，插进文档流会把播放器挤出一屏。
+   ========================================================================== */
+.invite-fallback {
+  position: fixed;
+  left: 50%;
+  /* 让开播放器底部控件条，别盖住进度条和音量。 */
+  bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  z-index: 60;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px 12px;
+  width: min(560px, calc(100vw - 32px));
+  padding: 14px 16px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  background: rgba(18, 20, 26, 0.96);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  animation: invite-fallback-in 0.18s ease-out;
+}
+
+@keyframes invite-fallback-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.invite-fallback span {
+  grid-column: 1 / -1;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.invite-fallback input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.4);
+  color: #fff;
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.invite-fallback input:focus {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.42);
+}
+
+.invite-fallback button {
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.invite-fallback button:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+@media (max-width: 640px) {
+  .invite-fallback {
+    grid-template-columns: 1fr;
+    bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+    padding: 12px 13px;
+  }
+
+  .invite-fallback button {
+    width: 100%;
+  }
+}
+
+/* v1.2.2 修整：兜底浮层不能压住控件条，并且必须能关掉。
+   桌面端控件条横跨 1080 宽，浮层居中必然重合 —— 挪进右侧信息栏，彻底让开画面与进度条。 */
+.invite-fallback {
+  padding-right: 46px;
+}
+
+.invite-fallback-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.5);
+  font: inherit;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.invite-fallback-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+@media (min-width: 1024px) {
+  .invite-fallback {
+    left: auto;
+    right: 16px;
+    bottom: 16px;
+    width: 328px;
+    transform: none;
+    grid-template-columns: 1fr;
+    padding: 14px 44px 14px 16px;
+    animation: invite-fallback-side-in 0.18s ease-out;
+  }
+
+  .invite-fallback > button:not(.invite-fallback-close) {
+    width: 100%;
+  }
+}
+
+@keyframes invite-fallback-side-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 右侧信息栏在 1200 以下会被压窄，328 的卡片会压到控件条右端；
+   这一段改成顶栏下方居中，只压画面不压控件。 */
+@media (min-width: 1024px) and (max-width: 1199px) {
+  .invite-fallback {
+    left: 50%;
+    right: auto;
+    top: 68px;
+    bottom: auto;
+    width: min(560px, calc(100vw - 32px));
+    transform: translateX(-50%);
+    grid-template-columns: 1fr auto;
+    padding: 14px 44px 14px 16px;
+    animation: invite-fallback-in 0.18s ease-out;
+  }
+
+  .invite-fallback > button:not(.invite-fallback-close) {
+    width: auto;
+  }
+}
+
+/* ============================================================
+   v1.3.0 · 设计 token 层（新样式只用变量，别再往旧规则上叠数字）
+   取值参考影牛：暗底、低对比表面、靠 1px 描边分层、唯一白胶囊 CTA
+   ============================================================ */
+:root {
+  --ou-bg: #0a0a0b;
+  --ou-surface: #141416;
+  --ou-surface-2: #1b1b1e;
+  --ou-line: rgba(255, 255, 255, 0.08);
+  --ou-line-strong: rgba(255, 255, 255, 0.16);
+  --ou-text: #f5f5f7;
+  --ou-text-2: rgba(245, 245, 247, 0.56);
+  --ou-text-3: rgba(245, 245, 247, 0.36);
+  --ou-cta-bg: #f5f5f7;
+  --ou-cta-text: #0a0a0b;
+  --ou-accent: #f0c36a;
+  --ou-radius: 12px;
+  --ou-radius-pill: 999px;
+  --ou-display-tracking: -0.04em;
+  --ou-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+/* ============================================================
+   v1.3.0 · 空房间等待屏（房码大到能念出来）
+   只在 .room-stage.is-waiting 下生效，播放态布局一行不动
+   ============================================================ */
+.waiting {
+  display: none;
+}
+
+.room-stage.is-waiting {
+  display: block;
+}
+
+.room-stage.is-waiting > .room-stage-main,
+.room-stage.is-waiting > .room-side {
+  display: none;
+}
+
+.room-stage.is-waiting .waiting {
+  display: grid;
+  place-items: center;
+  min-height: calc(100vh - 96px);
+  min-height: calc(100dvh - 96px);
+  padding: 96px 24px 56px;
+}
+
+.waiting-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  width: min(660px, 100%);
+  text-align: center;
+}
+
+.waiting-kicker {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ou-text-3);
+}
+
+.waiting-code {
+  font-size: clamp(48px, 9vw, 76px);
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.12em;
+  /* letter-spacing 会在末尾多出空格，把整体视觉重心推偏，这里补回来 */
+  text-indent: 0.12em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ou-text);
+  -webkit-user-select: all;
+  user-select: all;
+}
+
+.waiting-sub {
+  max-width: 30em;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--ou-text-2);
+}
+
+.waiting-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.waiting-primary,
+.waiting-ghost {
+  height: 46px;
+  padding: 0 26px;
+  border-radius: var(--ou-radius-pill);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background-color 0.16s var(--ou-ease), border-color 0.16s var(--ou-ease), transform 0.16s var(--ou-ease);
+}
+
+.waiting-primary {
+  border: 1px solid transparent;
+  background: var(--ou-cta-bg);
+  color: var(--ou-cta-text);
+  font-weight: 600;
+}
+
+.waiting-primary:hover {
+  background: #fff;
+}
+
+.waiting-ghost {
+  border: 1px solid var(--ou-line-strong);
+  background: transparent;
+  color: var(--ou-text);
+  font-size: 13.5px;
+}
+
+.waiting-ghost:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.waiting-primary:active,
+.waiting-ghost:active {
+  transform: scale(0.985);
+}
+
+.waiting-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ou-text-3);
+}
+
+.waiting-error {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ou-accent);
+}
+
+@media (max-width: 720px) {
+  .room-stage.is-waiting .waiting {
+    padding: 84px 20px 48px;
+  }
+
+  .waiting-inner {
+    gap: 14px;
+  }
+
+  .waiting-actions {
+    flex-direction: column;
+    width: 100%;
+    max-width: 320px;
+  }
+
+  .waiting-actions > button {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .waiting-primary,
+  .waiting-ghost {
+    transition: none;
+  }
+}
+
+/* ============================================================
+   v1.3.1 · 详情深链 /m/:id 的加载态与失败态
+   ============================================================ */
+.dt-page-state {
+  align-items: stretch;
+}
+
+.dt-deep-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 58vh;
+  padding: 24px;
+  text-align: center;
+  color: var(--ou-text-2);
+}
+
+.dt-deep-state strong {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ou-text);
+}
+
+.dt-deep-state span {
+  max-width: 32em;
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+.dt-deep-state .catalog-spinner {
+  margin-bottom: 4px;
+}
+
+.dt-deep-state.is-error strong {
+  color: var(--ou-accent);
+}
+
+.dt-deep-home {
+  height: 42px;
+  margin-top: 8px;
+  padding: 0 22px;
+  border: 1px solid transparent;
+  border-radius: var(--ou-radius-pill);
+  background: var(--ou-cta-bg);
+  color: var(--ou-cta-text);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dt-deep-home:hover {
+  background: #fff;
+}
+
+/* ============================================================
+   v1.3.2 · 片源条目里选中了预告片时明确提示（别让人以为要看正片）
+   ============================================================ */
+.cms-trailer-warn {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(240, 195, 106, 0.28);
+  border-radius: 10px;
+  background: rgba(240, 195, 106, 0.08);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ou-accent);
+}
+
+/* ============================================================
+   v1.3.3 放映室在场感：进度条上画出 TA 的位置
+   —— 独立于播放头的一个小点：实心=TA 在播，空心=TA 暂停，
+      和你的进度重合时自动淡出（你们在同一帧）。
+   ============================================================ */
+.player-scrub .scrub-inner {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+
+.scrub-inner .peer-dot {
+  position: absolute;
+  top: 50%;
+  /* 13px 是 seek-bar 手柄直径，点按手柄实际行程对齐，不能按 0-100% 铺满 */
+  left: calc(6.5px + (100% - 13px) * var(--peer, 0));
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 50%;
+  /* 深心白环：已播段是纯白、未播段是浅灰，深心才能两边都看得见 */
+  background: #0e0e12;
+  box-shadow: 0 0 0 1.6px rgba(255, 255, 255, 0.94), 0 0 6px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  z-index: 2;
+  transition: left 0.9s linear, opacity 0.2s ease;
+}
+
+.scrub-inner .peer-dot.is-paused {
+  opacity: 0.55;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scrub-inner .peer-dot {
+    transition: opacity 0.2s ease;
+  }
+}
+

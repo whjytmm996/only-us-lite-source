@@ -225,6 +225,7 @@ export function catalogToFilm(item: CatalogFilm, source?: PlaybackSource): Film 
     backdrop: item.backdrop,
     genres: item.genres,
     runtime: item.runtime,
+    voteAverage: item.voteAverage,
     externalIds,
   }
 }

@@ -99,6 +99,8 @@ export type Film = {
   backdrop?: string
   genres?: string[]
   runtime?: number
+  /** TMDB 评分（0-10），只有目录导入的片有；采集站条目没有。 */
+  voteAverage?: number
   externalIds?: FilmExternalId[]
   /** 苹果CMS 聚合片的完整索引；只有在线片源才有。 */
   cms?: CmsFilmRef

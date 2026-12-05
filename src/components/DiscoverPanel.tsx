@@ -15,12 +15,28 @@ import { isCmsApi, parseHttpUrl } from '../lib/sources'
 import { CmsSources } from './CmsSources'
 import { DEMO_FILMS } from '../lib/library'
 
+// 详情页深链：/m/tmdb-movie-123。可分享、可刷新、返回键行为正确。
+// 只认我们自己生成的 id 形态，其他路径一律当首页，避免把垃圾路径当详情。
+const DETAIL_PATH = /^\/m\/(tmdb-(?:movie|tv)-(\d+))\/?$/
+
+function parseDetailPath(pathname: string): { id: string; tmdbId: number; mediaType: 'movie' | 'tv' } | null {
+  const match = DETAIL_PATH.exec(pathname)
+  if (!match) return null
+  const tmdbId = Number(match[2])
+  if (!Number.isFinite(tmdbId) || tmdbId <= 0) return null
+  const mediaType = match[1].includes('-movie-') ? 'movie' : 'tv'
+  return { id: match[1], tmdbId, mediaType }
+}
+
+function detailPathOf(id: string): string {
+  return `/m/${id}`
+}
+
 type Props = {
   films: Film[]
   onPlay: (film: Film, source?: PlaybackSource) => void
   onSaveFilm: (film: Film) => Promise<Film>
-  librarySlot?: ReactNode
-}
+  librarySlot?: ReactNode}
 
 type SearchMode = 'idle' | 'loading' | 'remote' | 'local'
 
@@ -306,11 +322,6 @@ function CatalogDetailPanel({
   const [sourceUrl, setSourceUrl] = useState('')
   const [sourceError, setSourceError] = useState('')
   const [sourceBusy, setSourceBusy] = useState(false)
-  const [posterBroken, setPosterBroken] = useState(false)
-
-  useEffect(() => {
-    setPosterBroken(false)
-  }, [detail.poster])
 
   const play = (source?: PlaybackSource) => {
     const sourceFilm = source
@@ -390,188 +401,204 @@ function CatalogDetailPanel({
     }
   }
 
-  return (
-    <section className="catalog-detail" aria-label={`${detail.title} 详情`}>
-      {detail.backdrop && (
-        <div className="catalog-detail-backdrop" style={{ backgroundImage: `url(${detail.backdrop})` }} />
-      )}
-      {/* 手机端用横版剧照做通栏头图，代替挤在左上角的竖版海报；桌面端不显示，也不下载这张图。 */}
-      {detail.backdrop && (
-        <img className="catalog-detail-banner" src={posterSrc(detail.backdrop, 'w780')} alt="" loading="lazy" decoding="async" />
-      )}
+  const sortedLocal = sortedSources(localSources)
+  const primarySource = sortedLocal[0]
+  const sourceAnchorRef = useRef<HTMLDivElement>(null)
+  const jumpToSources = () => sourceAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const score = typeof detail.voteAverage === 'number' && detail.voteAverage > 0 ? detail.voteAverage : 0
 
-      <div className="catalog-detail-main">
-        {detail.poster && !posterBroken ? (
+  return (
+    <section className="dt">
+      <div className="dt-hero">
+        {detail.backdrop && (
           <img
-            className="catalog-detail-poster"
-            src={posterSrc(detail.poster)}
-            srcSet={posterSrcSet(detail.poster, ['w342', 'w500'])}
-            sizes="(max-width: 640px) 168px, 112px"
-            width={500}
-            height={750}
+            className="dt-hero-img"
+            src={posterSrc(detail.backdrop, 'w1280')}
+            srcSet={posterSrcSet(detail.backdrop, ['w780', 'w1280'])}
+            sizes="100vw"
             alt=""
             decoding="async"
-            onError={() => setPosterBroken(true)}
+            fetchPriority="high"
           />
-        ) : (
-          <span className="catalog-detail-poster catalog-detail-poster-fallback" aria-hidden="true">
-            {detail.title.slice(0, 1)}
-          </span>
         )}
-        <div>
-          <p className="catalog-kicker">{detail.mediaType === 'tv' ? '剧集' : '电影'} · TMDB</p>
-          <h2>{detail.title}</h2>
-          {(detail.originalTitle || detail.year) && (
-            <p className="catalog-sub">
-              {[detail.originalTitle && detail.originalTitle !== detail.title ? detail.originalTitle : '', detail.year]
-                .filter(Boolean)
-                .join(' · ')}
-            </p>
+        <div className="dt-hero-fade" aria-hidden="true" />
+        <div className="dt-hero-inner">
+          <p className="dt-kicker">{detail.mediaType === 'tv' ? '剧集' : '电影'} · TMDB</p>
+          <h1 className="dt-title">{detail.title}</h1>
+          {detail.originalTitle && detail.originalTitle !== detail.title && (
+            <p className="dt-original">{detail.originalTitle}</p>
           )}
-          {detail.overview && <p className="catalog-detail-overview">{detail.overview}</p>}
-          <div className="catalog-facts">
-            {detail.genres?.length ? <span>{detail.genres.join(' / ')}</span> : null}
+          <p className="dt-meta">
+            {score > 0 && <span className="dt-score">TMDB {score.toFixed(1)}</span>}
+            {detail.year ? <span>{detail.year}</span> : null}
+            {detail.genres?.length ? <span>{detail.genres.slice(0, 3).join(' / ')}</span> : null}
             {detail.runtime ? <span>{detail.runtime} 分钟</span> : null}
-            {detail.director ? <span>导演 {detail.director}</span> : null}
+            {localSources.length > 0 ? <span>{localSources.length} 个本机片源</span> : null}
+          </p>
+          <div className="dt-actions">
+            <button
+              className="dt-play"
+              type="button"
+              onClick={() => (primarySource ? play(primarySource) : jumpToSources())}
+            >
+              <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+                <path d="M7.6 4.6 19.4 12 7.6 19.4z" fill="currentColor" />
+              </svg>
+              {primarySource ? '和 TA 一起看' : '选片源，一起看'}
+            </button>
           </div>
+          {detail.overview && <p className="dt-overview">{detail.overview}</p>}
         </div>
       </div>
 
-      <div className="catalog-section catalog-source-section">
-        {localSources.length > 0 && (
-          <>
-            <div className="catalog-source-head">
-              <div>
-                <h3>本机片源</h3>
-              </div>
-              <span className="catalog-source-count">{localSources.length} 个</span>
-            </div>
-            <div className="catalog-source-list">
-              {sortedSources(localSources).map(source => (
-                <div className="catalog-source-row" key={source.id}>
-                  <div className="catalog-source-info">
-                    <strong>
-                      {source.name}
-                      {local?.defaultSourceId === source.id && <em>默认</em>}
-                    </strong>
-                    <span className="catalog-source-meta">{sourceMetaLabel(source)}</span>
-                    <span className={`catalog-source-health status-${source.lastCheckStatus ?? 'unknown'}`}>
-                      {sourceStatusLabel(source)}
-                    </span>
-                  </div>
-                  <button className="catalog-play" type="button" onClick={() => play(source)}>
-                    和 TA 一起看
-                  </button>
+      <div className="dt-body">
+        <div className="dt-main" ref={sourceAnchorRef}>
+          <CmsSources title={detail.title} year={detail.year} onPlay={onPlay} onSaveFilm={onSaveFilm} />
+
+          {localSources.length > 0 && (
+            <>
+              <div className="catalog-source-head dt-source-head">
+                <div>
+                  <h3>本机片源</h3>
                 </div>
-              ))}
-            </div>
-          </>
-        )}
-
-        <CmsSources title={detail.title} year={detail.year} onPlay={onPlay} onSaveFilm={onSaveFilm} />
-
-        <details className="catalog-source-compose">
-          <summary>{localSources.length > 0 ? '手动添加另一个播放源' : '手动添加播放源'}</summary>
-          <p className="catalog-hint">
-            MP4 / HLS 直链。保存后会直接建房开始播放。
-          </p>
-          <form className="catalog-source-form" onSubmit={submitSource}>
-            <input
-              value={sourceUrl}
-              onChange={event => {
-                setSourceUrl(event.target.value)
-                if (sourceError) setSourceError('')
-              }}
-              placeholder="https://your-cdn.com/movie.mp4 或 .m3u8"
-              inputMode="url"
-              autoComplete="off"
-              spellCheck={false}
-              aria-label="播放地址"
-            />
-            <button className="primary catalog-source-submit" type="submit" disabled={sourceBusy || !sourceUrl.trim()}>
-              {sourceBusy ? '正在创建…' : '和 TA 一起看'}
-            </button>
-          </form>
-          {sourceError && <p className="form-error" role="alert">{sourceError}</p>}
-        </details>
-      </div>
-
-      {((detail.cast && detail.cast.length > 0) ||
-        (detail.availability && detail.availability.length > 0) ||
-        (detail.seasons && detail.seasons.length > 0)) && (
-        <details className="catalog-more-info">
-          <summary>演员、平台与季</summary>
-          <div className="catalog-more-body">
-            {detail.cast && detail.cast.length > 0 && (
-              <div className="catalog-section">
-                <h3>演员</h3>
-                <div className="catalog-cast">
-                  {detail.cast.slice(0, 8).map(member => (
-                    <div className="catalog-cast-member" key={member.id}>
-                      {member.profile ? (
-                        <img
-                          src={posterSrc(tmdbImage(member.profile, 'w185'))}
-                          srcSet={posterSrcSet(tmdbImage(member.profile, 'w185'), ['w185'])}
-                          width={185}
-                          height={278}
-                          alt=""
-                          loading="lazy"
-                          decoding="async"
-                        />
-                      ) : (
-                        <span className="catalog-cast-fallback">{member.name.slice(0, 1)}</span>
-                      )}
-                      <strong>{member.name}</strong>
-                      {member.character && <em>{member.character}</em>}
-                    </div>
-                  ))}
-                </div>
+                <span className="catalog-source-count">{localSources.length} 个</span>
               </div>
-            )}
-
-            {detail.availability && detail.availability.length > 0 && (
-              <div className="catalog-section">
-                <h3>官方观看平台</h3>
-                <p className="catalog-hint">只作平台信息，不会当作站内播放源。</p>
-                <div className="catalog-offers">
-                  {detail.availability.map(offer => (
-                    offer.url ? (
-                      <a
-                        className="catalog-offer"
-                        href={offer.url}
-                        key={`${offer.providerId}-${offer.offerType}`}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        {offer.logo && <img src={posterSrc(tmdbImage(offer.logo, 'w342'))} alt="" />}
-                        <span>{offer.providerName}</span>
-                        <em>{offerLabel(offer.offerType)}</em>
-                      </a>
-                    ) : (
-                      <span className="catalog-offer" key={`${offer.providerId}-${offer.offerType}`}>
-                        {offer.logo && <img src={posterSrc(tmdbImage(offer.logo, 'w342'))} alt="" />}
-                        <span>{offer.providerName}</span>
-                        <em>{offerLabel(offer.offerType)}</em>
+              <div className="catalog-source-list">
+                {sortedLocal.map(source => (
+                  <div className="catalog-source-row" key={source.id}>
+                    <div className="catalog-source-info">
+                      <strong>
+                        {source.name}
+                        {local?.defaultSourceId === source.id && <em>默认</em>}
+                      </strong>
+                      <span className="catalog-source-meta">{sourceMetaLabel(source)}</span>
+                      <span className={`catalog-source-health status-${source.lastCheckStatus ?? 'unknown'}`}>
+                        {sourceStatusLabel(source)}
                       </span>
-                    )
-                  ))}
-                </div>
+                    </div>
+                    <button className="catalog-play" type="button" onClick={() => play(source)}>
+                      和 TA 一起看
+                    </button>
+                  </div>
+                ))}
               </div>
-            )}
+            </>
+          )}
 
-            {detail.seasons && detail.seasons.length > 0 && (
-              <div className="catalog-section">
-                <h3>季</h3>
-                <div className="catalog-seasons">
-                  {detail.seasons.filter(season => season.seasonNumber > 0).map(season => (
-                    <span key={season.id}>{season.name} · {season.episodeCount} 集</span>
-                  ))}
-                </div>
+          <details className="catalog-source-compose">
+            <summary>{localSources.length > 0 ? '手动添加另一个播放源' : '手动添加播放源'}</summary>
+            <p className="catalog-hint">MP4 / HLS 直链。保存后会直接建房开始播放。</p>
+            <form className="catalog-source-form" onSubmit={submitSource}>
+              <input
+                value={sourceUrl}
+                onChange={event => {
+                  setSourceUrl(event.target.value)
+                  if (sourceError) setSourceError('')
+                }}
+                placeholder="https://your-cdn.com/movie.mp4 或 .m3u8"
+                inputMode="url"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label="播放地址"
+              />
+              <button className="primary catalog-source-submit" type="submit" disabled={sourceBusy || !sourceUrl.trim()}>
+                {sourceBusy ? '正在创建…' : '和 TA 一起看'}
+              </button>
+            </form>
+            {sourceError && <p className="form-error" role="alert">{sourceError}</p>}
+          </details>
+        </div>
+
+        <aside className="dt-aside">
+          <h4>信息</h4>
+          <dl className="dt-facts">
+            {detail.director ? (
+              <div>
+                <dt>导演</dt>
+                <dd>{detail.director}</dd>
               </div>
-            )}
-          </div>
-        </details>
-      )}
+            ) : null}
+            <div>
+              <dt>类型</dt>
+              <dd>{detail.mediaType === 'tv' ? '剧集' : '电影'}</dd>
+            </div>
+            {detail.runtime ? (
+              <div>
+                <dt>片长</dt>
+                <dd>{detail.runtime} 分钟</dd>
+              </div>
+            ) : null}
+            {detail.genres?.length ? (
+              <div>
+                <dt>题材</dt>
+                <dd>{detail.genres.join(' / ')}</dd>
+              </div>
+            ) : null}
+            {detail.seasons && detail.seasons.length > 0 ? (
+              <div>
+                <dt>季</dt>
+                <dd>{detail.seasons.filter(season => season.seasonNumber > 0).length} 季</dd>
+              </div>
+            ) : null}
+          </dl>
+
+          {detail.cast && detail.cast.length > 0 && (
+            <div className="dt-cast">
+              <h4>主演</h4>
+              <div className="dt-cast-list">
+                {detail.cast.slice(0, 6).map(member => (
+                  <div className="dt-cast-member" key={member.id}>
+                    {member.profile ? (
+                      <img
+                        src={posterSrc(tmdbImage(member.profile, 'w185'))}
+                        width={185}
+                        height={278}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    ) : (
+                      <span className="dt-cast-fallback">{member.name.slice(0, 1)}</span>
+                    )}
+                    <strong>{member.name}</strong>
+                    {member.character && <em>{member.character}</em>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {detail.availability && detail.availability.length > 0 && (
+            <div className="dt-offers">
+              <h4>官方观看平台</h4>
+              <p className="catalog-hint">只作平台信息，不会当作站内播放源。</p>
+              <div className="catalog-offers">
+                {detail.availability.map(offer =>
+                  offer.url ? (
+                    <a
+                      className="catalog-offer"
+                      href={offer.url}
+                      key={`${offer.providerId}-${offer.offerType}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {offer.logo && <img src={posterSrc(tmdbImage(offer.logo, 'w342'))} alt="" loading="lazy" decoding="async" />}
+                      <span>{offer.providerName}</span>
+                      <em>{offerLabel(offer.offerType)}</em>
+                    </a>
+                  ) : (
+                    <span className="catalog-offer" key={`${offer.providerId}-${offer.offerType}`}>
+                      {offer.logo && <img src={posterSrc(tmdbImage(offer.logo, 'w342'))} alt="" loading="lazy" decoding="async" />}
+                      <span>{offer.providerName}</span>
+                      <em>{offerLabel(offer.offerType)}</em>
+                    </span>
+                  ),
+                )}
+              </div>
+            </div>
+          )}
+        </aside>
+      </div>
     </section>
   )
 }
@@ -595,7 +622,7 @@ function CatalogDetailModal({
   detailError: string
   onRetry: () => void
 }) {
-  const dialogRef = useRef<HTMLElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
 
@@ -652,46 +679,42 @@ function CatalogDetailModal({
   }, [])
 
   return createPortal(
-    <div
-      className="catalog-modal-backdrop"
-      onMouseDown={event => {
-        if (event.target === event.currentTarget) onClose()
-      }}
-    >
-      <section
-        className="catalog-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`${detail.title} 详情`}
-        aria-busy={status === 'loading'}
-        ref={dialogRef}
-        tabIndex={-1}
-      >
-        <header className="catalog-modal-head">
-          <span className="catalog-modal-kicker">影片详情</span>
-          <button className="ghost catalog-modal-close" type="button" onClick={onClose} aria-label="关闭详情">关闭</button>
-        </header>
-        <div className="catalog-modal-body">
-          {status === 'loading' && (
-            <p className="catalog-detail-state is-loading" role="status">
-              <i className="catalog-spinner" aria-hidden="true" />
-              正在补全简介、演员和平台信息；填播放源和创建房间可以先用。
-            </p>
-          )}
-          {status === 'error' && (
-            <div className="catalog-detail-state is-error" role="alert">
-              <span>详情资料加载失败：{detailError}。仍可填写播放源并创建房间。</span>
-              <button type="button" onClick={onRetry}>重试读取详情</button>
-            </div>
-          )}
-          <CatalogDetailPanel
-            detail={detail}
-            films={films}
-            onPlay={onPlay}
-            onSaveFilm={onSaveFilm}
-          />
-        </div>
-      </section>
+    <div className="dt-page" role="dialog" aria-modal="true" aria-label={`${detail.title} 详情`} ref={dialogRef} tabIndex={-1}>
+      <header className="dt-topbar">
+        <button className="dt-back" type="button" onClick={onClose} aria-label="返回首页">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          返回
+        </button>
+        <span className="dt-brand">
+          <span className="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="14" height="14">
+              <rect x="4" y="7" width="18" height="13" rx="3" fill="currentColor" opacity=".9" />
+              <rect x="20" y="13" width="8" height="12" rx="3" fill="currentColor" opacity=".55" />
+              <circle cx="9" cy="13.5" r="1.6" fill="#0a0b10" />
+              <circle cx="17" cy="13.5" r="1.6" fill="#0a0b10" />
+            </svg>
+          </span>
+          一起看
+        </span>
+      </header>
+
+      <div className="dt-page-body" aria-busy={status === 'loading'}>
+        {status === 'loading' && (
+          <p className="catalog-detail-state is-loading" role="status">
+            <i className="catalog-spinner" aria-hidden="true" />
+            正在补全简介、演员和平台信息；填播放源和创建房间可以先用。
+          </p>
+        )}
+        {status === 'error' && (
+          <div className="catalog-detail-state is-error" role="alert">
+            <span>详情资料加载失败：{detailError}。仍可填写播放源并创建房间。</span>
+            <button type="button" onClick={onRetry}>重试读取详情</button>
+          </div>
+        )}
+        <CatalogDetailPanel detail={detail} films={films} onPlay={onPlay} onSaveFilm={onSaveFilm} />
+      </div>
     </div>,
     document.body,
   )
@@ -707,6 +730,9 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
   const [detail, setDetail] = useState<CatalogDetail | null>(null)
   const [detailStatus, setDetailStatus] = useState<'loading' | 'ready' | 'error'>('ready')
   const [detailError, setDetailError] = useState('')
+  // 深链冷启动：/m/:id 直接进，先把资料拉回来再开页，期间给一屏加载态。
+  const [deepLoading, setDeepLoading] = useState(false)
+  const [deepError, setDeepError] = useState('')
   const [trending, setTrendingRaw] = useState<CatalogFilm[]>([])
   const [trendingLoading, setTrendingLoading] = useState(false)
   const [trendingError, setTrendingError] = useState('')
@@ -860,9 +886,77 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
     }
   }
 
+  // 地址栏同步：进详情写 /m/:id，退出回到 /（保留 ?room=，房间链接不能破）。
+  const pushDetailUrl = (id: string) => {
+    const next = detailPathOf(id) + window.location.search
+    if (window.location.pathname + window.location.search === next) return
+    window.history.pushState({ film: id }, '', next)
+  }
+
+  const restoreListUrl = () => {
+    if (!parseDetailPath(window.location.pathname)) return
+    window.history.replaceState(window.history.state, '', `/${window.location.search}`)
+  }
+
+  const openDetailById = async (tmdbId: number, mediaType: 'movie' | 'tv') => {
+    const cacheKey = `${mediaType}:${tmdbId}:zh-CN`
+    const cached = detailCacheRef.current.get(cacheKey)
+    if (cached) {
+      setDetail(attachLocalSources(cached, allFilms))
+      setDetailStatus('ready')
+      setDeepError('')
+      return
+    }
+    detailAbortRef.current?.abort()
+    const controller = new AbortController()
+    detailAbortRef.current = controller
+    const requestId = ++detailRequestIdRef.current
+    setDeepLoading(true)
+    setDeepError('')
+    setDetailStatus('loading')
+    try {
+      const data = await getCatalogDetail(tmdbId, mediaType, { language: 'zh-CN', signal: controller.signal })
+      if (requestId !== detailRequestIdRef.current || controller.signal.aborted) return
+      detailCacheRef.current.set(cacheKey, data)
+      setDetail(attachLocalSources(data, allFilms))
+      setDetailStatus('ready')
+    } catch (err) {
+      if (requestId !== detailRequestIdRef.current || controller.signal.aborted) return
+      setDeepError(
+        err instanceof CatalogApiError && err.status === 404
+          ? '这部片在片库里找不到了，可能已下架。'
+          : err instanceof Error ? err.message : '影片详情加载失败',
+      )
+      setDetailStatus('error')
+    } finally {
+      if (detailAbortRef.current === controller) detailAbortRef.current = null
+      if (requestId === detailRequestIdRef.current) setDeepLoading(false)
+    }
+  }
+
+  // 深链冷启动 + 返回键：URL 里没有 /m/ 就关掉详情，不写 history。
+  useEffect(() => {
+    const parsed = parseDetailPath(window.location.pathname)
+    if (parsed) void openDetailById(parsed.tmdbId, parsed.mediaType)
+    const onPopState = () => {
+      if (parseDetailPath(window.location.pathname)) return
+      detailAbortRef.current?.abort()
+      detailAbortRef.current = null
+      detailRequestIdRef.current += 1
+      setDetail(null)
+      setDetailStatus('ready')
+      setDeepLoading(false)
+      setDeepError('')
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const openDetail = async (item: CatalogFilm, trigger?: HTMLButtonElement) => {
     if (item.tmdbId <= 0) return
     if (trigger) detailReturnFocus.current = trigger
+    pushDetailUrl(item.id)
     const cacheKey = `${item.mediaType}:${item.tmdbId}:zh-CN`
     const cached = detailCacheRef.current.get(cacheKey)
 
@@ -912,9 +1006,12 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
     detailRequestIdRef.current += 1
     const returnFocus = detailReturnFocus.current
     pendingFocusRef.current = returnFocus
+    restoreListUrl()
     setDetail(null)
     setDetailStatus('ready')
     setDetailError('')
+    setDeepLoading(false)
+    setDeepError('')
   }
 
   const retryDetail = () => {
@@ -1058,13 +1155,57 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
         <CatalogDetailModal
           detail={detail}
           films={allFilms}
-          onPlay={onPlay}
+          onPlay={(film, source) => {
+            // 从详情直接开播：先把地址栏还原成首页，进房时才不会写成 /m/x?room=…
+            restoreListUrl()
+            onPlay(film, source)
+          }}
           onSaveFilm={onSaveFilm}
           onClose={closeDetail}
           status={detailStatus}
           detailError={detailError}
           onRetry={retryDetail}
         />
+      )}
+
+      {!detail && deepLoading && (
+        <div className="dt-page dt-page-state" role="dialog" aria-modal="true" aria-label="正在打开影片详情">
+          <header className="dt-topbar">
+            <button className="dt-back" type="button" onClick={closeDetail} aria-label="返回首页">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              返回
+            </button>
+          </header>
+          <div className="dt-page-body">
+            <div className="dt-deep-state" role="status">
+              <i className="catalog-spinner" aria-hidden="true" />
+              <strong>正在打开这部片…</strong>
+              <span>第一次打开要拉一次资料，之后秒开。</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!detail && !deepLoading && deepError && (
+        <div className="dt-page dt-page-state" role="dialog" aria-modal="true" aria-label="影片详情打不开">
+          <header className="dt-topbar">
+            <button className="dt-back" type="button" onClick={closeDetail} aria-label="返回首页">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              返回
+            </button>
+          </header>
+          <div className="dt-page-body">
+            <div className="dt-deep-state is-error" role="alert">
+              <strong>这条链接打不开</strong>
+              <span>{deepError}</span>
+              <button type="button" className="dt-deep-home" onClick={closeDetail}>回首页挑片</button>
+            </div>
+          </div>
+        </div>
       )}
 
       {mode === 'local' && localResults.length === 0 && (

@@ -5,6 +5,7 @@ import {
   cmsCacheKey,
   deleteCachedCmsSearch,
   getCachedCmsSearch,
+  isCmsTrailerName,
   normalizeCmsName,
   rankCmsFilms,
   setCachedCmsSearch,
@@ -160,6 +161,12 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
                 ))}
               </select>
             </label>
+          )}
+
+          {isCmsTrailerName(film.name) && (
+            <p className="cms-trailer-warn" role="status">
+              这条是预告片或花絮，不是正片。换个「条目」，或点下面「其他线路」看看。
+            </p>
           )}
 
           <div className="cms-play">

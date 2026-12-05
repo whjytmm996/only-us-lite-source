@@ -45,6 +45,9 @@ type Presence = {
   buffering: boolean
   filmId?: string
   sourceId?: string
+  time?: number
+  duration?: number
+  playing?: boolean
   updatedAt: number
 }
 
@@ -81,11 +84,17 @@ function cleanText(value: unknown, max: number): string | undefined {
 
 function normalizePresence(value: unknown, now: number): Presence {
   if (!isRecord(value)) throw new RoomError('presence 必须是对象')
+  const rawTime = Number(value.time)
+  const rawDuration = Number(value.duration)
   return {
     ready: Boolean(value.ready),
     buffering: Boolean(value.buffering),
     filmId: cleanText(value.filmId, 120),
     sourceId: cleanText(value.sourceId, 120),
+    // 只在轮询兜底路径里落库；实时通道的位置心跳不会走到这里。
+    time: Number.isFinite(rawTime) && rawTime >= 0 ? Math.min(rawTime, 86_400) : undefined,
+    duration: Number.isFinite(rawDuration) && rawDuration > 0 ? Math.min(rawDuration, 86_400) : undefined,
+    playing: typeof value.playing === 'boolean' ? value.playing : undefined,
     updatedAt: now,
   }
 }

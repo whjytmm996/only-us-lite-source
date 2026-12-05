@@ -26,5 +26,17 @@ dist-ssr
 # Local secrets / wrangler state / scratch (never publish)
 .dev.vars
 .dev.vars.*
+.env
+.env.local
+.env.*.local
 .wrangler/
 .tmp/
+
+# 历史源码快照、发布包、本机片库数据（体积大或含个人数据）
+versions/
+releases/
+*.zip
+onlyus-library-*.json
+
+# agent scratch
+.workbuddy-ai/

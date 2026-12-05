@@ -1,12 +1,10 @@
 param(
   [Parameter(Mandatory = $true)][string]$Version,
   [Parameter(Mandatory = $true)][string]$SnapshotDir,
-  [string]$BaseUrl = '',
+  [string]$BaseUrl = 'https://only-us-lite.pages.dev',
   [string]$PreviewUrl = '',
   [string]$ProjectRoot = (Split-Path -Parent $PSScriptRoot)
 )
-
-if (-not $BaseUrl) { throw 'BaseUrl is required.' }
 
 $ErrorActionPreference = 'Stop'
 Set-Location $ProjectRoot
