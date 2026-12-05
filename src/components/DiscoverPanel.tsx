@@ -10,7 +10,7 @@ import {
   type CatalogDetail,
   type CatalogFilm,
 } from '../lib/catalog'
-import { getCatalogDetail, getTrendingCatalog, searchCatalog, posterSrc, posterSrcSet, CatalogApiError } from '../lib/catalog-client'
+import { getCatalogDetail, getDiscoverCatalog, getTrendingCatalog, searchCatalog, posterSrc, posterSrcSet, CatalogApiError } from '../lib/catalog-client'
 import { isCmsApi, parseHttpUrl } from '../lib/sources'
 import { CmsSources } from './CmsSources'
 import { DEMO_FILMS } from '../lib/library'
@@ -720,6 +720,9 @@ function CatalogDetailModal({
   )
 }
 
+// 首页分类：「全部」回到周热门，其余走 TMDB discover；标签必须命中后端白名单类型名。
+const GENRE_TAGS = ['全部', '动作', '喜剧', '科幻', '剧情', '爱情', '悬疑', '动画', '奇幻', '冒险']
+
 export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props) {
   const [query, setQuery] = useState('')
   const [submitted, setSubmitted] = useState('')
@@ -736,6 +739,10 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
   const [trending, setTrendingRaw] = useState<CatalogFilm[]>([])
   const [trendingLoading, setTrendingLoading] = useState(false)
   const [trendingError, setTrendingError] = useState('')
+  const [activeGenre, setActiveGenre] = useState('全部')
+  const [discover, setDiscover] = useState<CatalogFilm[]>([])
+  const [discoverLoading, setDiscoverLoading] = useState(false)
+  const [discoverError, setDiscoverError] = useState('')
   const [catalogExpanded, setCatalogExpanded] = useState(false)
   const detailReturnFocus = useRef<HTMLElement | null>(null)
   const pendingFocusRef = useRef<HTMLElement | null>(null)
@@ -744,11 +751,14 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
   const detailRequestIdRef = useRef(0)
   const searchAbortRef = useRef<AbortController | null>(null)
   const searchRequestIdRef = useRef(0)
+  const discoverAbortRef = useRef<AbortController | null>(null)
+  const discoverRequestIdRef = useRef(0)
 
   useEffect(() => {
     return () => {
       detailAbortRef.current?.abort()
       searchAbortRef.current?.abort()
+      discoverAbortRef.current?.abort()
     }
   }, [])
 
@@ -802,6 +812,43 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
     () => trending.map(item => attachLocalSources(item, allFilms)),
     [trending, allFilms],
   )
+  const discoverWithSources = useMemo(
+    () => discover.map(item => attachLocalSources(item, allFilms)),
+    [discover, allFilms],
+  )
+  const isAllGenre = activeGenre === '全部'
+  const railItems = isAllGenre ? trendingWithSources : discoverWithSources
+
+  const selectGenre = async (genre: string) => {
+    if (genre === activeGenre) return
+    setActiveGenre(genre)
+    setCatalogExpanded(false)
+    if (genre === '全部') return
+
+    discoverAbortRef.current?.abort()
+    const controller = new AbortController()
+    discoverAbortRef.current = controller
+    const requestId = ++discoverRequestIdRef.current
+    setDiscoverLoading(true)
+    setDiscoverError('')
+    try {
+      const response = await getDiscoverCatalog(genre, { language: 'zh-CN', signal: controller.signal })
+      if (requestId !== discoverRequestIdRef.current || controller.signal.aborted) return
+      setDiscover(response.results)
+    } catch (err) {
+      if (requestId !== discoverRequestIdRef.current || controller.signal.aborted) return
+      setDiscover([])
+      setDiscoverError(
+        err instanceof CatalogApiError && err.code === 'provider_not_configured'
+          ? 'TMDB 未配置，类型目录暂不可用。'
+          : err instanceof Error ? err.message : '该类型加载失败',
+      )
+    } finally {
+      if (!controller.signal.aborted) setDiscoverLoading(false)
+      if (discoverAbortRef.current === controller) discoverAbortRef.current = null
+    }
+  }
+
   // 大图首页优先用“有剧照、有简介”的片，画面和文字才都完整；都不全时再用原顺序。
   const heroItems = useMemo(() => {
     const complete = trendingWithSources.filter(item => item.backdrop && item.overview)
@@ -1087,16 +1134,44 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
         <LocalFilmGrid films={localResults} onPlay={onPlay} title="本机片库先给你" />
       )}
 
-      {(mode === 'idle' || searchEmpty) && trendingWithSources.length > 0 && (
+      {mode === 'idle' && (
+        <div className="genre-chips" role="group" aria-label="影片类型">
+          {GENRE_TAGS.map(tag => (
+            <button
+              key={tag}
+              type="button"
+              className={`genre-chip${activeGenre === tag ? ' is-active' : ''}`}
+              aria-pressed={activeGenre === tag}
+              onClick={() => void selectGenre(tag)}
+            >
+              {tag}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {(mode === 'idle' || searchEmpty) && railItems.length > 0 && (
         <div className="catalog-section catalog-trending" id="catalog-trending">
           <div className="catalog-trending-head">
             <div className="catalog-trending-title">
-              <h3>热门电影</h3>
-              <p>{searchEmpty ? '没搜到，就从热门里挑一部。' : '最近大家都在看的，点开选个片源就能一起看。'}</p>
+              <h3>{isAllGenre ? '热门电影' : `「${activeGenre}」电影`}</h3>
+              <p>
+                {searchEmpty
+                  ? '没搜到，就从热门里挑一部。'
+                  : isAllGenre
+                    ? '最近大家都在看的，点开选个片源就能一起看。'
+                    : `按「${activeGenre}」挑出来的片，点开选个片源就能一起看。`}
+              </p>
             </div>
             <div className="catalog-trending-actions">
-              <span>{trendingLoading ? '刷新中' : `${trendingWithSources.length} 部`}</span>
-              {trendingWithSources.length > 6 && (
+              <span>
+                {!isAllGenre && discoverLoading
+                  ? '加载中'
+                  : isAllGenre && trendingLoading
+                    ? '刷新中'
+                    : `${railItems.length} 部`}
+              </span>
+              {railItems.length > 6 && (
                 <button
                   className="catalog-expand-link"
                   type="button"
@@ -1109,7 +1184,7 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
             </div>
           </div>
           <div className={catalogExpanded ? 'catalog-grid' : 'catalog-grid is-rail'}>
-            {trendingWithSources.map(item => (
+            {railItems.map(item => (
               <CatalogResultCard
                 key={item.id}
                 item={item}
@@ -1118,6 +1193,33 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot }: Props)
             ))}
           </div>
         </div>
+      )}
+
+      {mode === 'idle' && !isAllGenre && discoverLoading && railItems.length === 0 && (
+        <div className="catalog-section catalog-search-loading" role="status" aria-live="polite">
+          <div className="catalog-trending-head">
+            <div>
+              <h3>正在找「{activeGenre}」片</h3>
+              <p>按热度排序，稍等。</p>
+            </div>
+          </div>
+          <div className="catalog-grid" aria-hidden="true">
+            {[0, 1, 2, 3].map(index => (
+              <div className="catalog-skeleton-card" key={index}>
+                <i className="catalog-skeleton-cover" />
+                <div className="catalog-skeleton-body">
+                  <i />
+                  <i />
+                  <i />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {mode === 'idle' && !isAllGenre && !discoverLoading && discoverError && (
+        <p className="discover-error is-warning">{discoverError}</p>
       )}
 
       {mode === 'idle' && !trendingLoading && trendingError && (

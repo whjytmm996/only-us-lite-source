@@ -1,4 +1,4 @@
-import { CatalogError, detailTmdb, searchTmdb, trendingTmdb, type CatalogEnv } from '../lib/tmdb'
+import { CatalogError, detailTmdb, discoverTmdb, searchTmdb, trendingTmdb, type CatalogEnv } from '../lib/tmdb'
 import type { CatalogMediaType } from '../../src/lib/catalog'
 import { handleRoomRequest, RoomError, type RoomEnv } from '../lib/room'
 import { searchCms } from '../lib/cms'
@@ -281,6 +281,15 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
       const page = Math.min(10, Math.max(1, Number(url.searchParams.get('page') ?? '1') || 1))
       return await cachedJson(ctx, url, () =>
         trendingTmdb(ctx.env, url.searchParams.get('language'), page),
+      )
+    }
+
+    if (path === '/catalog/discover') {
+      const genre = (url.searchParams.get('genre') ?? '').trim()
+      if (!genre) return json({ error: '缺少影片类型', code: 'invalid_query' }, { status: 400 })
+      const page = Math.min(10, Math.max(1, Number(url.searchParams.get('page') ?? '1') || 1))
+      return await cachedJson(ctx, url, () =>
+        discoverTmdb(ctx.env, genre, url.searchParams.get('language'), page),
       )
     }
 

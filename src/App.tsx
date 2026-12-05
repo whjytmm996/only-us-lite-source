@@ -1640,20 +1640,22 @@ function App() {
                         ))}
                       </div>
                     )}
-                    <div className="episode-grid" role="group" aria-label="切换集数">
-                      {(cmsCurrentLine ?? cmsReference).episodes.map((item, index) => (
-                        <button
-                          key={`${index}-${item.url}`}
-                          type="button"
-                          className={`episode-cell${index === Math.max(cmsCurrentIndex, 0) ? ' is-current' : ''}`}
-                          onClick={() => switchCmsEpisode(index)}
-                          aria-current={index === Math.max(cmsCurrentIndex, 0)}
-                          title={item.name}
-                        >
-                          {index + 1}
-                        </button>
-                      ))}
-                    </div>
+                    {(cmsCurrentLine ?? cmsReference).episodes.length > 1 && (
+                      <div className="episode-grid" role="group" aria-label="切换集数">
+                        {(cmsCurrentLine ?? cmsReference).episodes.map((item, index) => (
+                          <button
+                            key={`${index}-${item.url}`}
+                            type="button"
+                            className={`episode-cell${index === Math.max(cmsCurrentIndex, 0) ? ' is-current' : ''}`}
+                            onClick={() => switchCmsEpisode(index)}
+                            aria-current={index === Math.max(cmsCurrentIndex, 0)}
+                            title={item.name}
+                          >
+                            {index + 1}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <p className="side-empty">

@@ -10055,3 +10055,44 @@ body.is-room .shell-room {
   white-space: nowrap;
 }
 
+
+/* ===== v1.3.6 首页剧情分类 chips ===== */
+.genre-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0 2px;
+}
+
+.genre-chip {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.62);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  height: 34px;
+  padding: 0 15px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.genre-chip:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+  color: #fff;
+}
+
+.genre-chip.is-active {
+  background: #f5f6f8;
+  border-color: transparent;
+  color: #0a0b10;
+  font-weight: 600;
+}
+
+@media (max-width: 640px) {
+  .genre-chips { gap: 7px; }
+  .genre-chip { height: 32px; padding: 0 13px; font-size: 12.5px; }
+}

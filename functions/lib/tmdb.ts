@@ -97,6 +97,11 @@ const GENRE_NAMES: Record<number, string> = {
   10766: '肥皂剧', 10767: '脱口秀', 10768: '战争政治',
 }
 
+/** 中文类型名 → TMDB genre id，首页分类 chip 只允许取这张白名单。 */
+const GENRE_IDS: Record<string, number> = Object.fromEntries(
+  Object.entries(GENRE_NAMES).map(([id, name]) => [name, Number(id)]),
+)
+
 function normalizeLanguage(value: string | null): string {
   if (!value) return 'zh-CN'
   const allowed = new Set(['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'fr-FR', 'de-DE'])
@@ -388,6 +393,44 @@ export async function trendingTmdb(
     page: String(page),
   })
   const data = await tmdbFetch<TmdbSearchResponse>(env, '/trending/movie/week', params)
+  const results = (data.results ?? [])
+    .map(item => mapSearchItem(item, 'movie'))
+    .filter((item): item is CatalogFilm => Boolean(item))
+  return {
+    provider: 'tmdb',
+    page: data.page ?? page,
+    totalPages: data.total_pages ?? 0,
+    results,
+  }
+}
+
+/** 按类型拉片：首页分类 chip 用，只放行白名单里的中文类型名。 */
+export async function discoverTmdb(
+  env: CatalogEnv,
+  genre: string,
+  language: string | null,
+  page: number,
+): Promise<CatalogTrendingResponse> {
+  const genreId = GENRE_IDS[genre]
+  if (!genreId) throw new CatalogError(400, 'invalid_query', '未知的影片类型')
+
+  if (env.CATALOG_MOCK === '1') {
+    return {
+      provider: 'tmdb',
+      page: 1,
+      totalPages: 1,
+      results: MOCK_FILMS.filter(film => film.genres?.includes(genre)),
+    }
+  }
+
+  const params = new URLSearchParams({
+    language: normalizeLanguage(language),
+    sort_by: 'popularity.desc',
+    with_genres: String(genreId),
+    include_adult: 'false',
+    page: String(page),
+  })
+  const data = await tmdbFetch<TmdbSearchResponse>(env, '/discover/movie', params)
   const results = (data.results ?? [])
     .map(item => mapSearchItem(item, 'movie'))
     .filter((item): item is CatalogFilm => Boolean(item))

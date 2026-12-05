@@ -117,6 +117,18 @@ export async function getTrendingCatalog(
   return requestJson<CatalogTrendingResponse>(`/catalog/trending?${params}`, options.signal)
 }
 
+export async function getDiscoverCatalog(
+  genre: string,
+  options: { language?: string; page?: number; signal?: AbortSignal } = {},
+): Promise<CatalogTrendingResponse> {
+  const params = new URLSearchParams({
+    genre: genre.trim(),
+    language: options.language ?? 'zh-CN',
+    page: String(options.page ?? 1),
+  })
+  return requestJson<CatalogTrendingResponse>(`/catalog/discover?${params}`, options.signal)
+}
+
 export async function getCatalogDetail(
   tmdbId: number,
   mediaType: 'movie' | 'tv',

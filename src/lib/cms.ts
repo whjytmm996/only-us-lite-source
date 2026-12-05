@@ -163,11 +163,18 @@ export type CmsLineOption = {
   index: number
 }
 
-/** 某一条线里所有能对齐到「reference 第 referenceIndex 集」的线路，用于线路下拉。 */
+/** 某一条线里所有能对齐到「reference 第 referenceIndex 集」的线路，用于线路下拉。同名线路只留第一条，避免重复镜像占满 chips。 */
 export function cmsLineOptions(film: CmsFilm, reference: CmsLine, referenceIndex: number): CmsLineOption[] {
+  const seenNames = new Set<string>()
   return film.lines
     .map(line => ({ line, index: alignLineIndex(line, reference, referenceIndex) }))
     .filter(option => option.index >= 0)
+    .filter(option => {
+      const name = option.line.sourceName
+      if (seenNames.has(name)) return false
+      seenNames.add(name)
+      return true
+    })
 }
 
 /** 在整部片的索引里按集标识找一条能播的线路。 */
