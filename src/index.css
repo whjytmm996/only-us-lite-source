@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   font-family:
     "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -9970,7 +9970,7 @@ body.is-room .shell-room {
 }
 
 /* 15.4% 时一屏 6.5 张，右侧只露 12px 的边，等于没暗示。
-   收到 14.7%：6 张整卡 + 第 7 张露出约 45px，用户一眼看出还能往后滑。 */
+   收到 14.7%：6 张整卡 + 第 7 张露出约 70px，用户一眼看出还能往后滑。 */
 .catalog-grid.is-rail .catalog-card {
   flex: 0 0 clamp(150px, 14.7%, 216px);
 }
