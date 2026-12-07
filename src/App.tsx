@@ -9,6 +9,7 @@ import { APP_VERSION } from './version'
 import { DEMO_FILMS, defaultSource, filmUrl, sourcesOf, type Film, type FilmSource } from './lib/library'
 import { prefetchHls } from './lib/hls-prefetch'
 import { useRoom } from './lib/use-room'
+import { applyPrefs, DEFAULT_PREFS, loadPrefs, savePrefs, type Prefs } from './lib/prefs'
 import {
   isCmsApi,
   parseHttpUrl,
@@ -16,9 +17,11 @@ import {
 } from './lib/sources'
 import {
   addDiagnostic,
+  clearDiagnostics,
   deleteFilm,
   exportLibrary,
   importLibrary,
+  listDiagnostics,
   listFilms,
   listProgress,
   migrateLegacySources,
@@ -250,6 +253,12 @@ function App() {
   const [progress, setProgress] = useState<PlaybackProgress[]>([])
   const [pendingStart, setPendingStart] = useState<{ film: Film; source?: FilmSource; time: number } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // 偏好只影响本机观感，异步读一次即可，失败就用默认值。
+  const [prefs, setPrefs] = useState<Prefs>(DEFAULT_PREFS)
+  const [diagnosticCount, setDiagnosticCount] = useState(0)
+  const [diagCleared, setDiagCleared] = useState('')
+  const [versionBusy, setVersionBusy] = useState(false)
+  const [versionCheck, setVersionCheck] = useState('')
   // 房间右栏默认看选集，点「详情」切到简介。
   const [sidePanel, setSidePanel] = useState<'episodes' | 'info'>('episodes')
   // 首页导航浮在影片大图上：页面顶上时透明，滚过之后变成毛玻璃，保证字能看清。
@@ -260,6 +269,62 @@ function App() {
     window.addEventListener('scroll', sync, { passive: true })
     return () => window.removeEventListener('scroll', sync)
   }, [])
+
+  // 偏好读一次；读失败保持默认值，不能让设置面板打不开。
+  useEffect(() => {
+    void loadPrefs()
+      .then(next => {
+        setPrefs(next)
+        applyPrefs(next)
+      })
+      .catch(() => undefined)
+  }, [])
+
+  const openSettings = () => {
+    setSettingsOpen(true)
+    setDiagCleared('')
+    void listDiagnostics(300)
+      .then(rows => setDiagnosticCount(rows.length))
+      .catch(() => setDiagnosticCount(0))
+  }
+
+  const updatePrefs = (patch: Partial<Prefs>) => {
+    const next = { ...prefs, ...patch }
+    setPrefs(next)
+    applyPrefs(next)
+    void savePrefs(next).catch(() => undefined)
+  }
+
+  const clearPlaybackDiagnostics = async () => {
+    const n = diagnosticCount
+    if (!window.confirm(`清除本机保存的 ${n} 条播放诊断记录？只删排错日志，不动片库和观看进度。`)) return
+    try {
+      await clearDiagnostics()
+      setDiagnosticCount(0)
+      setDiagCleared('已清除播放诊断记录')
+    } catch (err) {
+      setDiagCleared(err instanceof Error ? err.message : '清除失败')
+    }
+  }
+
+  // 版本检查只读线上 version.json，不做静默自动更新——换了 SW 代际也要用户自己刷新才生效。
+  const checkVersion = async () => {
+    if (versionBusy) return
+    setVersionBusy(true)
+    setVersionCheck('')
+    try {
+      const response = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' })
+      const data = (await response.json()) as { version?: string }
+      const latest = String(data.version ?? '')
+      if (!latest) setVersionCheck('读不到线上版本')
+      else if (latest === APP_VERSION) setVersionCheck(`V${APP_VERSION} · 已是最新`)
+      else setVersionCheck(`线上是 V${latest}，刷新即可更新`)
+    } catch {
+      setVersionCheck('检查失败，稍后再试')
+    } finally {
+      setVersionBusy(false)
+    }
+  }
   // 手机上键盘弹起会遮住输入框（iPhone 上固定定位的容器不会自己变矮，页面也不会自动让位）。
   // 输入框获得焦点后，等键盘动画结束：弹层收矮并抬到键盘上方；普通页面（首页搜索框）直接把页面滚上去。
   useEffect(() => {
@@ -1361,7 +1426,7 @@ function App() {
         </button>
         <div className="nav-tools">
           {view === 'landing' && <InstallButton />}
-          <button className="nav-settings" type="button" onClick={() => setSettingsOpen(true)} aria-label="设置">
+          <button className="nav-settings" type="button" onClick={openSettings} aria-label="设置">
             <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
               <path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z" fill="none" stroke="currentColor" strokeWidth="1.7" />
               <path d="M19.4 13.6a7.6 7.6 0 0 0 0-3.2l2-1.2-2-3.4-2.1 1.2a7.7 7.7 0 0 0-2.8-1.6L14.2 3h-4.4l-.3 2.4a7.7 7.7 0 0 0-2.8 1.6l-2.1-1.2-2 3.4 2 1.2a7.6 7.6 0 0 0 0 3.2l-2 1.2 2 3.4 2.1-1.2a7.7 7.7 0 0 0 2.8 1.6l.3 2.4h4.4l.3-2.4a7.7 7.7 0 0 0 2.8-1.6l2.1 1.2 2-3.4-2-1.2Z" fill="none" stroke="currentColor" strokeWidth="1.5" />
@@ -1446,7 +1511,7 @@ function App() {
               {statusText}
             </div>
 
-            <button className="room-settings" type="button" onClick={() => setSettingsOpen(true)} aria-label="设置">
+            <button className="room-settings" type="button" onClick={openSettings} aria-label="设置">
               <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
                 <path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z" fill="none" stroke="currentColor" strokeWidth="1.7" />
                 <path d="M19.4 13.6a7.6 7.6 0 0 0 0-3.2l2-1.2-2-3.4-2.1 1.2a7.7 7.7 0 0 0-2.8-1.6L14.2 3h-4.4l-.3 2.4a7.7 7.7 0 0 0-2.8 1.6l-2.1-1.2-2 3.4 2 1.2a7.6 7.6 0 0 0 0 3.2l-2 1.2 2 3.4 2.1-1.2a7.7 7.7 0 0 0 2.8 1.6l.3 2.4h4.4l.3-2.4a7.7 7.7 0 0 0 2.8-1.6l2.1 1.2 2-3.4-2-1.2Z" fill="none" stroke="currentColor" strokeWidth="1.5" />
@@ -1669,6 +1734,58 @@ function App() {
       )}
 
       <SettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} version={APP_VERSION}>
+        {/* 第一屏只放真正会调的东西：观感开关 + 进房。片源维护收进下面的折叠区。 */}
+        <section className="settings-section" id="settings-prefs">
+          <div className="settings-section-head">
+            <div>
+              <h3>体验</h3>
+              <p>只影响这台设备，不同步给对方。</p>
+            </div>
+          </div>
+          <div className="pref-list">
+            <div className="pref-row">
+              <div className="pref-text">
+                <strong>减少动效</strong>
+                <span>关掉入场与过渡动画，老设备更顺。</span>
+              </div>
+              <button
+                className={`pref-switch${prefs.reduceMotion ? ' is-on' : ''}`}
+                type="button"
+                role="switch"
+                aria-checked={prefs.reduceMotion}
+                aria-label="减少动效"
+                onClick={() => updatePrefs({ reduceMotion: !prefs.reduceMotion })}
+              >
+                <i aria-hidden="true" />
+              </button>
+            </div>
+            <div className="pref-row">
+              <div className="pref-text">
+                <strong>播放诊断</strong>
+                <span>{diagnosticCount > 0 ? `本机存了 ${diagnosticCount} 条排错记录` : '暂无排错记录'}</span>
+              </div>
+              <button
+                className="ghost pref-action"
+                type="button"
+                onClick={() => void clearPlaybackDiagnostics()}
+                disabled={diagnosticCount === 0}
+              >
+                清除
+              </button>
+            </div>
+            <div className="pref-row">
+              <div className="pref-text">
+                <strong>版本</strong>
+                <span>{versionCheck || 'V' + APP_VERSION}</span>
+              </div>
+              <button className="ghost pref-action" type="button" onClick={() => void checkVersion()} disabled={versionBusy}>
+                {versionBusy ? '检查中…' : '检查更新'}
+              </button>
+            </div>
+            {diagCleared && <p className="form-note">{diagCleared}</p>}
+          </div>
+        </section>
+
         <section className="settings-section" id="settings-join">
           <div className="settings-section-head">
             <div>
@@ -1698,13 +1815,15 @@ function App() {
           {codeError && <p className="form-error">{codeError}</p>}
         </section>
 
-        <section className="settings-section" id="settings-library">
-          <div className="settings-section-head">
+        <details className="settings-section settings-fold" id="settings-library">
+          <summary className="settings-fold-summary">
             <div>
-              <h3>本机片源</h3>
-              <p>默认保存在这台设备；云端加密备份在下方开启。</p>
+              <strong>片源管理</strong>
+              <span>{sortedFilms.length} 部本机影片 · 直链、分集与批量导入</span>
             </div>
-          </div>
+            <i className="settings-fold-caret" aria-hidden="true" />
+          </summary>
+          <div className="settings-fold-body">
           {storageError && <p className="form-error storage-error">{storageError}</p>}
           {!libraryReady && <p className="form-note">正在读取本机影片库…</p>}
           {sourceError && <p className="form-error">{sourceError}</p>}
@@ -1746,7 +1865,8 @@ function App() {
             </div>
             {urlError && <p className="form-error">{urlError}</p>}
           </form>
-        </section>
+          </div>
+        </details>
 
         <section className="settings-section" id="settings-data">
           <div className="settings-section-head">
@@ -1824,12 +1944,6 @@ function App() {
           {cloudLastSyncAt > 0 && (
             <p className="form-note">上次云端备份：{new Date(cloudLastSyncAt).toLocaleString('zh-CN')}</p>
           )}
-
-          <div className="settings-data-actions">
-            <button className="ghost" type="button" onClick={() => void downloadLibrary()}>
-              备份到文件
-            </button>
-          </div>
 
           <details className="import-box">
             <summary>批量导入 / 导出完整影片库 JSON</summary>

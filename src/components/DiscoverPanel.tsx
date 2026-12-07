@@ -302,7 +302,8 @@ function CatalogResultCard({
         <span className="catalog-cover-shade" aria-hidden="true" />
         <span className="catalog-cover-cta" aria-hidden="true">{local ? '选源' : '查看'}</span>
       </button>
-      <button className="catalog-title" type="button" onClick={event => onOpen(event.currentTarget)}>
+      {/* 标题保留鼠标可点，但不进 Tab 序：一张卡只留封面一个焦点，键盘 20 张就够，不用按 40 次 */}
+      <button className="catalog-title" type="button" tabIndex={-1} onClick={event => onOpen(event.currentTarget)}>
         {item.title}
       </button>
       <p className="catalog-sub">

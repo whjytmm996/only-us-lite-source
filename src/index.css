@@ -10389,3 +10389,325 @@ body.is-room .shell-room {
 .catalog-more-btn:active {
   transform: scale(0.99);
 }
+/* ===== v1.3.9 设置页重排：偏好置顶、片源折叠、动效开关 ===== */
+
+.pref-list {
+  display: grid;
+  gap: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.02);
+  padding: 4px;
+}
+
+.pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 60px;
+  padding: 10px 12px;
+  border-radius: 10px;
+}
+
+.pref-row + .pref-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.pref-text {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pref-text strong {
+  color: #f1f3f8;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.pref-text span {
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.pref-switch {
+  flex: none;
+  position: relative;
+  width: 46px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.pref-switch i {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #f6f7fb;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pref-switch.is-on {
+  border-color: rgba(255, 255, 255, 0.3);
+  background: #f4f6fb;
+}
+
+.pref-switch.is-on i {
+  transform: translateX(18px);
+  background: #0b0c11;
+}
+
+.pref-action {
+  flex: none;
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(244, 246, 251, 0.84);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pref-action:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.pref-action:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+/* 片源管理收成一行折叠：默认状态只占 62px */
+.settings-fold {
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.settings-fold-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 16px;
+  list-style: none;
+  cursor: pointer;
+  border-radius: 14px;
+}
+
+.settings-fold-summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-fold-summary > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.settings-fold-summary strong {
+  color: #f1f3f8;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.settings-fold-summary span {
+  color: rgba(255, 255, 255, 0.4);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.settings-fold-caret {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  border-right: 1.6px solid rgba(255, 255, 255, 0.45);
+  border-bottom: 1.6px solid rgba(255, 255, 255, 0.45);
+  transform: rotate(45deg);
+  transition: transform 0.22s ease;
+}
+
+.settings-fold[open] .settings-fold-caret {
+  transform: rotate(-135deg);
+}
+
+.settings-fold-body {
+  padding: 0 16px 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  margin-top: 2px;
+  padding-top: 14px;
+}
+
+/* 用户自己选的「减少动效」：连过渡一起掐掉，但不动播放器画面 */
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-delay: 0ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media (max-width: 640px) {
+  .pref-row { min-height: 64px; padding: 10px; }
+  .settings-fold-summary { padding: 14px; }
+  .settings-fold-body { padding: 0 14px 14px; padding-top: 12px; }
+}
+/* 轮播点：间距 8px 太挤，热区横向只能扩 3px，实际可点宽度只有 14px。
+   把点距放到 16px，热区左右各扩 7px，得到 22px 宽的命中区且互不重叠。 */
+.hero-dots {
+  gap: 16px;
+}
+
+.hero-dot::before {
+  inset: -16px -7px;
+}
+
+/* 屏外海报跳过渲染：首屏 4 行 20 张，第 3 行之后离视口还有 700px 时就开始解码了。 */
+.catalog-grid > .catalog-card:nth-child(n + 13) {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 360px;
+}
+/* 片源管理改成和其他区块同构：标题+副标题+分隔线，不再套一层卡片壳，
+   避免"面板 → 折叠卡片 → 表单卡片"三重边框。 */
+.settings-fold,
+details.settings-fold {
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.settings-fold .settings-fold-summary {
+  padding: 20px 0 18px;
+  border-radius: 0;
+}
+
+.settings-fold .settings-fold-summary strong {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+
+.settings-fold .settings-fold-summary span {
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.settings-fold .settings-fold-body {
+  padding: 0 0 22px;
+  margin-top: 0;
+  border-top: 0;
+}
+
+/* 设置面板的触控目标统一到 36px，手机上"清除/检查更新/关闭"原来只有 32-34 */
+.settings-head .settings-close {
+  min-height: 36px;
+  padding: 0 14px;
+}
+
+.pref-row .pref-action {
+  min-height: 36px;
+}
+/* 片源行内按钮原本 27-30px 高，手机上点起来容易误触。
+   统一到 32px 最小触控高度，星标给 32×32 的方形热区。 */
+.source-row-actions .ghost,
+.source-row-actions .ghost-danger,
+.source-row-actions .source-play,
+.source-row-actions .source-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  min-width: 32px;
+}
+
+.source-row-actions .is-star {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+}
+
+.source-advanced summary {
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+/* 收藏星标是 16px 的字符按钮，手机上几乎点不中；给足 32×32 的方框。 */
+.favorite-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  margin-right: 2px;
+}
+/* 影片级「改标题 / 删除影片」同样只有 30px 高 */
+.film-source-head .ghost {
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* 开关本体 46×28，用伪元素把命中区往上、下各扩 8px，手指不用瞄得那么准 */
+.pref-switch::before {
+  content: '';
+  position: absolute;
+  inset: -8px -6px;
+  border-radius: 999px;
+}
+/* 「批量导入 / 导出完整影片库」是可点的 summary，实际只有 16px 高 */
+.import-box > summary {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+}
+/* 手机端区块头原来整体改 column，把「未开启」徽标挤到标题下面单独一行。
+   改成标题列弹性占满、徽标固定在右上。 */
+@media (max-width: 640px) {
+  .settings-section-head {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .settings-section-head > div {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .settings-section-head > :not(div) {
+    flex: none;
+  }
+}
+/* 禁用态原来直接压到 0.42 透明度，「清除」几乎看不见，像坏掉的按钮。
+   改成实心化：文字变淡、边框收缩，但轮廓保留。 */
+.pref-row .pref-action:disabled {
+  opacity: 1;
+  color: rgba(244, 246, 251, 0.26);
+  border-color: rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.015);
+}

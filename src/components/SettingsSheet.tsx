@@ -87,8 +87,7 @@ export function SettingsSheet({ open, onClose, version, children }: Props) {
       >
         <header className="settings-head">
           <div>
-            <span className="kicker">设置</span>
-            <strong>本机、云端与放映室</strong>
+            <strong>设置</strong>
           </div>
           <div className="settings-head-actions">
             <span className="settings-version">V{version}</span>
