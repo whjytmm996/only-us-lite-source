@@ -251,6 +251,7 @@ function App() {
   const [progress, setProgress] = useState<PlaybackProgress[]>([])
   const [pendingStart, setPendingStart] = useState<{ film: Film; source?: FilmSource; time: number } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [leaveConfirm, setLeaveConfirm] = useState(false)
   // 偏好只影响本机观感，异步读一次即可，失败就用默认值。
   const [prefs, setPrefs] = useState<Prefs>(DEFAULT_PREFS)
   const [versionBusy, setVersionBusy] = useState(false)
@@ -753,8 +754,18 @@ function App() {
   }
 
   const leaveRoom = () => {
+    setLeaveConfirm(false)
     resetRoomState()
     window.history.replaceState({}, '', window.location.pathname)
+  }
+
+  // 手机点左上角 logo 就退房，TA 那边立刻变空房。只有自己一个人时不啰嗦，人多才拦一下。
+  const requestLeave = () => {
+    if (room.peerCount > 0) {
+      setLeaveConfirm(true)
+      return
+    }
+    leaveRoom()
   }
 
   // 「先去挑片」：人回首页浏览，房码留着——挑完片回到同一个房，不新开一个把对方丢在空房。
@@ -1451,6 +1462,10 @@ function App() {
             onPlay={startFilm}
             onSaveFilm={upsertFilm}
             recentCount={savedFilms.length}
+            onJoinRoom={nextCode => {
+              setCodeError('')
+              return enterRoom(nextCode)
+            }}
             librarySlot={savedFilms.length > 0 ? (
               <section className="recent-strip" id="recent" aria-label="继续看">
                 <div className="recent-strip-head">
@@ -1491,7 +1506,7 @@ function App() {
       ) : (
         <main className="room-page">
           <section className="room-bar">
-            <button className="back-btn room-home" type="button" onClick={leaveRoom} title="返回首页">
+            <button className="back-btn room-home" type="button" onClick={requestLeave} title="返回首页">
               <span className="brand-mark" aria-hidden="true">
                 <svg viewBox="0 0 32 32" width="15" height="15">
                   <rect x="4" y="7" width="18" height="13" rx="3" fill="currentColor" opacity=".9" />
@@ -1588,7 +1603,9 @@ function App() {
                   )}
                 </div>
                 <p className="waiting-hint">
-                  {room.peerCount > 0 ? '两边都进来了，选片后自动同步' : '对方也可以在首页输入这 6 位房码进房'}
+                  {room.peerCount > 0
+                    ? '两边都进来了，选片后自动同步'
+                    : '对方打开你发的链接就能进，也可以在首页输这 6 位房码'}
                 </p>
                 {codeError ? <p className="waiting-error">{codeError}</p> : null}
               </div>
@@ -1754,6 +1771,23 @@ function App() {
               </div>
             </aside>
           </section>
+
+          {leaveConfirm && (
+            <div className="leave-veil" role="dialog" aria-modal="true" aria-labelledby="leave-title">
+              <div className="leave-card">
+                <strong id="leave-title">TA 还在房间里</strong>
+                <p>你一走，这边就空了。片子会自动记住进度，下次接着看。</p>
+                <div className="leave-actions">
+                  <button type="button" className="leave-stay" onClick={() => setLeaveConfirm(false)} autoFocus>
+                    留在房间
+                  </button>
+                  <button type="button" className="leave-go" onClick={leaveRoom}>
+                    退出房间
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 </main>
       )}
 

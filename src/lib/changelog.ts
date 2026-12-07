@@ -11,6 +11,15 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.3.16',
+    date: '2026-12-07',
+    items: [
+      '首页搜索框下面新增「TA 给了房码？直接进房」，输 6 位房码就进房，不用再翻设置',
+      '第一次进来会看到一行三步说明：挑片 → 拿房码 → 发给 TA，点「知道了」永不再现',
+      'TA 还在房间里时点左上角返回，会先问一句再退，避免误触把对面留成空房',
+    ],
+  },
+  {
     version: '1.3.15',
     date: '2026-12-07',
     items: [

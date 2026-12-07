@@ -11488,3 +11488,312 @@ details.settings-fold {
   font-size: 12px;
   line-height: 1.65;
 }
+
+/* ============================================================
+   1.3.16 首页进房入口 / 首次三步引导 / 离房确认
+   ============================================================ */
+
+/* 首页进房：挂在搜索行下面，收起态是一个轻量胶囊，不占首屏独立一行 */
+.join-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+  padding: 7px 14px 7px 13px;
+  border: 1px solid var(--ou-line-strong);
+  border-radius: var(--ou-radius-pill);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ou-text-2);
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.join-entry em {
+  font-style: normal;
+  color: var(--ou-text);
+}
+
+.join-entry:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: var(--ou-text);
+}
+
+/* 展开态：6 位输入 + 进房，宽度按内容走，不撑满 */
+.join-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.join-form input {
+  width: 132px;
+  padding: 8px 12px;
+  border: 1px solid var(--ou-line-strong);
+  border-radius: var(--ou-radius-pill);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ou-text);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  text-align: center;
+  text-transform: uppercase;
+  outline: none;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.join-form input::placeholder {
+  color: var(--ou-text-3);
+  font-weight: 400;
+  letter-spacing: 0.08em;
+}
+
+.join-form input:focus {
+  border-color: rgba(255, 255, 255, 0.4);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.join-form input[aria-invalid='true'] {
+  border-color: rgba(255, 120, 120, 0.6);
+}
+
+.join-submit,
+.join-cancel {
+  padding: 8px 14px;
+  border-radius: var(--ou-radius-pill);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.18s ease, opacity 0.18s ease;
+}
+
+.join-submit {
+  border: none;
+  background: var(--ou-cta-bg);
+  color: var(--ou-cta-text);
+  font-weight: 600;
+}
+
+.join-submit:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.join-cancel {
+  border: 1px solid var(--ou-line);
+  background: transparent;
+  color: var(--ou-text-2);
+}
+
+.join-cancel:hover {
+  color: var(--ou-text);
+  border-color: var(--ou-line-strong);
+}
+
+.join-error {
+  flex-basis: 100%;
+  color: rgba(255, 138, 138, 0.9);
+  font-size: 12px;
+}
+
+/* 首次进站的三步说明：一条细横条，不抢 hero 的戏，点「知道了」永不再现 */
+.first-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  max-width: 760px;
+  margin: 14px 0 2px;
+  padding: 10px 14px;
+  border: 1px solid var(--ou-line);
+  border-radius: var(--ou-radius);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.02));
+}
+
+.first-hint ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: ou-step;
+}
+
+.first-hint li {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ou-text-2);
+  font-size: 12.5px;
+  counter-increment: ou-step;
+}
+
+.first-hint li::before {
+  content: counter(ou-step);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--ou-text);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.first-hint-close {
+  flex: none;
+  padding: 5px 12px;
+  border: 1px solid var(--ou-line-strong);
+  border-radius: var(--ou-radius-pill);
+  background: transparent;
+  color: var(--ou-text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 0.18s ease, border-color 0.18s ease;
+}
+
+.first-hint-close:hover {
+  color: var(--ou-text);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+/* 离房确认：TA 还在房里才拦一下，避免手机误触左上角就把对面留成空房 */
+.leave-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(5, 6, 9, 0.68);
+  backdrop-filter: blur(14px) saturate(120%);
+  -webkit-backdrop-filter: blur(14px) saturate(120%);
+  animation: leave-fade 0.18s ease both;
+}
+
+.leave-card {
+  width: min(340px, 100%);
+  padding: 22px 20px 18px;
+  border: 1px solid var(--ou-line-strong);
+  border-radius: 18px;
+  background: rgba(22, 22, 25, 0.96);
+  box-shadow: 0 32px 70px rgba(0, 0, 0, 0.6);
+  text-align: center;
+  animation: leave-rise 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.leave-card strong {
+  display: block;
+  color: var(--ou-text);
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.leave-card p {
+  margin: 8px 0 0;
+  color: var(--ou-text-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.leave-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.leave-stay,
+.leave-go {
+  flex: 1;
+  padding: 10px 0;
+  border-radius: var(--ou-radius-pill);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+
+.leave-stay {
+  border: none;
+  background: var(--ou-cta-bg);
+  color: var(--ou-cta-text);
+}
+
+.leave-go {
+  border: 1px solid var(--ou-line-strong);
+  background: transparent;
+  color: var(--ou-text-2);
+}
+
+.leave-go:hover {
+  color: var(--ou-text);
+  border-color: rgba(255, 255, 255, 0.26);
+}
+
+@keyframes leave-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes leave-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.985);
+  }
+}
+
+/* 手机：进房入口与三步引导都收窄，别让首屏再多占一行以上 */
+@media (max-width: 640px) {
+  .join-entry {
+    margin-top: 10px;
+    font-size: 12px;
+  }
+
+  .join-form {
+    gap: 7px;
+  }
+
+  .join-form input {
+    flex: 1;
+    min-width: 0;
+    width: auto;
+  }
+
+  .first-hint {
+    max-width: none;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 13px;
+  }
+
+  /* 手机上三步保持横排换行，别让引导吃掉首屏一大块 */
+  .first-hint ol {
+    gap: 6px 12px;
+  }
+
+  .first-hint li {
+    font-size: 12px;
+  }
+
+  .first-hint-close {
+    align-self: flex-end;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .leave-veil,
+  .leave-card {
+    animation: none;
+  }
+}

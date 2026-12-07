@@ -39,7 +39,15 @@ type Props = {
   librarySlot?: ReactNode
   /** 看过/已保存的片数，只用于在海报区头部给一个「继续看」跳转入口。 */
   recentCount?: number
+  /**
+   * 首页直接进房。房码输入框原来只藏在设置抽屉里，而房间页明写着「对方也可以在首页输入这 6 位房码进房」。
+   * 返回 false 表示房码格式不对，由这里就地提示。
+   */
+  onJoinRoom?: (code: string) => boolean
 }
+
+/** 首次进入的那一行三步引导，只用一次；关掉或点过片就不再出现。 */
+const FIRST_HINT_KEY = 'only-us-first-hint-v1'
 
 type SearchMode = 'idle' | 'loading' | 'remote' | 'local'
 
@@ -732,7 +740,7 @@ function CatalogDetailModal({
 // 首页分类：「全部」回到周热门，其余走 TMDB discover；标签必须命中后端白名单类型名。
 const GENRE_TAGS = ['全部', '动作', '喜剧', '科幻', '剧情', '爱情', '悬疑', '动画', '奇幻', '冒险']
 
-export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCount = 0 }: Props) {
+export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCount = 0, onJoinRoom }: Props) {
   const [query, setQuery] = useState('')
   const [submitted, setSubmitted] = useState('')
   const [mode, setMode] = useState<SearchMode>('idle')
@@ -755,6 +763,12 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
   const [catalogExpanded, setCatalogExpanded] = useState(false)
   // 手机两列时 20 部要滑十行：默认只渲染 6 张，省流量也不让人滑到烦
   const [isNarrow, setIsNarrow] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches)
+  // 首页进房：默认收起成一个轻量入口，点开才是 6 位输入。不占首屏，也不逼人翻设置。
+  const [joinOpen, setJoinOpen] = useState(false)
+  const [joinCode, setJoinCode] = useState('')
+  const [joinError, setJoinError] = useState('')
+  const [firstHint, setFirstHint] = useState(false)
+  const joinInputRef = useRef<HTMLInputElement | null>(null)
   const detailReturnFocus = useRef<HTMLElement | null>(null)
   const pendingFocusRef = useRef<HTMLElement | null>(null)
   const detailCacheRef = useRef(new Map<string, CatalogDetail>())
@@ -779,6 +793,37 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
   }, [])
+
+  // 首次进入给一次三步说明。老用户有「继续看」，新用户什么都没有——这一行补的就是这个缺口。
+  useEffect(() => {
+    try {
+      if (!window.localStorage.getItem(FIRST_HINT_KEY)) setFirstHint(true)
+    } catch {
+      // 隐私模式禁用存储：宁可这次多显示一次引导，也不要因为读写失败把首页打挂。
+      setFirstHint(true)
+    }
+  }, [])
+
+  const dismissFirstHint = () => {
+    setFirstHint(false)
+    try {
+      window.localStorage.setItem(FIRST_HINT_KEY, '1')
+    } catch {
+      /* 存不下就算了，本次会话内已经关掉 */
+    }
+  }
+
+  const submitJoin = (event?: FormEvent) => {
+    event?.preventDefault()
+    if (!onJoinRoom) return
+    if (onJoinRoom(joinCode)) {
+      setJoinOpen(false)
+      setJoinCode('')
+      setJoinError('')
+      return
+    }
+    setJoinError('房码是 6 位字母或数字')
+  }
 
   useEffect(() => {
     if (detail !== null) return
@@ -1125,6 +1170,55 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
               {mode === 'loading' ? '搜索中' : '搜索'}
             </button>
           </form>
+
+          {/* 进房挂在搜索行下面：手机端整块 discover-head 是 display:none，塞不进去。
+              这条也补上了房间页那句「在首页输入这 6 位房码进房」的实现。 */}
+          {onJoinRoom &&
+            (joinOpen ? (
+              <form className="join-form" onSubmit={submitJoin}>
+                <input
+                  ref={joinInputRef}
+                  value={joinCode}
+                  onChange={event => {
+                    setJoinCode(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))
+                    setJoinError('')
+                  }}
+                  onKeyDown={event => {
+                    if (event.key === 'Escape') {
+                      setJoinOpen(false)
+                      setJoinError('')
+                    }
+                  }}
+                  autoFocus
+                  autoComplete="off"
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  maxLength={6}
+                  placeholder="6 位房码"
+                  aria-label="输入房码进房"
+                  aria-invalid={Boolean(joinError)}
+                />
+                <button type="submit" className="join-submit" disabled={joinCode.length !== 6}>
+                  进房
+                </button>
+                <button
+                  type="button"
+                  className="join-cancel"
+                  onClick={() => {
+                    setJoinOpen(false)
+                    setJoinError('')
+                  }}
+                >
+                  取消
+                </button>
+                {joinError ? <span className="join-error" role="alert">{joinError}</span> : null}
+              </form>
+            ) : (
+              <button className="join-entry" type="button" onClick={() => setJoinOpen(true)}>
+                TA 给了房码？
+                <em>直接进房</em>
+              </button>
+            ))}
         </div>
       </div>
 
@@ -1141,6 +1235,19 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
               {tag}
             </button>
           ))}
+        </div>
+      )}
+
+      {mode === 'idle' && firstHint && (
+        <div className="first-hint" role="note">
+          <ol>
+            <li>挑一部片</li>
+            <li>拿到 6 位房码</li>
+            <li>发给 TA，两边同一秒开始</li>
+          </ol>
+          <button type="button" className="first-hint-close" onClick={dismissFirstHint} aria-label="不再显示这条提示">
+            知道了
+          </button>
         </div>
       )}
 
