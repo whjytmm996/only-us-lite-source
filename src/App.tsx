@@ -1601,6 +1601,17 @@ function App() {
                 poster={active?.poster}
                 title={active?.title}
                 episodeLabel={cmsEpisodeInfo ? cmsEpisodeInfo.name : undefined}
+                sourceLabel={activeSource?.name ? shortSourceName(activeSource.name) : cmsCurrentLine?.sourceName}
+                onSwapSource={
+                  cmsOptions.length > 1
+                    ? () => {
+                        // 卡死时直接切到下一条不同于当前的线路，不把用户踢回首页。
+                        const currentId = cmsCurrentLine?.id
+                        const next = cmsOptions.find(option => option.line.id !== currentId)
+                        if (next) switchCmsLine(next.line.id)
+                      }
+                    : undefined
+                }
                 sources={activeSources}
                 partnerReaction={room.partnerReaction}
                 partnerBuffering={room.partnerBuffering}
@@ -1636,7 +1647,13 @@ function App() {
                   ) : null}
                   {active?.year ? <span>{active.year}</span> : null}
                   {active?.genres?.length ? <span>{active.genres.slice(0, 2).join(' / ')}</span> : null}
-                  <span className="stage-kicker">{active ? activeLabel : '放映室已就绪'}</span>
+                  <span className="stage-kicker">
+                    {active
+                      ? `${activeLabel}${
+                          activeSource?.name ? ` · ${shortSourceName(activeSource.name)}` : ''
+                        }`
+                      : '放映室已就绪'}
+                  </span>
                   {/* v1.3.14：集数原来在这里和「选集」标题右边各出现一次，删掉这处。 */}
                 </p>
               </div>

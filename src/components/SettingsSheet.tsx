@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { CHANGELOG } from '../lib/changelog'
 
 type Props = {
   open: boolean
@@ -96,7 +97,28 @@ export function SettingsSheet({ open, onClose, version, children }: Props) {
             </button>
           </div>
         </header>
-        <div className="settings-body">{children}</div>
+        <div className="settings-body">
+          {children}
+          {/* 两个人的站不需要弹窗通告，但会想知道「又改了什么」。默认收起，点开才占地方。 */}
+          <details className="settings-changelog">
+            <summary>更新记录</summary>
+            <ol>
+              {CHANGELOG.map(entry => (
+                <li key={entry.version}>
+                  <h4>
+                    V{entry.version}
+                    {entry.date ? <time dateTime={entry.date}>{entry.date}</time> : null}
+                  </h4>
+                  <ul>
+                    {entry.items.map(item => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ol>
+          </details>
+        </div>
       </section>
     </div>,
     document.body,

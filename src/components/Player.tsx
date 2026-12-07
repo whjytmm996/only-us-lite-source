@@ -118,6 +118,10 @@ type PlayerProps = {
   poster?: string
   title?: string
   episodeLabel?: string
+  /** 当前线路名（金鹰资源 / 火狐资源…），加载态和卡死态要告诉用户卡在哪条线上。 */
+  sourceLabel?: string
+  /** 当前线路 8 秒没首帧时，直接切到下一条可用线路。 */
+  onSwapSource?: () => void
   sources?: FilmSource[]
   partnerReaction?: ReactionPayload | null
   partnerBuffering?: boolean
@@ -302,6 +306,8 @@ export function Player({
   poster,
   title,
   episodeLabel,
+  sourceLabel,
+  onSwapSource,
   sources = [],
   partnerReaction = null,
   partnerBuffering = false,
@@ -362,6 +368,12 @@ export function Player({
   const [playing, setPlaying] = useState(false)
   const [buffering, setBuffering] = useState(false)
   const [loadError, setLoadError] = useState('')
+  // 片源加载态：readyState 迟迟不到 1 的时候，界面不能只留一块黑。
+  // ready → 什么都没发生；loading → 1.5 秒还没首帧；stalled → 8 秒还没首帧。
+  const [sourcePhase, setSourcePhase] = useState<'ready' | 'loading' | 'stalled'>('ready')
+  // 竖屏全屏时画面尺寸不会变大，只多出上下黑边，给一句横屏提示。
+  const [rotateHint, setRotateHint] = useState(false)
+  const rotateHintTimerRef = useRef<number | undefined>(undefined)
   const [stage, setStage] = useState('')
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
   const [failoverNotice, setFailoverNotice] = useState('')
@@ -1459,6 +1471,69 @@ export function Player({
     persistAudioPref()
   }
 
+  // 片源迟迟没有首帧：先转圈，再判定这条线路不行。
+  // 采集站的源经常要两三秒才吐 metadata，原来这段时间界面只有一块黑 + 0:00，
+  // 用户会以为站坏了去乱点，反而把同步状态搞乱。
+  useEffect(() => {
+    if (!state.url) {
+      setSourcePhase('ready')
+      return
+    }
+    const video = videoRef.current
+    if (!video) return
+    if (video.readyState >= 1) {
+      setSourcePhase('ready')
+      return
+    }
+    setSourcePhase('ready')
+    let shortTimer: number | undefined
+    let longTimer: number | undefined
+    const markReady = () => {
+      window.clearTimeout(shortTimer)
+      window.clearTimeout(longTimer)
+      setSourcePhase('ready')
+    }
+    shortTimer = window.setTimeout(() => {
+      if (video.readyState < 1) setSourcePhase('loading')
+    }, 1500)
+    longTimer = window.setTimeout(() => {
+      if (video.readyState < 1) setSourcePhase('stalled')
+    }, 8000)
+    video.addEventListener('loadedmetadata', markReady)
+    video.addEventListener('canplay', markReady)
+    return () => {
+      window.clearTimeout(shortTimer)
+      window.clearTimeout(longTimer)
+      video.removeEventListener('loadedmetadata', markReady)
+      video.removeEventListener('canplay', markReady)
+    }
+  }, [state.url])
+
+  // 竖屏全屏：画面尺寸不会变大，只有黑边变大。给 3 秒提示，别让用户以为全屏坏了。
+  const flashRotateHint = () => {
+    if (window.innerHeight <= window.innerWidth) return
+    setRotateHint(true)
+    window.clearTimeout(rotateHintTimerRef.current)
+    rotateHintTimerRef.current = window.setTimeout(() => setRotateHint(false), 3400)
+  }
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      if (!document.fullscreenElement) {
+        setRotateHint(false)
+        return
+      }
+      flashRotateHint()
+    }
+    document.addEventListener('fullscreenchange', handleFullscreenChange)
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange)
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange)
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange)
+      window.clearTimeout(rotateHintTimerRef.current)
+    }
+  }, [])
+
   const toggleFullscreen = () => {
     const shell = shellRef.current
     const video = videoRef.current as (HTMLVideoElement & {
@@ -1480,11 +1555,14 @@ export function Player({
 
     if (shell?.requestFullscreen) {
       void shell.requestFullscreen().catch(() => {
+        // iOS Safari 不支持元素级全屏，只能退到 video 原生全屏，也不会触发 fullscreenchange。
         video?.webkitEnterFullscreen?.()
+        flashRotateHint()
       })
       return
     }
     video?.webkitEnterFullscreen?.()
+    flashRotateHint()
   }
 
   // 投屏：
@@ -1686,7 +1764,7 @@ export function Player({
 
   return (
     <div
-      className={`player-shell${isEmpty ? ' is-empty' : ''}${!controlsVisible && !isEmpty ? ' is-controls-hidden' : ''}`}
+      className={`player-shell${isEmpty ? ' is-empty' : ''}${!controlsVisible && !isEmpty ? ' is-controls-hidden' : ''}${sourcePhase !== 'ready' && !isEmpty ? ' is-sourcing' : ''}`}
       ref={shellRef}
       style={{ '--ar': videoAspect > 0 ? videoAspect : 16 / 9 } as CSSProperties}
       onPointerMove={revealControls}
@@ -1836,6 +1914,36 @@ export function Player({
       {(failoverNotice || castNotice) && !isEmpty && (
         <div className="player-toast">{castNotice || failoverNotice}</div>
       )}
+
+      {!isEmpty && !loadError && sourcePhase === 'loading' && (
+        <div className="player-sourcing" role="status" aria-live="polite">
+          <span className="sourcing-ring" aria-hidden="true" />
+          <strong>正在拉取片源…</strong>
+          {sourceLabel ? <em>{sourceLabel}</em> : null}
+        </div>
+      )}
+
+      {!isEmpty && !loadError && sourcePhase === 'stalled' && (
+        <div className="player-sourcing is-stalled" role="alert">
+          <strong>这条线路没响应</strong>
+          <em>{sourceLabel ? `${sourceLabel} · 已经 8 秒没有首帧` : '已经 8 秒没有首帧'}</em>
+          {onSwapSource ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSourcePhase('ready')
+                onSwapSource()
+              }}
+            >
+              换一条线路
+            </button>
+          ) : (
+            <span className="sourcing-tip">再等等，或者回首页换一个片源</span>
+          )}
+        </div>
+      )}
+
+      {rotateHint && <div className="rotate-hint">横屏看更大</div>}
 
       {loadError && !isEmpty && (
         <div className="player-error">

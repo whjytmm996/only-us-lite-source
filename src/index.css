@@ -11305,3 +11305,186 @@ details.settings-fold {
     radial-gradient(95% 85% at 16% 84%, rgba(38, 58, 108, 0.13), rgba(8, 9, 13, 0) 70%),
     #08090d;
 }
+/* ===== v1.3.15 片源加载态 =====
+   采集站的源经常要两三秒才吐 metadata。原来这段时间只有一块黑 + 0:00，
+   用户会以为站坏了，去点播放、去刷新，反而把同步状态搞乱。 */
+/* 拉流 / 卡死时控制条一起退场：底下那排 0:00 / 0:00 只会让人以为能点 */
+.player-shell.is-sourcing .player-controls,
+.player-shell.is-sourcing .player-wait-veil,
+.player-shell.is-sourcing .countdown-veil,
+.player-shell.is-sourcing .pause-notice {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.player-sourcing {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 24px 20px;
+  text-align: center;
+  background: radial-gradient(78% 68% at 50% 46%, rgba(10, 11, 16, 0.88), rgba(8, 9, 13, 0.7));
+}
+
+.player-sourcing strong {
+  color: #fff;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.player-sourcing em {
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 12px;
+  font-style: normal;
+  line-height: 1.5;
+}
+
+.player-sourcing button {
+  margin-top: 10px;
+  height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: #fff;
+  color: #000;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.player-sourcing button:hover {
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.sourcing-tip {
+  margin-top: 4px;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 11.5px;
+}
+
+.sourcing-ring {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  border-top-color: rgba(255, 255, 255, 0.78);
+  animation: sourcing-spin 0.8s linear infinite;
+}
+
+@keyframes sourcing-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sourcing-ring {
+    animation-duration: 2.4s;
+  }
+}
+
+/* 竖屏全屏时画面尺寸和横屏比没变大，只有黑边变大。给一句提示，别让人以为全屏坏了。 */
+.rotate-hint {
+  position: absolute;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  z-index: 8;
+  padding: 6px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(10, 11, 16, 0.82);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+  backdrop-filter: blur(10px);
+  animation: rotate-hint-in 0.22s ease-out;
+}
+
+@keyframes rotate-hint-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -6px);
+  }
+}
+
+/* ===== v1.3.15 设置页更新记录 ===== */
+.settings-changelog {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.settings-changelog summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+
+.settings-changelog summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-changelog summary::after {
+  content: '›';
+  font-size: 14px;
+  color: var(--muted-2);
+  transform: rotate(0deg);
+  transition: transform 0.16s ease;
+}
+
+.settings-changelog[open] summary::after {
+  transform: rotate(90deg);
+}
+
+.settings-changelog ol {
+  margin: 14px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 16px;
+  list-style: none;
+}
+
+.settings-changelog h4 {
+  margin: 0 0 6px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.settings-changelog time {
+  color: rgba(255, 255, 255, 0.38);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.settings-changelog ul {
+  margin: 0;
+  padding-left: 15px;
+  display: grid;
+  gap: 3px;
+  list-style: disc;
+}
+
+.settings-changelog ul li {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
