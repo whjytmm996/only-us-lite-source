@@ -59,6 +59,7 @@ export function InstallButton() {
 
   const dismiss = () => {
     setDismissed(true)
+    setShowHint(false)
     localStorage.setItem(DISMISS_KEY, '1')
   }
 
@@ -83,6 +84,11 @@ export function InstallButton() {
             <>打开浏览器菜单（桌面在地址栏右侧，安卓在右上角 <b>⋮</b>），选 <b>安装应用</b> 或 <b>添加到主屏幕</b>。</>
           )}
           <button type="button" onClick={() => setShowHint(false)}>知道了</button>
+          {/* 手机顶栏原来挂着一个小 X 表示「不再提示」，没人看得懂那是什么。
+             收到气泡里变成明确的文字按钮，顶栏只留一个安装图标。 */}
+          <button type="button" className="install-hint-dismiss" onClick={dismiss}>
+            不再提示
+          </button>
         </div>
       )}
     </div>

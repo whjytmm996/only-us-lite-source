@@ -175,6 +175,14 @@ input:focus-visible {
   font-size: 12px;
 }
 
+/* 「不再提示」是次要动作，别跟「知道了」抢同样的视觉重量。 */
+.install-hint-dismiss {
+  margin-left: 8px;
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--muted-2) !important;
+}
+
 .landing {
   display: block;
 }
@@ -626,6 +634,11 @@ input:focus-visible {
   border-radius: 50%;
   background: #e5b95c;
   box-shadow: 0 0 0 3px rgba(229, 185, 92, 0.12);
+}
+
+/* 桌面上用完整文案，短版只在手机媒体查询里打开。 */
+.status-short {
+  display: none;
 }
 
 .status-connected {
@@ -6747,9 +6760,9 @@ body::before {
     gap: 2px;
   }
 
+  /* v1.3.14：顶栏的 X 谁也看不懂，收进安装气泡里改成「不再提示」文字按钮。 */
   .install-dismiss {
-    width: 20px;
-    height: 20px;
+    display: none;
   }
 
   /* 播放器：控件压深，采集站自带的水印文字不会再和进度条、按钮叠在一起。 */
@@ -7768,9 +7781,19 @@ body::before {
   }
 
   .room-page .room-bar .status-pill {
-    padding: 5px 8px;
-    font-size: 0;
+    padding: 5px 9px;
+    font-size: 11px;
     letter-spacing: 0;
+  }
+
+  /* v1.3.14：原来 font-size: 0 把文字清零，只剩一个土黄圆点，没人知道它在说什么。
+     手机上换短文案，完整文案留在桌面和 title 里。 */
+  .status-pill .status-full {
+    display: none;
+  }
+
+  .status-pill .status-short {
+    display: inline;
   }
 
   .room-page .room-bar .status-pill i {
@@ -8221,16 +8244,23 @@ body.is-room .shell-room {
   margin: 20px 0 24px;
 }
 
+/* 收藏原来是一个 42px 纯白圆钮，挤在「详情 / 分享」两个胶囊中间，既没有文字、
+   视觉重量又压过主操作。v1.3.14 改成第三个胶囊，三颗按钮同一高度、都有标签。 */
 .room-page .round-action {
-  width: 42px;
+  width: auto;
   height: 42px;
   flex: none;
-  display: grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 18px;
   border: 0;
-  border-radius: 50%;
+  border-radius: 999px;
   background: #1c1c1f;
   color: rgba(255, 255, 255, 0.86);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
   cursor: pointer;
   transition: background 0.16s ease, color 0.16s ease;
 }
@@ -8241,8 +8271,8 @@ body.is-room .shell-room {
 }
 
 .room-page .round-action.is-on {
-  background: #fff;
-  color: #000;
+  background: #26262a;
+  color: #fff;
   cursor: default;
 }
 
@@ -8514,7 +8544,9 @@ body.is-room .shell-room {
   }
 
   .room-page .round-action {
-    width: 38px;
+    padding: 0 14px;
+    font-size: 12.5px;
+    gap: 5px;
   }
 
   .room-page .episode-grid {
@@ -9247,9 +9279,11 @@ body.is-room .shell-room {
   margin-top: 30px;
 }
 
-/* 决策行不拉满整列：一屏只留一处最抢眼的 CTA */
+/* v1.3.14：原来 max-width: 520px，在 750px 宽的内容列里右边空出 250px，
+   黄条拉满、下拉断在中间，视觉断层。按钮列固定 128px，CTA 本身不会被拉宽，
+   所以这里直接铺满。 */
 .dt-main .cms-play {
-  max-width: 520px;
+  max-width: none;
 }
 
 /* 主演改 credits 列表：32px 圆头像 + 两行字，6 张竖版大图不再抢戏 */
@@ -11218,9 +11252,13 @@ details.settings-fold {
 /* ===== v1.3.12 手机竖屏：控制条移出画面 =====
    实测 390x844：视频区 219px，控制条 70px 整段压在画面里，等于吃掉 32% 的画面。
    竖屏改成「视频 + 下方一条控制栏」的播放器卡片，画面完整露出。
-   横屏（全屏 844 宽）不触发这条媒体查询，仍是叠加式。 */
+   横屏（全屏 844 宽）不触发这条媒体查询，仍是叠加式。
+
+   v1.3.14：这条媒体查询原来把 :fullscreen 也一起吞了，竖屏全屏时 shell 变成
+   height: auto，视频贴着顶上 219px，下面 625px 全黑。加 :not(:fullscreen)
+   把全屏还给浏览器默认的叠加式布局。 */
 @media (max-width: 640px) {
-  .room-page .room-stage-main .player-shell:not(.is-empty) {
+  .room-page .room-stage-main .player-shell:not(.is-empty):not(:fullscreen) {
     display: flex;
     flex-direction: column;
     aspect-ratio: auto;
@@ -11229,14 +11267,14 @@ details.settings-fold {
     background: #0b0b0e;
   }
 
-  .room-page .room-stage-main .player-shell:not(.is-empty) .player-video {
+  .room-page .room-stage-main .player-shell:not(.is-empty):not(:fullscreen) .player-video {
     position: static;
     flex: none;
     width: 100%;
     height: auto;
   }
 
-  .room-page .room-stage-main .player-shell:not(.is-empty) .player-controls {
+  .room-page .room-stage-main .player-shell:not(.is-empty):not(:fullscreen) .player-controls {
     position: static;
     flex: none;
     padding: 6px 0 6px;
@@ -11246,9 +11284,18 @@ details.settings-fold {
   }
 
   /* 中央播放键只该在画面里居中，不能把下面这条控制栏也算进去。 */
-  .room-page .room-stage-main .player-shell:not(.is-empty) .player-center-play {
+  .room-page .room-stage-main .player-shell:not(.is-empty):not(:fullscreen) .player-center-play {
     top: calc((100% - 70px) / 2);
   }
+}
+
+/* 竖屏全屏：shell 撑满视口，16:9 画面垂直居中（object-fit: contain 自带 letterbox），
+   控制条绝对定位贴底。和横屏全屏共用一套叠加式规则，不再走卡片布局。 */
+.player-shell:fullscreen,
+.player-shell:-webkit-full-screen {
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
 }
 /* 剧照缺失或加载失败时，hero 是整块 #08090d 死黑，占了首屏近八成。
    给一层极暗的径向渐变兜底，没有图也有幕布感，不至于像页面没加载完。 */

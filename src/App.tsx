@@ -1403,6 +1403,14 @@ function App() {
     error: '连接异常',
   }[room.status]
 
+  // 手机上顶栏只有 390px，完整状态文案塞不下；短版保留同样的语义。
+  const statusShort = {
+    connecting: '连接中',
+    waiting: '等待 TA',
+    connected: '已连接',
+    error: '连接异常',
+  }[room.status]
+
   if (view === 'admin') {
     return <AdminPanel />
   }
@@ -1505,9 +1513,10 @@ function App() {
               <em>{copied === 'pill' ? '已复制' : '复制链接'}</em>
             </button>
 
-            <div className={`status-pill status-${room.status}`}>
+            <div className={`status-pill status-${room.status}`} title={statusText}>
               <i />
-              {statusText}
+              <span className="status-full">{statusText}</span>
+              <span className="status-short">{statusShort}</span>
             </div>
 
             <button className="room-settings" type="button" onClick={openSettings} aria-label="设置">
@@ -1628,9 +1637,7 @@ function App() {
                   {active?.year ? <span>{active.year}</span> : null}
                   {active?.genres?.length ? <span>{active.genres.slice(0, 2).join(' / ')}</span> : null}
                   <span className="stage-kicker">{active ? activeLabel : '放映室已就绪'}</span>
-                  {(cmsCurrentLine ?? cmsReference)?.episodes.length ? (
-                    <span>{(cmsCurrentLine ?? cmsReference)!.episodes.length} 集</span>
-                  ) : null}
+                  {/* v1.3.14：集数原来在这里和「选集」标题右边各出现一次，删掉这处。 */}
                 </p>
               </div>
 
@@ -1644,13 +1651,14 @@ function App() {
                     title={savedFilms.some(item => item.id === active.id) ? '已在片库' : '收藏到片库'}
                     aria-label={savedFilms.some(item => item.id === active.id) ? '已在片库' : '收藏到片库'}
                   >
-                    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
                       {savedFilms.some(item => item.id === active.id) ? (
                         <path d="M4.5 12.5 9 17l10.5-10.5" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
                       ) : (
                         <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
                       )}
                     </svg>
+                    {savedFilms.some(item => item.id === active.id) ? '已收藏' : '收藏'}
                   </button>
                 )}
                 <button
