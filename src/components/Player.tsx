@@ -327,6 +327,9 @@ export function Player({
   const pendingSetAtRef = useRef(0)
   const pendingPlayRef = useRef(false)
   const applyingUntilRef = useRef(0)
+  // 本机刚做过显式操作（拖进度 / 键盘步进 / 播放暂停）后的缓冲期：
+  // 期间忽略对方还在路上的旧进度心跳，否则刚拖到 40 分钟会被一条 1 秒前的 tick 拽回去。
+  const localIntentUntilRef = useRef(0)
   const lastSeqRef = useRef(0)
   const lastRemoteActorRef = useRef('')
   const lastTimeUiRef = useRef(0)
@@ -349,6 +352,10 @@ export function Player({
   const [duration, setDuration] = useState(0)
   const [videoAspect, setVideoAspect] = useState(0)
   const [scrubbing, setScrubbing] = useState<number | null>(null)
+  // 进度条悬停/拖动时的时间气泡：不给反馈就只能盲拖。
+  const [scrubTip, setScrubTip] = useState<{ ratio: number; time: number } | null>(null)
+  // 已缓冲比例：弱网时能一眼看出哪一段拖过去不用等，不用盲试。
+  const [buffered, setBuffered] = useState(0)
   const [needsGesture, setNeedsGesture] = useState(false)
   const [muted, setMuted] = useState(false)
   const [volume, setVolume] = useState(1)
@@ -493,7 +500,13 @@ export function Player({
       const target = event.target as HTMLElement | null
       if (target) {
         const tag = target.tagName
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return
+        if (tag === 'INPUT') {
+          // 进度条是 input[type=range]：点过它之后焦点就在上面。原生方向键会改 value，
+          // 又被受控值立刻重置——用户看到的就是「按一下弹回去」。这里放行给下面的统一处理。
+          if ((target as HTMLInputElement).type !== 'range') return
+        } else if (tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+          return
+        }
         // 空格 / 回车交给已聚焦的按钮自己处理，避免触发两次。
         if (tag === 'BUTTON' && (event.key === ' ' || event.key === 'Enter')) return
       }
@@ -1261,6 +1274,8 @@ export function Player({
     }
 
     if (state.event === 'tick') {
+      // 本机刚主动操作过，别被对端在途的旧心跳拽回去；缓冲期结束后以对端时钟为准。
+      if (Date.now() < localIntentUntilRef.current) return
       if (!video.paused && Math.abs(video.currentTime - target) > 0.6) {
         video.currentTime = target
         setCurrentTime(target)
@@ -1400,6 +1415,8 @@ export function Player({
     const video = videoRef.current
     if (!video) return
     setScrubbing(null)
+    setScrubTip(null)
+    localIntentUntilRef.current = Date.now() + 1500
     onLocalTimeRef.current?.(video.currentTime, video.duration)
     emit('seek', video.currentTime, video.paused, true)
     reportPosition(true)
@@ -1414,6 +1431,24 @@ export function Player({
     onLocalTimeRef.current?.(video.currentTime, video.duration)
     setCurrentTime(video.currentTime)
     reportPosition()
+  }
+
+  const handleBufferedProgress = () => {
+    const video = videoRef.current
+    if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return
+    const ranges = video.buffered
+    if (!ranges.length) return
+    // 取当前播放位置所在的那一段；没有命中就退化成最后一段的末尾。
+    let end = 0
+    for (let i = 0; i < ranges.length; i += 1) {
+      if (ranges.start(i) <= video.currentTime + 0.5 && ranges.end(i) >= video.currentTime - 0.5) {
+        end = ranges.end(i)
+        break
+      }
+    }
+    if (!end) end = ranges.end(ranges.length - 1)
+    const next = Math.min(1, Math.max(0, end / video.duration))
+    setBuffered(previous => (Math.abs(previous - next) < 0.002 ? previous : next))
   }
 
   const toggleMute = () => {
@@ -1592,10 +1627,16 @@ export function Player({
     const video = videoRef.current
     if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return
     const next = clamp(video.currentTime + delta, 0, video.duration)
+    localIntentUntilRef.current = Date.now() + 1500
     video.currentTime = next
     lastTimeUiRef.current = next
     setCurrentTime(next)
+    onLocalTimeRef.current?.(next, video.duration)
     emit('seek', next, video.paused, true)
+    reportPosition(true)
+    // 键盘步进没有鼠标位移，控制条此时多半是隐藏的。唤回一次，
+    // 让进度条和时间的跳变被看见，否则用户会以为按键没生效。
+    revealControls()
   }
 
   // 点击画面只唤回控制条，不再切换播放/暂停；暂停只由控制条按钮或快捷键触发。
@@ -1689,6 +1730,7 @@ export function Player({
         }}
         onError={handleNativeError}
         onTimeUpdate={handleTimeUpdate}
+        onProgress={handleBufferedProgress}
         onDoubleClick={handleVideoDoubleClick}
         onEnded={() => {
           setPlaying(false)
@@ -1837,11 +1879,31 @@ export function Player({
                     setScrubbing(value)
                     if (videoRef.current) videoRef.current.currentTime = value
                   }}
+                  onPointerMove={event => {
+                    if (!Number.isFinite(duration) || duration <= 0) return
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    if (rect.width <= 0) return
+                    // 手柄有 13px 直径，实际行程要扣掉两边各半个手柄，否则预览点比滑块跑得更远。
+                    const raw = clamp((event.clientX - rect.left - 6.5) / (rect.width - 13), 0, 1)
+                    // 鼠标每像素都会进来一次，差得不多就别重渲染。
+                    setScrubTip(previous =>
+                      previous && Math.abs(previous.ratio - raw) < 0.002 ? previous : { ratio: raw, time: raw * duration },
+                    )
+                  }}
+                  onPointerLeave={() => setScrubTip(null)}
+                  onPointerCancel={() => setScrubTip(null)}
                   onPointerUp={commitSeek}
                   onKeyUp={commitSeek}
                   onTouchEnd={commitSeek}
                   aria-label="播放进度"
                 />
+                {buffered > 0 && (
+                  <span
+                    className="scrub-buffered"
+                    style={{ '--b': buffered } as CSSProperties}
+                    aria-hidden="true"
+                  />
+                )}
                 {partnerMark && (
                   <span
                     className={`peer-dot${partnerMark.paused ? ' is-paused' : ''}`}
@@ -1849,6 +1911,15 @@ export function Player({
                     title={`TA 在 ${partnerMark.label}`}
                     aria-label={`TA 在 ${partnerMark.label}`}
                   />
+                )}
+                {scrubTip && (
+                  <span
+                    className="scrub-tip"
+                    style={{ '--tip': scrubTip.ratio } as CSSProperties}
+                    aria-hidden="true"
+                  >
+                    {formatTime(scrubbing ?? scrubTip.time)}
+                  </span>
                 )}
               </div>
             </div>

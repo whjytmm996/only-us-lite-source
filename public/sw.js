@@ -1,7 +1,7 @@
 // 保守 Service Worker：只为可安装 + 秒开 + 离线壳。
 // 页面导航：5 分钟内重复打开直接用缓存的壳（立刻显示），超过 5 分钟先拿最新 HTML（部署后最迟 5 分钟生效），网络失败回退到缓存。
 // 静态资产 cache-first；API / room / hls / admin 与所有跨域请求一律 bypass，绝不缓存，保证同步与片源新鲜。
-const CACHE = 'only-us-shell-v21'
+const CACHE = 'only-us-shell-v24'
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg', '/icon-192.png', '/icon-512.png']
 const NAV_FRESH_MS = 5 * 60 * 1000
 const NAV_KEY = '/index.html'

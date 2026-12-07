@@ -11079,3 +11079,139 @@ details.settings-fold {
     align-self: center;
   }
 }
+/* ===== v1.3.11 进度条：时间气泡 + 与控件行收拢 ===== */
+/* 原来 9px 的 gap 让进度条像一条脱落的装饰线，贴紧控件行才是一个整体。 */
+.room-page .player-controls {
+  gap: 2px;
+}
+
+.scrub-inner .scrub-tip {
+  position: absolute;
+  bottom: 22px;
+  /* 和 .peer-dot 同一口径：13px 手柄直径，行程两端各让 6.5px */
+  left: calc(6.5px + (100% - 13px) * var(--tip, 0));
+  z-index: 3;
+  padding: 3px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  background: rgba(10, 10, 14, 0.9);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+/* 手机画面矮，气泡抬高一点点会压到画面主体，贴着进度条就够。 */
+@media (max-width: 640px) {
+  .scrub-inner .scrub-tip {
+    bottom: 20px;
+    padding: 2px 6px;
+    font-size: 10px;
+  }
+}
+/* 手机上 column-reverse 会把进度条顶到 219px 画面的最外沿，看着像跑出了视频。
+   改回正序：进度条压在画面下沿，按钮行在它下面，整组仍在画面内。 */
+@media (max-width: 640px) {
+  .room-page .player-controls {
+    flex-direction: column;
+    padding-bottom: 2px;
+  }
+
+  .room-page .player-scrub {
+    height: 22px;
+    padding: 0 14px;
+  }
+}
+/* 轨道分三层：底（.10）→ 已缓冲（.20）→ 已播（纯白，由 track 渐变画）。
+   track 的未播段改成透明，缓冲层才露得出来。 */
+.room-page .seek-bar::-webkit-slider-runnable-track {
+  background: linear-gradient(90deg, #fff 0 var(--p, 0%), transparent var(--p, 0%) 100%);
+}
+
+.scrub-inner::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 6.5px;
+  left: 6.5px;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  pointer-events: none;
+}
+
+.scrub-inner .scrub-buffered {
+  position: absolute;
+  top: 50%;
+  left: 6.5px;
+  width: calc((100% - 13px) * var(--b, 0));
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.32);
+  pointer-events: none;
+  transition: height 0.14s ease, margin-top 0.14s ease;
+}
+
+.player-scrub:hover .scrub-inner::before,
+.player-scrub:hover .scrub-inner .scrub-buffered {
+  height: 6px;
+  margin-top: -3px;
+}
+/* 全屏：控制条要离底边留出安全区，否则进度条贴死在 4px 的底边上，手机横屏几乎点不到。 */
+.room-page .player-controls {
+  padding: 0 0 6px;
+}
+
+.player-shell:fullscreen,
+.player-shell:-webkit-full-screen {
+  border: 0;
+  border-radius: 0;
+}
+
+.player-shell:fullscreen .player-controls,
+.player-shell:-webkit-full-screen .player-controls {
+  padding-bottom: max(10px, env(safe-area-inset-bottom));
+}
+
+.player-shell:fullscreen .player-scrub,
+.player-shell:-webkit-full-screen .player-scrub {
+  height: 22px;
+}
+/* 原生 range 获得焦点时 Chrome 会画一个 3px 蓝色矩形框，在深色界面里像 bug。
+   去掉矩形框，把焦点提示放到轨道上（键盘用户仍然看得到）。 */
+.room-page .seek-bar:focus {
+  outline: none;
+}
+
+.room-page .seek-bar:focus-visible::-webkit-slider-runnable-track {
+  box-shadow: 0 0 0 2px rgba(157, 140, 255, 0.55);
+}
+
+.room-page .seek-bar:focus-visible::-moz-range-track {
+  box-shadow: 0 0 0 2px rgba(157, 140, 255, 0.55);
+}
+/* 轨道是全宽 4px 的扁矩形，给它加 ring 就变成一条横贯画面的紫框。
+   焦点提示收到滑块上：圆点露出来 + 一圈紫环，明确且不占画面。 */
+.room-page .seek-bar:focus-visible::-webkit-slider-runnable-track {
+  box-shadow: none;
+}
+
+.room-page .seek-bar:focus-visible::-webkit-slider-thumb {
+  opacity: 1;
+  box-shadow: 0 0 0 4px rgba(157, 140, 255, 0.55);
+}
+
+.room-page .seek-bar:focus-visible::-moz-range-track {
+  box-shadow: none;
+}
+
+.room-page .seek-bar:focus-visible::-moz-range-thumb {
+  opacity: 1;
+  box-shadow: 0 0 0 4px rgba(157, 140, 255, 0.55);
+}
