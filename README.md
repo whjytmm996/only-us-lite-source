@@ -1,10 +1,11 @@
-# 一起看 / Only Us · V0.0.1
+# 一起看 / Only Us · 1.3.13
 
 > 只服务两个人的私人放映室。一个房码，两台设备，同一部片。
 
 ## 产品边界
 
-- 只服务用户和女友两个人：房间不公开、没有房间列表，凭 6 位房码进入。代码里一个房间最多允许 10 个连接，是给一人多设备 / 投屏留的余地，不是只有两人才能进。
+- 只服务用户和女友两个人：房间不公开、没有房间列表，凭 6 位房码进入。一个房间最多 2 个活跃客户端（`MAX_PEERS = 2`），第三个人会被 409 拒掉。
+- 房号有租约：最后一个人真正退出后房间里没人就立即回收；意外断线（关页面、地铁断网）则保留 10 分钟，期间重连回来进度还在。
 - 不做弹幕、文字聊天、语音 / 视频、社交动态、公开房间、账号体系。
 - 不做评分、排行榜、推荐流、观影报告、后台仪表盘。
 - 目标不是“大众观影 App”，是**极致观影**：打开快、少解释、界面干净、两个人同步稳。
@@ -117,92 +118,98 @@ npx wrangler pages secret put HLS_SIGN_KEY --project-name only-us-lite
 ## 本机构建
 
 ```powershell
-Set-Location 'D:\PROJECT_DOUBAO\TVtogether-lite'
-$env:NODE_OPTIONS='--dns-result-order=ipv4first'
-npm run build
+Set-Location 'D:\PROJECT_DOUBAO\TVtogether-lite-Last'
+npx tsc -b --noEmit          # 类型
+npm run build                # tsc -b && vite build && node scripts/build-worker.mjs
+npx oxlint src               # 基线 18 warnings / 0 errors
 ```
 
-V0.0.1 最终产物：
+产物约 `index-*.js` 415 KB / `style-*.css` 145 KB / `hls.light-*.js` 363 KB。文件名带内容 hash，每次改动都会变——**只要 assets hash 变了，就必须同步换 `public/sw.js` 的缓存代际**（`only-us-shell-vNN`），否则旧 HTML 会指向已删除的旧 assets，直接白屏。
+
+## 目录结构
 
 ```text
-dist/index.html                       1.57 KB / gzip 0.71 KB
-dist/assets/index-CKB3XsjX.js       333.40 KB / gzip 104.01 KB
-dist/assets/style-CoBQxfLx.css      48.18 KB / gzip   9.74 KB
-dist/assets/hls.light-CotEm4XQ.js   362.48 KB / gzip 115.19 KB
+src/            前端（React 19 + TS）
+  App.tsx               路由与页面编排
+  components/           Player / DiscoverPanel / AdminPanel / SourceManager …
+  lib/                  use-room（房间同步）/ db（IndexedDB）/ cloud / cms / diagnostics
+  index.css             全部样式（单文件，按版本段落追加）
+functions/      Cloudflare Pages Functions
+  api/[[path]].ts       所有 /api/* 的入口分发
+  lib/                  room（房间中转）/ tmdb / cms / hls / admin / cloud-library / access
+workers/        独立 Durable Object：房间 WebSocket
+db/             D1 表结构与增量迁移（约定见 db/README.md）
+public/         sw.js、version.json、图标、_redirects、_headers
+scripts/        构建与运维脚本
+docs/           设计稿与事故复盘
+releases/       最近三次可回滚的 dist 包
+.tmp/           本地调试脚本与测试素材（不进 git）
 ```
-
-- JS SHA256 `e122db754fd856c464967635bc4c4f4e14375247083907de5f0c7538235c5556`
-- CSS SHA256 `0c5a4a04eb84fd8bd433bb0cb8bd7c862cf32ddd0ca0d74fe2f70efb5293f2a4`
-- 生产与本机 JS / CSS SHA256 完全一致。
 
 ## 部署
 
 ```powershell
-# Pages
-npx wrangler pages deploy dist --project-name only-us-lite --branch main --commit-dirty=true
+# 先清代理，否则 wrangler 会走本地代理超时
+Remove-Item Env:HTTPS_PROXY, Env:HTTP_PROXY -ErrorAction SilentlyContinue
+
+# Pages（preview 与 production 同一个项目，branch main = 生产）
+node --dns-result-order=ipv4first node_modules\wrangler\bin\wrangler.js pages deploy dist --project-name only-us-lite --branch main --commit-dirty=true
 
 # 房间 WebSocket Worker（改动 workers/room-ws 时必须单独部署）
 npx wrangler deploy -c workers/room-ws/wrangler.jsonc
 
-# 云端片库表（新环境首次部署）
-npx wrangler d1 execute only-us-rooms-apac --remote --file db/cloud-library.sql
+# D1（新环境首次建库）
+npx wrangler d1 execute only-us-rooms-apac --remote --file db/rooms.sql
+# D1（已有环境的增量迁移，按 db/migrations 序号来）
+npx wrangler d1 execute only-us-rooms-apac --remote --file db/migrations/0001_room_lease.sql
 ```
 
 生产：<https://only-us-lite.pages.dev>
-本版预览：<https://6cdb155c.only-us-lite.pages.dev>
 
 - Pages 项目 `only-us-lite`
 - D1 `only-us-rooms-apac`（`ROOM_DB`）
 - Durable Object `ROOM_WS` / `RoomSocket` / Worker `only-us-room-ws`
 - Supabase 项目 `zhhnkamnvryheippnfis`，频道 `realtime:room:{code}`
 
-## 版本快照
+## 版本与回滚
+
+发一版必须同步改三处，少一处就会出白屏或版本号对不上：
+
+| 位置 | 字段 |
+| --- | --- |
+| `src/version.ts` | `APP_VERSION` |
+| `public/version.json` | `version` |
+| `public/sw.js` | `only-us-shell-vNN`（assets hash 变就必须 +1） |
+
+- 源码：<https://github.com/whjytmm996/only-us-lite-source>（每次发版推一个 commit）
+- 回滚包：`releases/only-us-<版本>-dist.zip`，**只保留最近三次**，更早的删掉。
+- 回滚：解压对应 zip 覆盖 `dist/` → 重新执行上面的 Pages 部署命令即可。
 
 ```powershell
-& .\scripts\snapshot-version.ps1 -Version '0.0.1' -Label '<label>'
+# 打包当前 dist 作为回滚点
+Compress-Archive -Path dist\* -DestinationPath releases\only-us-<版本>-dist.zip
+(Get-FileHash releases\only-us-<版本>-dist.zip -Algorithm SHA256).Hash
 ```
-
-输出到 `versions/0.0.1-<label>-<timestamp>/`，包含：
-
-- `source.zip`：源码与配置，排除 `.env.local`、`node_modules`、`dist`、`.tmp` 和历史快照。
-- `dist.zip`：可直接部署的构建产物。
-- `manifest.json`：版本、时间、文件 SHA256、asset 清单。
-
-已生成快照：
-
-- `0.0.1-baseline-20261129-233027`
-- `0.0.1-release-20261129-233205`
-- `0.0.1-home-20261129-233957`
-- `0.0.1-home2-20261129-234236`
-- `0.0.1-player-20261129-235853`
-- `0.0.1-release-final-20261129-235943`（含 `cloud-verification.json`，`localAndCloudSame: true`）
-- `0.0.1-reaction-popover-20261130-003139`（表情触发按钮 + 弹出盘首版）
-- `0.0.1-reaction-popover-final-20261130-003625`（移除旧常驻表情 CSS；含 `cloud-verification.json`，`localAndCloudSame: true`）
-- `0.0.1-jellyfin-auth-20261130-114821`（历史：Jellyfin 12.4 Authorization 头修复；已被移除）
-- `0.0.1-no-jellyfin-20261130-120737`（移除 Jellyfin 面板/API/环境变量；增加直链自动落库与“看过 · 已保存”；含 `cloud-verification.json`，`localAndCloudSame: true`）
-- `0.0.1-cloud-sync-20261130-125051`（新增 D1 `cloud_libraries` 加密快照、同步码配对、自动备份与云端恢复；含 `cloud-verification.json`，`localAndCloudSame: true`）
-- `0.0.1-cloud-sync-hydrate-20261130-125622`（云端更新且本机无未同步改动时自动跟随；含 `cloud-verification.json`，`localAndCloudSame: true`）
-- `0.0.1-cloud-key-split-20261130-130725`（同步码拆成鉴权令牌 + 解密密钥；服务端只收鉴权令牌；含 `cloud-verification.json`，`localAndCloudSame: true`）
-- `0.0.1-cloud-key-split-final-20261130-131057`（同版本最终文档快照；含 `cloud-verification.json`，`localAndCloudSame: true`）
 
 ## 验证
 
-- 生产双端 E2E：`node .tmp\e2e-v001.mjs`，入口为「电影目录 → 详情 → 填直链 → 建房 → 双端播放」。
-- 聚合与代理（本机，`node .tmp\test-cms.mjs`）：两站真实取数（庆余年 → 金鹰 8 条 / 非凡 8 条）、11 部片合并去重、每条线路每集都带签名代理地址；未签名与主机不符均 403，签名播放列表 → 子播放列表 → 分片（`video/MP2T` 198912 字节）全通，内网地址 403。
-- 聚合与房间切换（本机，`node .tmp\e2e.mjs`）：详情页聚合块 → 开房 → 房间内切到第 2 集（请求切到 `…/b/index.m3u8`）→ 切到非凡资源（请求切到 `cdn2…/b/index.m3u8`，下拉显示 `ffzy:1:ffm3u8`），切换条在播放器上方（y 316 < 373），控制台 0 报错；再用全新浏览器上下文（空 IndexedDB）开同一房码：自动补全索引、切换条出现且线路/集数对齐到对方正在播的那一集，B 端切集后 A 端跟随（两端都请求 `cdn2…/a/index.m3u8`，副标题同步为 `第01集`）。
-- 通过项：双端 2 人、视频元数据、播放、表情触发按钮点开/选完自动收起（`.reaction-dock` 计数 0）、A 收到 B 表情（`😂 TA 笑死`）、B 端暂停礼仪（`TA 暂停了 · 0:01`）、直接恢复、对端缓冲 2 秒自动暂停、缓冲恢复后直接恢复、控制条自动隐藏（`opacity: 0`）、Wake Lock 可用。
-- 生产房码基线：`8TA9W4`；结果为 `E2E_V001_PASS`。
-- 首页 1440px：整屏剧照轮播（最多 5 部，7 秒一切、悬停暂停、点过之后不再自动切）、大图下方一行搜索、热门电影横向一排（20 部，「全部」展开成网格）、0 个旧导航项、导航滚动后变毛玻璃、设置抽屉可打开、无横向溢出。
-- 详情 1440 / 390px：播放源在首屏（top ≈ 438 / 500），演员默认折叠。
-- 移动端 390px：首页、房间、设置均无横向溢出；设置 sheet 宽 390；详情弹窗顶部为通栏剧照。
-- 移动端房间 390px：控制条笑脸按钮 36×36，表情盘 168×64，右缘不超出视口，`.reaction-dock` 不存在。
-- 直链保存：设置页直链保存后进入房间；房间加载的直链自动落库；首页「看过 · 已保存」可再次直接重开，不要求重新输入。
-- 云端片库：开启后生成同步码，D1 只存密文（`cipher_text` 中检索不到直链或片名）；全新浏览器打开配对链接可恢复 1 部影片，`#sync=` 自动从地址栏移除。
-- 云端删除：本机删除影片后等待自动备份，再换全新浏览器恢复，云端片库为空，不会复活已删除影片。
-- 云端跨设备：B 设备恢复后再加一部，A 设备重载时自动跟随云端变成 2 部，不停在冲突态。
-- 云端密钥拆分：生产库 `auth_hash` 与鉴权令牌的 SHA-256 一致、与解密密钥的 SHA-256 不一致；`cipher_text` 中检索不到 `media.w3.org` 或 `trailer`；生产创建/配对、删除同步、自动跟随均通过。
-- 旧两段同步码仍做兼容解析；新开启的云端一律生成三段码，解密密钥不随请求发送。
-- 云端设置 390px：124 字符三段同步码自动换行，`panelWidth = panelScrollWidth = 356`，页面无横向溢出。
+房间这条链路建议在本地跑真 D1，再打生产复核一次。
+
+```powershell
+# 本地库（首次）
+npx wrangler d1 execute only-us-rooms-apac --local --file=db/rooms.sql
+npx wrangler d1 execute only-us-rooms-apac --local --file=db/migrations/0001_room_lease.sql
+
+# 起本地服务；ROOM_IDLE_TTL_MS 把 10 分钟租约压到 15 秒，生产不要配
+npx wrangler pages dev dist --port 8899 --binding ROOM_IDLE_TTL_MS=15000
+
+node .tmp\verify-room-ttl.mjs    # 服务端：租约、过期、软/硬退出、乱序裁决（14 项）
+node .tmp\verify-room-ui.mjs     # 双端进房 → 一方退出 → 最后一人退出回收（7 项）
+node .tmp\verify-room-soft.mjs   # 挑片、刷新不误删房间（7 项）
+node .tmp\verify-room-prod.mjs   # 生产环境，不需要本地服务（7 项）
+```
+
+`.tmp\serve.mjs` 是纯静态托管 + 带状态的房间桩，跑前端联调时不用起 wrangler。
 
 ## 已知边界
 
@@ -211,7 +218,7 @@ npx wrangler d1 execute only-us-rooms-apac --remote --file db/cloud-library.sql
 - 云端片库靠同步码授权；同步码/配对链接泄露等于片库钥匙泄露。服务器只存密文，但仍应只发给两个人。
 - 云端是整库快照，不是逐字段 CRDT 合并；两台设备同时改且都未同步时，后写入的快照覆盖前一份。云端更新且本机无未同步改动时自动跟随；本机也有未同步改动时先停在“待选择”，不静默覆盖。
 - 房码房间只保留播放状态与 Presence，没有聊天记录、表情历史或观影统计。
-- 项目没有 git；版本回滚依赖 `versions/` 快照。
+- 房码是 6 位 `[A-Z0-9]`，删除后可复用；房间靠租约失效，不存在被某个旧房号永久占住的情况。
 
 ### 苹果CMS 聚合的已知问题
 
