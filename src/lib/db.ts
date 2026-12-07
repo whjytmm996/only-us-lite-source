@@ -17,15 +17,43 @@ export type PlaybackProgress = {
   completed?: boolean
 }
 
+/** 来源：播放器解码链、前端运行时异常、请求失败、房间连接。旧记录没有 scope，按播放器算。 */
+export type DiagnosticScope = 'player' | 'app' | 'network' | 'room'
+
+export type DiagnosticStage =
+  | 'probe'
+  | 'manifest'
+  | 'playlist'
+  | 'fragment'
+  | 'key'
+  | 'decode'
+  | 'native'
+  | 'network'
+  | 'runtime'
+  | 'request'
+  | 'socket'
+
 export type DiagnosticRecord = {
   id: string
+  at: number
+  scope?: DiagnosticScope
   filmId?: string
+  filmTitle?: string
   sourceId?: string
-  stage: 'probe' | 'manifest' | 'playlist' | 'fragment' | 'key' | 'decode' | 'native' | 'network'
+  sourceName?: string
+  stage: DiagnosticStage
   reason: string
   httpStatus?: number
-  at: number
+  /** 出错瞬间的播放位置与总长（秒），用来判断是"起播就挂"还是"看到一半挂" */
+  position?: number
+  duration?: number
+  roomCode?: string
+  version?: string
+  ua?: string
+  /** 短附加信息：HLS 事件类型、请求地址前 120 字等，限长避免撑爆库 */
+  detail?: string
 }
+
 
 export type LibraryExport = {
   version: 1

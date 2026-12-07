@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { DiagnosticsPanel } from './DiagnosticsPanel'
 import {
   adminApi,
   clearAdminToken,
@@ -12,7 +13,7 @@ import {
   type SourceTestResult,
 } from '../lib/admin-client'
 
-type Tab = 'sources' | 'security' | 'access' | 'overview'
+type Tab = 'sources' | 'security' | 'access' | 'overview' | 'diagnostics'
 type TestState = SourceTestResult | 'loading'
 
 /** 测速分级：1.5s 内绿光（可用且快）、3s 内黄（偏慢）、更慢琥珀（仍可用）、失败红灯。 */
@@ -30,6 +31,7 @@ const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'security', label: '安全与限制' },
   { id: 'access', label: '访问控制' },
   { id: 'overview', label: '总览' },
+  { id: 'diagnostics', label: '诊断日志' },
 ]
 
 function Light({ ok, label }: { ok: boolean; label: string }) {
@@ -538,6 +540,16 @@ export function AdminPanel() {
             <Light ok={Boolean(data?.roomDbConfigured)} label="数据库" />
           </div>
           {!health && <p className="admin-muted">健康检查暂不可达。</p>}
+        </section>
+      )}
+
+      {tab === 'diagnostics' && (
+        <section className="admin-panel">
+          <div className="admin-panel-head">
+            <h2>诊断日志</h2>
+            <span>本机 IndexedDB 里的排错记录 · 换设备打开看到的是那台机器的日志</span>
+          </div>
+          <DiagnosticsPanel />
         </section>
       )}
 

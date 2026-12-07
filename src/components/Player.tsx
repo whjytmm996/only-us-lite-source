@@ -100,6 +100,8 @@ type Diagnostic = {
   reason: string
   httpStatus?: number
   at: number
+  position?: number
+  duration?: number
 }
 
 type SourceHealth = {
@@ -575,7 +577,14 @@ export function Player({
     setDiagnostics(previous => [...previous.slice(-4), diagnostic])
     setStage(diagnostic.stage)
     setLoadError(diagnostic.reason)
-    onDiagnosticRef.current?.({ ...diagnostic, sourceId: source.id })
+    // 带上出错瞬间的播放位置：同样是 fragment 403，"起播 3 秒挂"和"看到 40 分钟挂"是两回事。
+    const video = videoRef.current
+    onDiagnosticRef.current?.({
+      ...diagnostic,
+      sourceId: source.id,
+      position: video && Number.isFinite(video.currentTime) ? Math.round(video.currentTime) : undefined,
+      duration: video && Number.isFinite(video.duration) ? Math.round(video.duration) : undefined,
+    })
   }
 
   const failover = (source: FilmSource, diagnostic: Diagnostic) => {

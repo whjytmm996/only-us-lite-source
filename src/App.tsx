@@ -10,18 +10,16 @@ import { DEMO_FILMS, defaultSource, filmUrl, sourcesOf, type Film, type FilmSour
 import { prefetchHls } from './lib/hls-prefetch'
 import { useRoom } from './lib/use-room'
 import { applyPrefs, DEFAULT_PREFS, loadPrefs, savePrefs, type Prefs } from './lib/prefs'
+import { installGlobalDiagnostics, reportDiagnostic } from './lib/telemetry'
 import {
   isCmsApi,
   parseHttpUrl,
   titleFromUrl,
 } from './lib/sources'
 import {
-  addDiagnostic,
-  clearDiagnostics,
   deleteFilm,
   exportLibrary,
   importLibrary,
-  listDiagnostics,
   listFilms,
   listProgress,
   migrateLegacySources,
@@ -255,8 +253,6 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   // 偏好只影响本机观感，异步读一次即可，失败就用默认值。
   const [prefs, setPrefs] = useState<Prefs>(DEFAULT_PREFS)
-  const [diagnosticCount, setDiagnosticCount] = useState(0)
-  const [diagCleared, setDiagCleared] = useState('')
   const [versionBusy, setVersionBusy] = useState(false)
   const [versionCheck, setVersionCheck] = useState('')
   // 房间右栏默认看选集，点「详情」切到简介。
@@ -280,12 +276,13 @@ function App() {
       .catch(() => undefined)
   }, [])
 
+  // 全局兜底：JS 崩了、Promise 没人接，也要留一条痕迹，否则用户只会说"白屏了"。
+  useEffect(() => {
+    installGlobalDiagnostics(() => ({ roomCode: code || undefined, version: APP_VERSION }))
+  }, [code])
+
   const openSettings = () => {
     setSettingsOpen(true)
-    setDiagCleared('')
-    void listDiagnostics(300)
-      .then(rows => setDiagnosticCount(rows.length))
-      .catch(() => setDiagnosticCount(0))
   }
 
   const updatePrefs = (patch: Partial<Prefs>) => {
@@ -293,18 +290,6 @@ function App() {
     setPrefs(next)
     applyPrefs(next)
     void savePrefs(next).catch(() => undefined)
-  }
-
-  const clearPlaybackDiagnostics = async () => {
-    const n = diagnosticCount
-    if (!window.confirm(`清除本机保存的 ${n} 条播放诊断记录？只删排错日志，不动片库和观看进度。`)) return
-    try {
-      await clearDiagnostics()
-      setDiagnosticCount(0)
-      setDiagCleared('已清除播放诊断记录')
-    } catch (err) {
-      setDiagCleared(err instanceof Error ? err.message : '清除失败')
-    }
   }
 
   // 版本检查只读线上 version.json，不做静默自动更新——换了 SW 代际也要用户自己刷新才生效。
@@ -1310,12 +1295,16 @@ function App() {
     }
   }
 
+  // 诊断落库统一走这里：补齐"是谁、哪部片、哪个源、播到哪、哪个版本"，
+  // 光有 stage + reason 拿到手也不知道该去看什么。
   const recordDiagnostic = (diagnostic: {
     sourceId: string
     stage: string
     reason: string
     httpStatus?: number
     at: number
+    position?: number
+    duration?: number
   }) => {
     const stageMap: Record<string, DiagnosticRecord['stage']> = {
       Probe: 'probe',
@@ -1327,14 +1316,22 @@ function App() {
       Native: 'native',
       Network: 'network',
     }
-    void addDiagnostic({
-      filmId: active?.id,
+    const film = active
+    const source = film ? sourcesOf(film).find(item => item.id === diagnostic.sourceId) : undefined
+    reportDiagnostic({
+      scope: 'player',
+      filmId: film?.id,
+      filmTitle: film?.title,
       sourceId: diagnostic.sourceId,
+      sourceName: source?.name,
       stage: stageMap[diagnostic.stage] ?? 'network',
       reason: diagnostic.reason,
       httpStatus: diagnostic.httpStatus,
+      position: diagnostic.position,
+      duration: diagnostic.duration,
+      roomCode: view === 'room' ? code || undefined : undefined,
       at: diagnostic.at,
-    }).catch(() => undefined)
+    })
   }
 
   // 房间页整页纯黑：光靠 .room-page 顶不住视口边缘、滚动条缝、页面余下高度这些地方。
@@ -1761,20 +1758,6 @@ function App() {
             </div>
             <div className="pref-row">
               <div className="pref-text">
-                <strong>播放诊断</strong>
-                <span>{diagnosticCount > 0 ? `本机存了 ${diagnosticCount} 条排错记录` : '暂无排错记录'}</span>
-              </div>
-              <button
-                className="ghost pref-action"
-                type="button"
-                onClick={() => void clearPlaybackDiagnostics()}
-                disabled={diagnosticCount === 0}
-              >
-                清除
-              </button>
-            </div>
-            <div className="pref-row">
-              <div className="pref-text">
                 <strong>版本</strong>
                 <span>{versionCheck || 'V' + APP_VERSION}</span>
               </div>
@@ -1782,7 +1765,6 @@ function App() {
                 {versionBusy ? '检查中…' : '检查更新'}
               </button>
             </div>
-            {diagCleared && <p className="form-note">{diagCleared}</p>}
           </div>
         </section>
 

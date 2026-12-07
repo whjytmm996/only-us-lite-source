@@ -1,3 +1,4 @@
+import { reportRequestFailure } from './telemetry'
 import type { CatalogDetail, CatalogSearchResponse, CatalogTrendingResponse } from './catalog'
 
 export type CatalogErrorCode =
@@ -54,7 +55,11 @@ export function posterSrcSet(value: string | null | undefined, sizes: string[] =
 
 async function requestJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const controller = new AbortController()
-  const timeout = window.setTimeout(() => controller.abort(), 12000)
+  let timedOut = false
+  const timeout = window.setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, 12000)
   const abort = () => controller.abort()
   signal?.addEventListener('abort', abort, { once: true })
 
@@ -82,10 +87,17 @@ async function requestJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 
     return body as T
   } catch (error) {
-    if (error instanceof CatalogApiError) throw error
+    if (error instanceof CatalogApiError) {
+      // 4xx/5xx 落一条：用户只看到"加载不出来"，日志里得能对上是哪个接口、什么状态码。
+      reportRequestFailure(path.split('?')[0], error.status, path)
+      throw error
+    }
     if (error instanceof DOMException && error.name === 'AbortError') {
+      // 外部 signal 取消（用户改了搜索词）是正常操作，不能记成故障。
+      if (timedOut) reportRequestFailure(`${path.split('?')[0]} 超时`, 0, path)
       throw new CatalogApiError('聚合 API 请求超时', 'timeout', 0)
     }
+    reportRequestFailure(path.split('?')[0], 0, path)
     throw new CatalogApiError(error instanceof Error ? error.message : '网络请求失败', 'network', 0)
   } finally {
     window.clearTimeout(timeout)
