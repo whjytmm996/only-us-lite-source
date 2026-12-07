@@ -11797,3 +11797,220 @@ details.settings-fold {
     animation: none;
   }
 }
+
+/* ==========================================================================
+   1.3.17 播放器手感：双击两侧 ±10 秒 / 长按 2 倍速 / 手机控制条回到画面里
+   —— 前三版的房间页把控制条放在画面下方，手机白丢 76px 高度，
+      而且控制条永远亮着。这里改回「盖在画面底部 + 3 秒淡出」，和桌面一致。
+   ========================================================================== */
+
+/* 1) 双击反馈：两侧各一个圆形涟漪，数字在中间。
+      半透明白圈在明亮的森林画面里等于隐形，所以走深色磨砂盘 + 一点外发光。 */
+.player-seek-pulse {
+  position: absolute;
+  top: 50%;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: 96px;
+  height: 96px;
+  margin-top: -48px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(8, 10, 14, 0.56);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+  color: #fff;
+  pointer-events: none;
+  backdrop-filter: blur(10px) saturate(120%);
+  -webkit-backdrop-filter: blur(10px) saturate(120%);
+  animation: seek-pulse-in 0.62s cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+}
+
+.player-seek-pulse.is-back {
+  left: 8%;
+}
+
+.player-seek-pulse.is-fwd {
+  right: 8%;
+}
+
+.player-seek-pulse span {
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.player-seek-pulse em {
+  font-style: normal;
+  font-size: 10px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.58);
+}
+
+@keyframes seek-pulse-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+
+  16% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  /* 停住一会儿再走：一晃就消失的反馈等于没有。 */
+  64% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(1.1);
+  }
+}
+
+/* 2) 长按加速角标：贴画面顶部中间，不压字幕区。 */
+/* 收起的控制条必须真的让开：桌面端以前只是变透明，仍挡着点击。 */
+.player-controls:not(.is-visible) {
+  pointer-events: none;
+}
+
+.player-hold-badge {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  z-index: 4;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(8, 10, 14, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  transform: translateX(-50%);
+  pointer-events: none;
+  backdrop-filter: blur(12px);
+  animation: hold-badge-in 0.16s ease-out;
+}
+
+@keyframes hold-badge-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .player-seek-pulse {
+    animation-duration: 0.9s;
+  }
+
+  .player-hold-badge {
+    animation: none;
+  }
+}
+
+/* 3) 手机：画面恢复精确 16:9，控制条盖在底部，3 秒后自己让开。
+      —— 这一段要压过 v1.3.12 那条「控制条移出画面」的高优先级规则，所以选择器跟着它写全。 */
+@media (max-width: 640px) {
+  .room-page .room-stage-main .player-shell:not(.is-empty):not(:fullscreen) {
+    display: block;
+    aspect-ratio: 16 / 9;
+    height: auto;
+    background: #000;
+  }
+
+  .room-page .room-stage-main .player-shell:not(.is-empty):not(:fullscreen) .player-video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .room-page .room-stage-main .player-shell:not(.is-empty):not(:fullscreen) .player-controls {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: block;
+    padding: 0;
+    background: linear-gradient(
+      180deg,
+      rgba(0, 0, 0, 0) 0%,
+      rgba(0, 0, 0, 0.42) 30%,
+      rgba(0, 0, 0, 0.86) 100%
+    );
+    opacity: 0;
+    transform: translateY(5px);
+  }
+
+  .room-page .room-stage-main .player-shell:not(.is-empty):not(:fullscreen) .player-controls.is-visible {
+    opacity: 1;
+    transform: none;
+  }
+
+  /* 隐藏时别吃掉画面的点击。 */
+  .room-page .room-stage-main .player-shell:not(.is-empty):not(:fullscreen) .player-controls:not(.is-visible) {
+    pointer-events: none;
+  }
+
+  /* 播放中中央键不再拦截手势：双击中间全屏、长按加速都要能落到画面上。 */
+  .room-page .room-stage-main .player-shell:not(.is-empty):not(:fullscreen) .player-center-play.is-playing.is-visible {
+    pointer-events: none;
+  }
+
+  .room-page .room-stage-main .player-shell:not(.is-empty):not(:fullscreen) .player-center-play {
+    top: 50%;
+  }
+
+  /* 4) 触控目标收到 44：34/36 的手指命中率在晃动的车上等于没有。 */
+  .room-page .room-stage-main .player-controls .control-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .room-page .room-stage-main .player-controls .play-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .room-page .room-stage-main .player-controls .tool-text {
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .player-seek-pulse {
+    width: 82px;
+    height: 82px;
+    margin-top: -41px;
+  }
+
+  .player-seek-pulse.is-back {
+    left: 6%;
+  }
+
+  .player-seek-pulse.is-fwd {
+    right: 6%;
+  }
+}
+
+/* 桌面：控制条按钮从 38 提到 40，鼠标精度够了，只补一点舒服的余量。 */
+@media (min-width: 641px) {
+  .room-page .player-controls .control-btn {
+    width: 40px;
+    height: 40px;
+  }
+}

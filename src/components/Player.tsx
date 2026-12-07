@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import type Hls from 'hls.js/light'
 import { castHls, ensureGoogleCast, watchCastState } from '../lib/cast'
 import { getSetting, saveSetting } from '../lib/db'
@@ -8,6 +8,11 @@ import type { PartnerView } from '../lib/use-room'
 
 const AUDIO_PREF_KEY = 'player.audio.v1'
 const SEEK_STEP_SECONDS = 5
+// 双击两侧的快进/快退时长：用大众肌肉记忆的 10 秒，键盘步进仍是 5 秒（更细）。
+const SEEK_TAP_SECONDS = 10
+// 长按加速：按住 500ms 进入 2 倍速，松手立刻还原。
+const HOLD_DELAY_MS = 500
+const HOLD_RATE = 2
 const REACTION_COOLDOWN_MS = 1500
 const CONTROLS_HIDE_MS = 2800
 const BUFFER_WAIT_MS = 2000
@@ -392,6 +397,17 @@ export function Player({
   const [castSupported, setCastSupported] = useState(false)
   const [castState, setCastState] = useState<'idle' | 'connecting' | 'connected'>('idle')
   const [castNotice, setCastNotice] = useState('')
+  // 手势反馈：双击快进/快退的涟漪，长按加速的角标。
+  const [seekPulse, setSeekPulse] = useState<{ dir: 'fwd' | 'back'; id: number } | null>(null)
+  const [fastHold, setFastHold] = useState(false)
+  const pulseTimerRef = useRef<number | null>(null)
+  const holdTimerRef = useRef<number | null>(null)
+  const holdPrevRateRef = useRef(1)
+  const holdFiredRef = useRef(false)
+  const pressRef = useRef<{ x: number; y: number; id: number; moved: boolean; hold: boolean } | null>(null)
+  // 触摸双击判定：上次/上上次抬手的时间戳，320ms 内两次算双击。
+  const tapLastTsRef = useRef(0)
+  const tapPrevTsRef = useRef(0)
   const audioPrefTimerRef = useRef<number | null>(null)
   const controlsTimerRef = useRef<number | null>(null)
   const countdownTimerRef = useRef<number | null>(null)
@@ -1701,7 +1717,8 @@ export function Player({
     changeVolume(video.volume + delta)
   }
 
-  const seekBy = (delta: number) => {
+  // quiet=true 用于双击手势：动作要快，不把控制条唤出来挡画面。
+  const seekBy = (delta: number, quiet = false) => {
     const video = videoRef.current
     if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return
     const next = clamp(video.currentTime + delta, 0, video.duration)
@@ -1714,13 +1731,113 @@ export function Player({
     reportPosition(true)
     // 键盘步进没有鼠标位移，控制条此时多半是隐藏的。唤回一次，
     // 让进度条和时间的跳变被看见，否则用户会以为按键没生效。
-    revealControls()
+    if (!quiet) revealControls()
   }
 
-  // 点击画面只唤回控制条，不再切换播放/暂停；暂停只由控制条按钮或快捷键触发。
-  // 双击画面仍保留全屏手势，方便桌面端快速放大。
-  const handleVideoDoubleClick = () => {
-    toggleFullscreen()
+  // ---- 画面手势：双击两侧 ±10 秒、双击中间全屏、长按 2 倍速 ----
+  const endFastHold = () => {
+    const video = videoRef.current
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current)
+      holdTimerRef.current = null
+    }
+    const press = pressRef.current
+    if (press?.hold && video) {
+      video.playbackRate = holdPrevRateRef.current
+      setFastHold(false)
+    }
+    pressRef.current = null
+  }
+
+  const pulseSeek = (dir: 'fwd' | 'back') => {
+    seekBy(dir === 'fwd' ? SEEK_TAP_SECONDS : -SEEK_TAP_SECONDS, true)
+    setSeekPulse({ dir, id: Date.now() })
+    if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current)
+    pulseTimerRef.current = window.setTimeout(() => {
+      pulseTimerRef.current = null
+      setSeekPulse(null)
+    }, 620)
+  }
+
+  const isChromeHit = (target: EventTarget | null, allowCenterPlay = false) => {
+    const el = target as HTMLElement | null
+    if (!el || typeof el.closest !== 'function') return true
+    // 中央播放键在播放时就是个“遮挡物”：长按想加速却按在它身上按不动，所以单独放行。
+    if (allowCenterPlay && el.closest('.player-center-play')) return false
+    return Boolean(
+      el.closest('.player-controls, .player-center-play, .player-sourcing, .player-error, .player-wait-veil, .reaction-layer, button, input, select, a'),
+    )
+  }
+
+  // 双击分区：两侧 35% 各快退/快进 10 秒，中间 30% 播放/暂停。
+  // 全屏不再挂在双击上（和中央播放键语义打架），走 F 键和控制条按钮。
+  const handleSurfaceDouble = (clientX: number, rect: DOMRect) => {
+    const ratio = (clientX - rect.left) / Math.max(rect.width, 1)
+    if (ratio < 0.35) pulseSeek('back')
+    else if (ratio > 0.65) pulseSeek('fwd')
+    else toggle()
+  }
+
+  const handleSurfacePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    revealControls()
+    // 每次按下都重置，避免上一轮长按留下的标记把后面正常的一次点击吃掉。
+    holdFiredRef.current = false
+    if (isChromeHit(event.target, true)) return
+    pressRef.current = { x: event.clientX, y: event.clientY, id: event.pointerId, moved: false, hold: false }
+    if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current)
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null
+      const press = pressRef.current
+      const video = videoRef.current
+      if (!press || press.moved || !video || video.paused) return
+      press.hold = true
+      holdFiredRef.current = true
+      holdPrevRateRef.current = video.playbackRate
+      video.playbackRate = HOLD_RATE
+      setFastHold(true)
+    }, HOLD_DELAY_MS)
+  }
+
+  const handleSurfacePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    revealControls()
+    const press = pressRef.current
+    if (!press || press.hold) return
+    if (Math.abs(event.clientX - press.x) > 12 || Math.abs(event.clientY - press.y) > 12) {
+      press.moved = true
+      if (holdTimerRef.current !== null) {
+        window.clearTimeout(holdTimerRef.current)
+        holdTimerRef.current = null
+      }
+    }
+  }
+
+  const handleSurfacePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const press = pressRef.current
+    const wasHold = Boolean(press?.hold)
+    const moved = Boolean(press?.moved)
+    endFastHold()
+    if (!press || wasHold || moved) return
+    // 鼠标的双击交给原生 dblclick（更准），这里只处理触摸的双击。
+    if (event.pointerType !== 'touch') return
+    const now = performance.now()
+    tapLastTsRef.current = now
+    if (now - tapPrevTsRef.current < 320) {
+      tapPrevTsRef.current = 0
+      const rect = event.currentTarget.getBoundingClientRect()
+      handleSurfaceDouble(event.clientX, rect)
+      return
+    }
+    tapPrevTsRef.current = now
+  }
+
+  const handleSurfaceDoubleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    // 触摸的双击已经在 pointerup 里处理过，避免一次双击算两遍。
+    if (performance.now() - tapLastTsRef.current < 500) return
+    const el = event.target as HTMLElement | null
+    // 中央播放键自己处理单击（detail>1 时忽略第二下），这里别再补一刀，否则一次双击会切成两回。
+    if (!el || typeof el.closest !== 'function' || el.closest('.player-center-play')) return
+    if (isChromeHit(event.target)) return
+    handleSurfaceDouble(event.clientX, event.currentTarget.getBoundingClientRect())
   }
 
   useEffect(() => {
@@ -1767,8 +1884,12 @@ export function Player({
       className={`player-shell${isEmpty ? ' is-empty' : ''}${!controlsVisible && !isEmpty ? ' is-controls-hidden' : ''}${sourcePhase !== 'ready' && !isEmpty ? ' is-sourcing' : ''}`}
       ref={shellRef}
       style={{ '--ar': videoAspect > 0 ? videoAspect : 16 / 9 } as CSSProperties}
-      onPointerMove={revealControls}
-      onPointerDown={revealControls}
+      onPointerMove={handleSurfacePointerMove}
+      onPointerDown={handleSurfacePointerDown}
+      onPointerUp={handleSurfacePointerUp}
+      onPointerCancel={endFastHold}
+      onPointerLeave={endFastHold}
+      onDoubleClick={handleSurfaceDoubleClick}
       onFocusCapture={revealControls}
     >
       <video
@@ -1809,7 +1930,6 @@ export function Player({
         onError={handleNativeError}
         onTimeUpdate={handleTimeUpdate}
         onProgress={handleBufferedProgress}
-        onDoubleClick={handleVideoDoubleClick}
         onEnded={() => {
           setPlaying(false)
           emit('pause', videoRef.current?.duration ?? 0, true)
@@ -1835,7 +1955,16 @@ export function Player({
         <button
           className={`player-center-play${playing ? ' is-playing' : ''}${controlsVisible ? ' is-visible' : ''}`}
           type="button"
-          onClick={toggle}
+          onClick={event => {
+            // 双击里的第二下（detail=2）不再切一次，否则一次双击会播放→暂停。
+            if (event.detail > 1) return
+            // 长按加速松手后浏览器还会补一次 click，这里吃掉，别再切成暂停。
+            if (holdFiredRef.current) {
+              holdFiredRef.current = false
+              return
+            }
+            toggle()
+          }}
           aria-label={playing ? '暂停' : '播放'}
           tabIndex={-1}
         >
@@ -1849,6 +1978,23 @@ export function Player({
             </svg>
           )}
         </button>
+      )}
+
+      {!isEmpty && !loadError && seekPulse && (
+        <div
+          key={seekPulse.id}
+          className={`player-seek-pulse is-${seekPulse.dir}`}
+          aria-hidden="true"
+        >
+          <span>{seekPulse.dir === 'fwd' ? `+${SEEK_TAP_SECONDS}` : `−${SEEK_TAP_SECONDS}`}</span>
+          <em>秒</em>
+        </div>
+      )}
+
+      {!isEmpty && fastHold && (
+        <div className="player-hold-badge" role="status">
+          {HOLD_RATE}× 加速中
+        </div>
       )}
 
       {isEmpty && (
