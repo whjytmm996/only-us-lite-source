@@ -11215,3 +11215,46 @@ details.settings-fold {
   opacity: 1;
   box-shadow: 0 0 0 4px rgba(157, 140, 255, 0.55);
 }
+/* ===== v1.3.12 手机竖屏：控制条移出画面 =====
+   实测 390x844：视频区 219px，控制条 70px 整段压在画面里，等于吃掉 32% 的画面。
+   竖屏改成「视频 + 下方一条控制栏」的播放器卡片，画面完整露出。
+   横屏（全屏 844 宽）不触发这条媒体查询，仍是叠加式。 */
+@media (max-width: 640px) {
+  .room-page .room-stage-main .player-shell:not(.is-empty) {
+    display: flex;
+    flex-direction: column;
+    aspect-ratio: auto;
+    height: auto;
+    overflow: hidden;
+    background: #0b0b0e;
+  }
+
+  .room-page .room-stage-main .player-shell:not(.is-empty) .player-video {
+    position: static;
+    flex: none;
+    width: 100%;
+    height: auto;
+  }
+
+  .room-page .room-stage-main .player-shell:not(.is-empty) .player-controls {
+    position: static;
+    flex: none;
+    padding: 6px 0 6px;
+    background: transparent;
+    opacity: 1;
+    transform: none;
+  }
+
+  /* 中央播放键只该在画面里居中，不能把下面这条控制栏也算进去。 */
+  .room-page .room-stage-main .player-shell:not(.is-empty) .player-center-play {
+    top: calc((100% - 70px) / 2);
+  }
+}
+/* 剧照缺失或加载失败时，hero 是整块 #08090d 死黑，占了首屏近八成。
+   给一层极暗的径向渐变兜底，没有图也有幕布感，不至于像页面没加载完。 */
+.hero {
+  background:
+    radial-gradient(120% 100% at 72% 32%, rgba(98, 86, 178, 0.18), rgba(8, 9, 13, 0) 62%),
+    radial-gradient(95% 85% at 16% 84%, rgba(38, 58, 108, 0.13), rgba(8, 9, 13, 0) 70%),
+    #08090d;
+}
