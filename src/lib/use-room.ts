@@ -96,12 +96,14 @@ type PostInput = {
   state?: RoomState
   presence?: PeerPresence
   leave?: boolean
+  /** 真空房回收：只有「真的退出这个房间」才带，挑片/刷新/切后台一律不带。 */
+  final?: boolean
 }
 
 type Transport = {
   pushState: (state: RoomState) => void
   setPresence: (presence: PeerPresence, options?: { persist?: boolean }) => void
-  leave: (presence: PeerPresence) => void
+  leave: (presence: PeerPresence, options?: { final?: boolean }) => void
 }
 
 function makeClientId(): string {
@@ -160,6 +162,8 @@ type UseRoomResult = {
   setPresence: (patch: Partial<PeerPresence>, options?: { persist?: boolean }) => Promise<void>
   push: (patch: PushInput) => void
   sendReaction: (reaction: ReactionPayload) => void
+  /** 真正退出房间：如果房间里只剩自己，服务端会立刻回收房号。 */
+  leaveRoom: () => void
 }
 
 /**
@@ -796,9 +800,9 @@ export function useRoom(code: string | null): UseRoomResult {
         const peerId = Object.keys(presenceMapRef.current).find(id => id !== clientId)
         if (peerId) p2pRef.current?.ensure(peerId)
       },
-      leave: presence => {
+      leave: (presence, options) => {
         if (cancelled) return
-        void post({ presence, leave: true }, true).catch(() => undefined)
+        void post({ presence, leave: true, final: options?.final === true }, true).catch(() => undefined)
       },
     }
 
@@ -917,6 +921,10 @@ export function useRoom(code: string | null): UseRoomResult {
     }
   }
 
+  const leaveRoom = useCallback(() => {
+    transportRef.current?.leave(currentPresenceRef.current, { final: true })
+  }, [])
+
   return {
     state,
     status,
@@ -935,5 +943,6 @@ export function useRoom(code: string | null): UseRoomResult {
     setPresence,
     push,
     sendReaction,
+    leaveRoom,
   }
 }

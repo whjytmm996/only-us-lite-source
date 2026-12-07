@@ -19,12 +19,15 @@ export type RoomDatabase = {
 
 export type RoomEnv = {
   ROOM_DB?: RoomDatabase
+  /** 仅用于测试/调参：覆盖房间空闲存活时长（毫秒）。 */
+  ROOM_IDLE_TTL_MS?: string
 }
 
 type RoomRow = {
   version: number
   state: string | null
   updated_at: number
+  expires_at: number
 }
 
 type PresenceRow = {
@@ -59,6 +62,15 @@ const PRESENCE_TTL_MS = 30_000
 const PRESENCE_KEEP_MS = 60_000
 // 房间只服务两个人：进房硬上限是 2 个活跃客户端，读取时也按同样的上限取。
 const MAX_PEERS = 2
+// 房间租约：最后一次心跳之后还能活多久。所有人都不在了就自然到期回收。
+// 不立刻删是为了抗住手机切后台、弱网重连、误刷新——那些都会造成几十秒的断链。
+const ROOM_IDLE_TTL_MS = 10 * 60_000
+
+function idleTtlMs(env: RoomEnv): number {
+  const raw = Number(env.ROOM_IDLE_TTL_MS)
+  if (!Number.isFinite(raw) || raw < 1000) return ROOM_IDLE_TTL_MS
+  return Math.min(raw, 24 * 60 * 60_000)
+}
 
 export class RoomError extends Error {
   status: number
@@ -189,9 +201,24 @@ export async function handleRoomRequest(
   if (request.method === 'GET' || request.method === 'HEAD') {
     const since = Number(url.searchParams.get('since') ?? '0') || 0
     const room = await db
-      .prepare('SELECT version, state, updated_at FROM rooms WHERE code = ?')
+      .prepare('SELECT version, state, updated_at, expires_at FROM rooms WHERE code = ?')
       .bind(code)
       .first<RoomRow>()
+
+    // 过期的房间等价于不存在：不许旧房号复活成 10 分钟前的旧进度，顺手物理清掉。
+    if (room && Number(room.expires_at) < now) {
+      await db
+        .batch([
+          db.prepare('DELETE FROM presence WHERE code = ?').bind(code),
+          db.prepare('DELETE FROM rooms WHERE code = ?').bind(code),
+        ])
+        .catch(() => undefined)
+      return {
+        status: 200,
+        body: { version: 0, state: null, updatedAt: 0, presence: {}, expired: true },
+      }
+    }
+
     const presenceRows = await db
       .prepare(
         'SELECT client_id, payload, updated_at FROM presence WHERE code = ? AND updated_at >= ? ORDER BY updated_at DESC LIMIT ?',
@@ -227,6 +254,16 @@ export async function handleRoomRequest(
   const state = normalizeState(body.state)
   const presence = body.presence === undefined ? undefined : normalizePresence(body.presence, now)
   const leave = Boolean(body.leave)
+  // final 只在「真的退出房间」时由前端带上；刷新/挑片/切后台一律不带。
+  const final = leave && Boolean(body.final)
+  const expiresAt = now + idleTtlMs(env)
+
+  // 过期房间先整行清掉，避免本次只带 presence 时把旧的 state 继承下来。
+  const existing = await db
+    .prepare('SELECT expires_at FROM rooms WHERE code = ?')
+    .bind(code)
+    .first<{ expires_at: number }>()
+  const stale = Boolean(existing) && Number(existing?.expires_at) < now
 
   // 双人房间的硬上限：第三个客户端不能把双方的状态通道挤掉。
   // 只统计 TTL 内的心跳；同一 clientId 重连/刷新始终放行。
@@ -241,6 +278,11 @@ export async function handleRoomRequest(
 
   const statements: RoomStatement[] = []
 
+  if (stale) {
+    statements.push(db.prepare('DELETE FROM rooms WHERE code = ?').bind(code))
+    statements.push(db.prepare('DELETE FROM presence WHERE code = ?').bind(code))
+  }
+
   // 清理同一房间内已过期的心跳，避免 D1 表无限增长。
   statements.push(
     db
@@ -252,36 +294,52 @@ export async function handleRoomRequest(
     statements.push(
       db
         .prepare(
-          `INSERT INTO rooms (code, version, state, clock, actor, seq, updated_at)
-           VALUES (?, 1, ?, ?, ?, ?, ?)
+          `INSERT INTO rooms (code, version, state, clock, actor, seq, updated_at, expires_at)
+           VALUES (?, 1, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(code) DO UPDATE SET
              version = rooms.version + 1,
              state = excluded.state,
              clock = excluded.clock,
              actor = excluded.actor,
              seq = excluded.seq,
-             updated_at = excluded.updated_at
+             updated_at = excluded.updated_at,
+             expires_at = excluded.expires_at
            WHERE excluded.clock > rooms.clock
               OR (excluded.clock = rooms.clock AND excluded.actor > rooms.actor)
               OR (excluded.clock = rooms.clock AND excluded.actor = rooms.actor AND excluded.seq > rooms.seq)`,
         )
-        .bind(code, state.json, state.clock, state.actor, state.seq, now),
+        .bind(code, state.json, state.clock, state.actor, state.seq, now, expiresAt),
+    )
+    // 裁决失败（并发乱序）时租约仍要续上，否则活跃房间会被自己的旧 clock 冻死。
+    statements.push(
+      db.prepare('UPDATE rooms SET expires_at = ? WHERE code = ? AND expires_at < ?').bind(expiresAt, code, expiresAt),
     )
   } else {
     // 仅心跳/进房时创建房间，不推进版本。
     statements.push(
       db
         .prepare(
-          `INSERT INTO rooms (code, version, state, updated_at)
-           VALUES (?, 0, NULL, ?)
-           ON CONFLICT(code) DO UPDATE SET updated_at = excluded.updated_at`,
+          `INSERT INTO rooms (code, version, state, updated_at, expires_at)
+           VALUES (?, 0, NULL, ?, ?)
+           ON CONFLICT(code) DO UPDATE SET updated_at = excluded.updated_at, expires_at = excluded.expires_at`,
         )
-        .bind(code, now),
+        .bind(code, now, expiresAt),
     )
   }
 
   if (leave) {
     statements.push(db.prepare('DELETE FROM presence WHERE code = ? AND client_id = ?').bind(code, clientId))
+    // 只有「真退出」才允许回收：挑片、刷新、切后台都是 soft leave，房间必须留给对方。
+    if (final) {
+      statements.push(
+        db
+          .prepare(
+            `DELETE FROM rooms WHERE code = ?
+             AND NOT EXISTS (SELECT 1 FROM presence WHERE code = ? AND updated_at >= ?)`,
+          )
+          .bind(code, code, now - PRESENCE_TTL_MS),
+      )
+    }
   } else if (presence) {
     statements.push(
       db
@@ -299,7 +357,7 @@ export async function handleRoomRequest(
   await db.batch(statements)
 
   const room = await db
-    .prepare('SELECT version, state, updated_at FROM rooms WHERE code = ?')
+    .prepare('SELECT version, state, updated_at, expires_at FROM rooms WHERE code = ?')
     .bind(code)
     .first<RoomRow>()
 
@@ -310,6 +368,7 @@ export async function handleRoomRequest(
       version: Number(room?.version) || 0,
       state: parseState(room),
       updatedAt: Number(room?.updated_at) || now,
+      released: !room,
     },
   }
 }

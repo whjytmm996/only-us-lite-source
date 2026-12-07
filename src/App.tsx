@@ -731,6 +731,8 @@ function App() {
 
   // 只清页面态、不碰 history——浏览器返回键由 popstate 调用，不能再 replaceState 一次。
   const resetRoomState = () => {
+    // 真退出（点返回/浏览器回退）：房间里只剩自己时让服务端立刻回收房号。
+    room.leaveRoom()
     if (active) {
       persistProgress(active.id, playingSourceId || activeSource?.id, playerTimeRef.current, playerDurationRef.current, true)
     }
