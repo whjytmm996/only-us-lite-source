@@ -267,6 +267,8 @@ function App() {
   const [code, setCode] = useState(initialCode)
   const [codeInput, setCodeInput] = useState(initialCode)
   const [codeError, setCodeError] = useState('')
+  // 只有本地新开房才允许服务端建空房间；输错房码/过期链接必须被明确拒绝。
+  const [creatingRoom, setCreatingRoom] = useState(false)
   const [films, setFilms] = useState<Film[]>([])
   const [libraryReady, setLibraryReady] = useState(false)
   const [storageError, setStorageError] = useState('')
@@ -406,7 +408,8 @@ function App() {
   const [cloudCodeInput, setCloudCodeInput] = useState('')
   const [cloudCopied, setCloudCopied] = useState('')
 
-  const room = useRoom(view === 'room' ? code : null)
+  // 只有本地新开房才允许服务端建空房间；输错房码/过期链接必须被明确拒绝，而不是静默进空房。
+  const room = useRoom(view === 'room' ? code : null, creatingRoom)
 
   useEffect(() => {
     let cancelled = false
@@ -741,12 +744,13 @@ function App() {
       })
   }
 
-  const enterRoom = (nextCode: string, push = true): boolean => {
+  const enterRoom = (nextCode: string, push = true, isCreating = false): boolean => {
     const normalized = normalizeCode(nextCode)
     if (normalized.length !== 6) {
       setCodeError('房码是 6 位字母或数字')
       return false
     }
+    setCreatingRoom(isCreating)
     setCodeError('')
     setCode(normalized)
     setView('room')
@@ -761,7 +765,7 @@ function App() {
   const createRoom = () => {
     const nextCode = makeCode()
     setCodeInput(nextCode)
-    enterRoom(nextCode)
+    enterRoom(nextCode, true, true)
   }
 
   // 只清页面态、不碰 history——浏览器返回键由 popstate 调用，不能再 replaceState 一次。
@@ -1587,7 +1591,14 @@ function App() {
 
           {view === 'room' && <LinkBar link={room.link} since={room.linkSince} onRetry={room.retryLink} />}
 
-          {room.error && <div className="error-bar">{room.error}</div>}
+          {room.error && (
+            <div className="error-bar" role="alert">
+              <span>{room.error}</span>
+              {room.status === 'error' && (
+                <button type="button" onClick={leaveRoom}>返回首页</button>
+              )}
+            </div>
+          )}
 
           {inviteFallback ? (
             <div className="invite-fallback" role="alert">
@@ -1620,7 +1631,11 @@ function App() {
             <div className="waiting">
               <div className="waiting-inner">
                 <span className="waiting-kicker">
-                  {room.peerCount > 0 ? 'TA 已进入放映室' : '放映室已就绪 · 等一个人'}
+                  {room.status === 'error'
+                    ? '这个房间不存在'
+                    : room.peerCount > 0
+                      ? 'TA 已进入放映室'
+                      : '放映室已就绪 · 等一个人'}
                 </span>
                 <strong className="waiting-code">{normalizeCode(code) || '······'}</strong>
                 <p className="waiting-sub">

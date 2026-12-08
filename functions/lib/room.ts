@@ -41,6 +41,8 @@ type RoomBody = {
   state?: unknown
   presence?: unknown
   leave?: unknown
+  /** 只有本地新开房才允许把空房间建出来；加入者不带这个标记，房码不存在就直说。 */
+  create?: unknown
 }
 
 type Presence = {
@@ -264,6 +266,20 @@ export async function handleRoomRequest(
     .bind(code)
     .first<{ expires_at: number }>()
   const stale = Boolean(existing) && Number(existing?.expires_at) < now
+  const create = Boolean(body.create)
+  const exists = Boolean(existing) && !stale
+
+  // 输错一位房码，原来会在这里凭空建一个空房间，两边都以为进对了。
+  // 只有本地新开房的请求可以 create；加入/心跳一律要求房间已存在。
+  if (!create && !exists) {
+    if (leave) {
+      return { status: 200, body: { ok: true, version: 0, state: null, updatedAt: now, released: true } }
+    }
+    return {
+      status: 404,
+      body: { error: '这个房码没有对应的房间，可能输错了，或者房间已经过期', code: 'room_not_found' },
+    }
+  }
 
   // 双人房间的硬上限：第三个客户端不能把双方的状态通道挤掉。
   // 只统计 TTL 内的心跳；同一 clientId 重连/刷新始终放行。

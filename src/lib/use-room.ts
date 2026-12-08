@@ -98,6 +98,8 @@ type PostInput = {
   leave?: boolean
   /** 真空房回收：只有「真的退出这个房间」才带，挑片/刷新/切后台一律不带。 */
   final?: boolean
+  /** 只有本地新开房首次进房才带 true：允许服务端建立空房间。加入者不带。 */
+  create?: boolean
 }
 
 type Transport = {
@@ -188,7 +190,12 @@ type UseRoomResult = {
  * 优先用 WebRTC DataChannel 直连；NAT / 防火墙阻断时自动回退到
  * WebSocket、Supabase Realtime 和 D1，不依赖单一中转。
  */
-export function useRoom(code: string | null): UseRoomResult {
+export function useRoom(code: string | null, createIfMissing = false): UseRoomResult {
+  // 建房/加入的语义在第一次连接时定下来；后续重渲染不改变已经连上的房间。
+  const createRef = useRef(createIfMissing)
+  useEffect(() => {
+    createRef.current = createIfMissing
+  }, [createIfMissing])
   const [state, setState] = useState<RoomState>(EMPTY_STATE)
   const [status, setStatus] = useState<RoomStatus>('connecting')
   const [error, setError] = useState('')
@@ -774,7 +781,7 @@ export function useRoom(code: string | null): UseRoomResult {
     const join = async () => {
       if (cancelled) return
       try {
-        const body = await post({ presence: currentPresenceRef.current })
+        const body = await post({ presence: currentPresenceRef.current, create: createRef.current })
         if (cancelled) return
         joined = true
         joinAttempts = 0
@@ -807,7 +814,8 @@ export function useRoom(code: string | null): UseRoomResult {
         if (
           failureCode === 'room_relay_unavailable' ||
           failureCode === 'invalid_room_code' ||
-          failureCode === 'room_full'
+          failureCode === 'room_full' ||
+          failureCode === 'room_not_found'
         ) {
           setStatus('error')
           setError(err instanceof Error ? err.message : '房间同步服务不可用')
