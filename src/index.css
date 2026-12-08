@@ -733,6 +733,82 @@ input:focus-visible {
   font-size: 12px;
 }
 
+/* 1.3.18 断线横幅：平时不存在；只在链路变差时出现在房间顶栏下方，不盖画面。 */
+.link-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 9px 13px;
+  border: 1px solid rgba(255, 196, 92, 0.28);
+  border-radius: 11px;
+  background: rgba(255, 190, 80, 0.1);
+  color: #ffe0a8;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.link-bar i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ffc45c;
+  animation: linkPulse 1.6s ease-in-out infinite;
+}
+
+.link-bar span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.link-bar button {
+  flex: none;
+  padding: 6px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.link-bar.is-lost {
+  border-color: rgba(255, 112, 112, 0.35);
+  background: rgba(255, 80, 80, 0.12);
+  color: #ffc9c9;
+}
+
+.link-bar.is-lost i {
+  background: #ff6b6b;
+}
+
+@keyframes linkPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+@media (max-width: 640px) {
+  .link-bar {
+    margin: 0 12px 10px;
+    padding: 9px 11px;
+    font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .link-bar i {
+    animation: none;
+  }
+}
+
 .stage {
   margin-top: 2px;
 }
@@ -5811,6 +5887,10 @@ a {
   color: var(--muted-2);
   font-size: 11.5px;
   line-height: 1.5;
+}
+
+.cms-note.is-warn {
+  color: #ffd79a;
 }
 
 .cms-other {

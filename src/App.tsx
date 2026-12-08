@@ -8,7 +8,7 @@ import { SettingsSheet } from './components/SettingsSheet'
 import { APP_VERSION } from './version'
 import { DEMO_FILMS, defaultSource, filmUrl, sourcesOf, type Film, type FilmSource } from './lib/library'
 import { prefetchHls } from './lib/hls-prefetch'
-import { useRoom } from './lib/use-room'
+import { useRoom, type LinkState } from './lib/use-room'
 import { applyPrefs, DEFAULT_PREFS, loadPrefs, savePrefs, type Prefs } from './lib/prefs'
 import { installGlobalDiagnostics, reportDiagnostic } from './lib/telemetry'
 import {
@@ -148,6 +148,40 @@ function makeSourceId(): string {
 function makeFilmId(): string {
   if (typeof crypto.randomUUID === 'function') return `film-${crypto.randomUUID()}`
   return `film-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
+}
+
+/**
+ * 房间链路横幅。断网时用户最需要两件东西：
+ * 1. 知道“是我这边断了，不是 TA 走了”；
+ * 2. 超过 15 秒还没自己恢复，给一个能点的按钮。
+ * 平时不存在，不占像素。
+ */
+function LinkBar({ link, since, onRetry }: { link: LinkState; since: number; onRetry: () => void }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (link === 'ok') return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [link])
+  if (link === 'ok') return null
+  const seconds = since ? Math.max(0, Math.round((now - since) / 1000)) : 0
+  return (
+    <div className={`link-bar is-${link}`} role="status" aria-live="polite">
+      <i aria-hidden="true" />
+      {link === 'weak' ? (
+        <span>网络不稳 · 正在自动重试</span>
+      ) : (
+        <span>
+          你掉线了 · 正在重连{seconds >= 3 ? `（${seconds} 秒）` : '…'}
+        </span>
+      )}
+      {link === 'lost' && seconds >= 15 ? (
+        <button type="button" onClick={onRetry}>
+          重新连接
+        </button>
+      ) : null}
+    </div>
+  )
 }
 
 type CloudStatus = 'off' | 'connecting' | 'ready' | 'conflict' | 'error'
@@ -1407,18 +1441,27 @@ function App() {
 
   const statusText = {
     connecting: '正在连接…',
-    waiting: '等待 TA 加入',
-    connected: `已连接 · ${room.peerCount + 1} 人${
-      room.partnerBuffering ? ' · TA 缓冲中' : room.partnerReady ? ' · TA 已就绪' : ''
-    }`,
+    waiting: room.link === 'lost' ? '你掉线了 · 等待重连' : '等待 TA 加入',
+    connected:
+      room.link === 'lost'
+        ? '你掉线了 · 正在重连'
+        : `已连接 · ${room.peerCount + 1} 人${
+            room.partnerStale
+              ? ' · TA 掉线了'
+              : room.partnerBuffering
+                ? ' · TA 缓冲中'
+                : room.partnerReady
+                  ? ' · TA 已就绪'
+                  : ''
+          }`,
     error: '连接异常',
   }[room.status]
 
   // 手机上顶栏只有 390px，完整状态文案塞不下；短版保留同样的语义。
   const statusShort = {
     connecting: '连接中',
-    waiting: '等待 TA',
-    connected: '已连接',
+    waiting: room.link === 'lost' ? '掉线中' : '等待 TA',
+    connected: room.link === 'lost' ? '掉线中' : room.partnerStale ? 'TA 掉线' : '已连接',
     error: '连接异常',
   }[room.status]
 
@@ -1541,6 +1584,8 @@ function App() {
               </svg>
             </button>
           </section>
+
+          {view === 'room' && <LinkBar link={room.link} since={room.linkSince} onRetry={room.retryLink} />}
 
           {room.error && <div className="error-bar">{room.error}</div>}
 

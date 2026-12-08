@@ -376,6 +376,8 @@ export function Player({
   // 片源加载态：readyState 迟迟不到 1 的时候，界面不能只留一块黑。
   // ready → 什么都没发生；loading → 1.5 秒还没首帧；stalled → 8 秒还没首帧。
   const [sourcePhase, setSourcePhase] = useState<'ready' | 'loading' | 'stalled'>('ready')
+  /** 进房等待首帧的秒数，直接写在加载态里 */
+  const [sourcingSeconds, setSourcingSeconds] = useState(0)
   // 竖屏全屏时画面尺寸不会变大，只多出上下黑边，给一句横屏提示。
   const [rotateHint, setRotateHint] = useState(false)
   const rotateHintTimerRef = useRef<number | undefined>(undefined)
@@ -1493,21 +1495,31 @@ export function Player({
   useEffect(() => {
     if (!state.url) {
       setSourcePhase('ready')
+      setSourcingSeconds(0)
       return
     }
     const video = videoRef.current
     if (!video) return
     if (video.readyState >= 1) {
       setSourcePhase('ready')
+      setSourcingSeconds(0)
       return
     }
     setSourcePhase('ready')
+    setSourcingSeconds(0)
+    // 进房到首帧这段经常 8–12 秒，光转圈用户会以为死了。
+    // 把“已经等了多久”直接写在界面上，比任何进度条都诚实。
+    const startedAt = Date.now()
+    const ticker = window.setInterval(() => {
+      setSourcingSeconds(Math.round((Date.now() - startedAt) / 1000))
+    }, 500)
     let shortTimer: number | undefined
     let longTimer: number | undefined
     const markReady = () => {
       window.clearTimeout(shortTimer)
       window.clearTimeout(longTimer)
       setSourcePhase('ready')
+      setSourcingSeconds(0)
     }
     shortTimer = window.setTimeout(() => {
       if (video.readyState < 1) setSourcePhase('loading')
@@ -1520,6 +1532,7 @@ export function Player({
     return () => {
       window.clearTimeout(shortTimer)
       window.clearTimeout(longTimer)
+      window.clearInterval(ticker)
       video.removeEventListener('loadedmetadata', markReady)
       video.removeEventListener('canplay', markReady)
     }
@@ -2064,15 +2077,21 @@ export function Player({
       {!isEmpty && !loadError && sourcePhase === 'loading' && (
         <div className="player-sourcing" role="status" aria-live="polite">
           <span className="sourcing-ring" aria-hidden="true" />
-          <strong>正在拉取片源…</strong>
-          {sourceLabel ? <em>{sourceLabel}</em> : null}
+          <strong>{sourcingSeconds >= 4 ? '正在连接线路…' : '正在拉取片源…'}</strong>
+          <em>
+            {sourceLabel ?? '在线片源'}
+            {sourcingSeconds >= 2 ? ` · 已等 ${sourcingSeconds} 秒` : ''}
+          </em>
         </div>
       )}
 
       {!isEmpty && !loadError && sourcePhase === 'stalled' && (
         <div className="player-sourcing is-stalled" role="alert">
           <strong>这条线路没响应</strong>
-          <em>{sourceLabel ? `${sourceLabel} · 已经 8 秒没有首帧` : '已经 8 秒没有首帧'}</em>
+          <em>
+            {sourceLabel ? `${sourceLabel} · ` : ''}
+            已经 {Math.max(sourcingSeconds, 8)} 秒没有首帧
+          </em>
           {onSwapSource ? (
             <button
               type="button"

@@ -169,6 +169,12 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
         </div>
       )}
 
+      {film && !line && (
+        <p className="cms-empty">
+          这个条目还没抓到任何可播线路，点「重新获取」再试一次。
+        </p>
+      )}
+
       {film && line && (
         <>
           {films.length > 1 && (
@@ -223,9 +229,21 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
               disabled={busy || !playable}
               onClick={() => void play()}
             >
-              {busy ? '正在打开…' : '和 TA 一起看'}
+              {busy ? '正在打开…' : playable ? '和 TA 一起看' : '这条线路暂无片源'}
             </button>
           </div>
+
+          {/* 1.3.18：原来拿不到地址时按钮只是灰着，用户不知道发生了什么。灰着也得给出口。 */}
+          {!playable && (
+            <p className="cms-note is-warn" role="status">
+              {episodes.length === 0
+                ? '这条线路没抓到可播地址。'
+                : '这条线路的地址解析不出来，可能是源站改了地址。'}
+              {otherLines.length > 0
+                ? ` 换下面 ${otherLines.length} 条线路之一试试，或者点「重新获取」。`
+                : ' 点「重新获取」再抓一次。'}
+            </p>
+          )}
 
           {playable && (playable.film.sources?.length ?? 0) < film.lines.length && (
             <p className="cms-note">已对齐 {(playable.film.sources?.length ?? 0)} 条线路，其余线路播时会自动补上。</p>

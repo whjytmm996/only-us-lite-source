@@ -146,10 +146,25 @@ export type PushInput = Partial<
   event: SyncEvent
 }
 
+/**
+ * 本机到房间同步通道的健康度。
+ * ok：最近 9 秒内有成功通信；weak：9 秒没有；lost：15 秒没有，或者浏览器直接报离线。
+ * 只看“有没有成功通信”，不看 promise 的形态，弱网抖动不会误报。
+ */
+export type LinkState = 'ok' | 'weak' | 'lost'
+
 type UseRoomResult = {
   state: RoomState
   status: RoomStatus
   error: string
+  /** 本机链路健康度 */
+  link: LinkState
+  /** 进入 lost 的时刻（ms），手动重连按钮按它计时 */
+  linkSince: number
+  /** TA 的实时通道超过 25 秒没有 presence，判定掉线 */
+  partnerStale: boolean
+  /** 手动踢一次连接：补心跳 + 重建 WS / Realtime + 立刻拉一次快照 */
+  retryLink: () => void
   peerCount: number
   selfPeerId: string
   selfUserId: string
@@ -183,6 +198,11 @@ export function useRoom(code: string | null): UseRoomResult {
   const [ready, setReady] = useState(false)
   const [peerPresence, setPeerPresence] = useState<Record<string, PeerPresence>>({})
   const [partnerReaction, setPartnerReaction] = useState<ReactionPayload | null>(null)
+  const [link, setLink] = useState<LinkState>('ok')
+  const [linkSince, setLinkSince] = useState(0)
+  const [partnerStale, setPartnerStale] = useState(false)
+  const linkRef = useRef<LinkState>('ok')
+  const retryLinkRef = useRef<(() => void) | null>(null)
 
   const stateRef = useRef<RoomState>(EMPTY_STATE)
   const clockRef = useRef(0)
@@ -200,9 +220,14 @@ export function useRoom(code: string | null): UseRoomResult {
     if (!code) {
       transportRef.current = null
       reactionSenderRef.current = null
+      retryLinkRef.current = null
       setPartnerReaction(null)
       setStatus('connecting')
       setReady(false)
+      linkRef.current = 'ok'
+      setLink('ok')
+      setLinkSince(0)
+      setPartnerStale(false)
       return
     }
 
@@ -229,6 +254,13 @@ export function useRoom(code: string | null): UseRoomResult {
 
     const clientId = makeClientId()
     const endpoint = `/api/room/${code}`
+
+    // 任何一路通道（D1 poll / heartbeat / WS / Realtime）收到东西就刷新这个时刻。
+    // 断网判定只看它，不依赖某一条链路的失败回调——某一路挂了不代表整个房间不可用。
+    let lastOkAt = Date.now()
+    const markOk = () => {
+      lastOkAt = Date.now()
+    }
 
     setStatus('connecting')
     setError('')
@@ -374,6 +406,7 @@ export function useRoom(code: string | null): UseRoomResult {
         if (!response.ok) throw new Error(`房间同步服务返回 ${response.status}`)
         const body = (await response.json()) as RoomGet
         if (cancelled) return
+        markOk()
         const version = Number(body.version) || 0
         lastVersionRef.current = Math.max(lastVersionRef.current, version)
         if (body.state) applyRemote(body.state)
@@ -401,6 +434,7 @@ export function useRoom(code: string | null): UseRoomResult {
       try {
         const body = await post({ state: snapshot, presence: currentPresenceRef.current })
         if (!cancelled) {
+          markOk()
           lastVersionRef.current = Math.max(lastVersionRef.current, Number(body.version) || 0)
           if (body.state) applyRemote(body.state)
           stateDirty = stateRef.current !== snapshot
@@ -467,6 +501,7 @@ export function useRoom(code: string | null): UseRoomResult {
         return
       }
       if (!message || typeof message !== 'object') return
+      markOk()
       if (message.event === 'phx_reply') {
         if (message.topic === realtimeTopic && message.payload?.status === 'ok') {
           realtimeConnected = true
@@ -633,6 +668,7 @@ export function useRoom(code: string | null): UseRoomResult {
         return
       }
       if (!message || typeof message !== 'object') return
+      markOk()
       if (message.type === 'state' && message.state) {
         applyRemote(message.state)
         return
@@ -753,7 +789,15 @@ export function useRoom(code: string | null): UseRoomResult {
         connectRealtime()
         heartbeatTimer = window.setInterval(() => {
           if (cancelled || !joined) return
-          void post({ presence: currentPresenceRef.current }).catch(() => undefined)
+          // 心跳不只是“证明我还活着”：presence 必须带新的 updatedAt，
+          // 否则对端的 seenAt 不刷新，TA 掉线判定会误报。
+          const presence = { ...currentPresenceRef.current, updatedAt: Date.now() }
+          p2pRef.current?.send({ type: 'presence', presence })
+          sendSocket({ type: 'presence', presence })
+          sendRealtime('presence', { clientId, presence })
+          void post({ presence })
+            .then(() => markOk())
+            .catch(() => undefined)
         }, HEARTBEAT_MS)
         if (stateDirty) void flushState()
       } catch (err) {
@@ -826,11 +870,80 @@ export function useRoom(code: string | null): UseRoomResult {
     }
     window.addEventListener('pagehide', onPageHide)
 
+    // 链路体检：每秒算一次“最近一次成功通信距今多久”。
+    // 断网时 navigator.onLine 会立刻变 false，这是最快的一路；其余靠 gap 兜底。
+    const linkTimer = window.setInterval(() => {
+      if (cancelled) return
+      if (!joined) {
+        if (linkRef.current !== 'ok') {
+          linkRef.current = 'ok'
+          setLink('ok')
+          setLinkSince(0)
+        }
+        setPartnerStale(false)
+        return
+      }
+      const now = Date.now()
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+      const gap = now - lastOkAt
+      const next: LinkState = offline || gap > 15_000 ? 'lost' : gap > 9_000 ? 'weak' : 'ok'
+      if (next !== linkRef.current) {
+        linkRef.current = next
+        setLink(next)
+        setLinkSince(next === 'lost' ? now : 0)
+      }
+      // TA 掉线只在实时通道在线时判定：纯 D1 轮询时 presence 是 30 秒级的，拿它当下线依据会误报。
+      const partner = Object.entries(presenceMapRef.current).find(([id]) => id !== clientId)
+      const stale =
+        Boolean(partner) &&
+        (socketConnected || realtimeConnected) &&
+        next !== 'lost' &&
+        now - (partner?.[1].seenAt ?? 0) > 25_000
+      setPartnerStale(previous => (previous === stale ? previous : stale))
+    }, 1_000)
+
+    retryLinkRef.current = () => {
+      if (cancelled || !joined) return
+      // 不重建 hook、不重跑 join：补一次心跳、踢掉两路实时通道重建、立刻拉一次快照。
+      lastOkAt = Date.now()
+      const presence = { ...currentPresenceRef.current, updatedAt: Date.now() }
+      void post({ presence })
+        .then(() => markOk())
+        .catch(() => undefined)
+      const oldSocket = socket
+      socket = null
+      socketConnected = false
+      if (oldSocket) {
+        oldSocket.onclose = null
+        try {
+          oldSocket.close()
+        } catch {
+          /* already closed */
+        }
+      }
+      const oldRealtime = realtimeSocket
+      realtimeSocket = null
+      realtimeConnected = false
+      if (oldRealtime) {
+        oldRealtime.onclose = null
+        try {
+          oldRealtime.close()
+        } catch {
+          /* already closed */
+        }
+      }
+      connectSocket()
+      connectRealtime()
+      requestPoll(0)
+    }
+
     void join()
 
     return () => {
       cancelled = true
       transportRef.current = null
+      retryLinkRef.current = null
+      window.clearInterval(linkTimer)
       p2pRef.current?.close()
       p2pRef.current = null
       reactionSenderRef.current = null
@@ -929,6 +1042,10 @@ export function useRoom(code: string | null): UseRoomResult {
     state,
     status,
     error,
+    link,
+    linkSince,
+    partnerStale,
+    retryLink: () => retryLinkRef.current?.(),
     peerCount,
     selfPeerId,
     selfUserId,
