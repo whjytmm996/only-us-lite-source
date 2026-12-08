@@ -12094,3 +12094,131 @@ details.settings-fold {
     height: 40px;
   }
 }
+
+/* ==========================================================================
+   1.3.19 手机首屏：让海报露出来
+   —— 之前 844 高的屏里，hero 512 + 搜索 95 + 进房 33 + 分类两行 71 + 引导 105
+      把首屏塞满，一张可点海报都看不到。这里不是缩小字号，是让非核心元素让位。
+   ========================================================================== */
+
+@media (max-width: 640px) {
+  /* 1) hero 收到 430：仍是大图，但不独占整屏 */
+  .hero {
+    height: min(52vh, 430px);
+    min-height: 0;
+    max-height: 430px;
+  }
+
+  /* 2) 手机上 hero 不塞简介：标题 + 评分 + 按钮足够决定「要不要点」。
+        简介点进详情页再看，不在首屏抢高度。 */
+  .hero-overview {
+    display: none;
+  }
+
+  .hero-inner {
+    padding: 14px 18px 16px;
+  }
+
+  /* 3) 分类横排单行，超出的横向滚动，不再换行吃掉 35px */
+  .genre-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .genre-chips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .genre-chip {
+    flex: none;
+  }
+
+  /* 4) 进房入口压到一行 26px */
+  .join-entry {
+    margin-top: 6px;
+    padding: 4px 12px;
+    font-size: 12px;
+  }
+
+  /* 5) 三步引导横排 + 关闭按钮同行，105 → 约 40 */
+  .first-hint {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 7px;
+    padding: 5px 9px;
+    max-width: none;
+  }
+
+  .first-hint ol {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 2px 10px;
+    margin: 0;
+  }
+
+  .first-hint li {
+    font-size: 11px;
+    line-height: 1.3;
+  }
+
+  .first-hint-close {
+    flex: none;
+    align-self: center;
+    padding: 3px 7px;
+    font-size: 10.5px;
+  }
+}
+
+/* ==========================================================================
+   1.3.19 房间侧栏：详情是「推进」出来的一层，不是原地换内容
+   —— 点「详情」像 iPhone 页面推进，返回按钮回到选集，选集状态原样保留。
+   ========================================================================== */
+
+.side-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 10px;
+  padding: 5px 10px 5px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ou-text-2, #c9ccd6);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.side-back:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: #fff;
+}
+
+.side-back:active {
+  transform: scale(0.97);
+}
+
+.side-info.is-pushed {
+  animation: sidePushIn 0.24s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+@keyframes sidePushIn {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-info.is-pushed {
+    animation: none;
+  }
+}

@@ -229,7 +229,13 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
               disabled={busy || !playable}
               onClick={() => void play()}
             >
-              {busy ? '正在打开…' : playable ? '和 TA 一起看' : '这条线路暂无片源'}
+              {busy
+                ? '正在打开…'
+                : !playable
+                  ? '这条线路暂无片源'
+                  : isCmsTrailerName(film.name)
+                    ? '看预告片 · 一起看'
+                    : '和 TA 一起看'}
             </button>
           </div>
 

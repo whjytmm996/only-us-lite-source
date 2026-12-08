@@ -1762,7 +1762,15 @@ function App() {
 
               <div className="room-side-body">
                 {sidePanel === 'info' ? (
-                  <div className="side-info">
+                  <div className="side-info is-pushed">
+                    {/* 1.3.19：详情是从选集推进来的一层，必须给一条原路返回，
+                        而不是靠再点一次「详情」把内容原地换回去。 */}
+                    <button type="button" className="side-back" onClick={() => setSidePanel('episodes')}>
+                      <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+                        <path d="M14.5 5 7.5 12l7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                      </svg>
+                      返回选集
+                    </button>
                     <p className="stage-sub">{active?.subtitle ?? '回到首页搜一部片；选好源，两边会同时开始。'}</p>
                     {active?.overview ? <p className="side-overview">{active.overview}</p> : <p className="side-empty">这部片没有简介数据。</p>}
                     {activeSource?.name ? (

@@ -378,6 +378,13 @@ export function Player({
   const [sourcePhase, setSourcePhase] = useState<'ready' | 'loading' | 'stalled'>('ready')
   /** 进房等待首帧的秒数，直接写在加载态里 */
   const [sourcingSeconds, setSourcingSeconds] = useState(0)
+  /** 本次进房已经自动换过一次线路，别在两条都慢的线上来回弹 */
+  const autoSwappedRef = useRef(false)
+  // 换线回调放进 ref：它每次渲染都是新函数，直接当 effect 依赖会让 12 秒计时反复重置。
+  const onSwapSourceRef = useRef(onSwapSource)
+  useEffect(() => {
+    onSwapSourceRef.current = onSwapSource
+  }, [onSwapSource])
   // 竖屏全屏时画面尺寸不会变大，只多出上下黑边，给一句横屏提示。
   const [rotateHint, setRotateHint] = useState(false)
   const rotateHintTimerRef = useRef<number | undefined>(undefined)
@@ -1515,9 +1522,11 @@ export function Player({
     }, 500)
     let shortTimer: number | undefined
     let longTimer: number | undefined
+    let autoTimer: number | undefined
     const markReady = () => {
       window.clearTimeout(shortTimer)
       window.clearTimeout(longTimer)
+      window.clearTimeout(autoTimer)
       setSourcePhase('ready')
       setSourcingSeconds(0)
     }
@@ -1527,11 +1536,24 @@ export function Player({
     longTimer = window.setTimeout(() => {
       if (video.readyState < 1) setSourcePhase('stalled')
     }, 8000)
+    // 12 秒还没首帧：与其让用户自己看出「这条线路死了」，不如自动换一次。
+    // 只换一次——两条都慢的线路来回跳，比不动更难受。
+    if (onSwapSourceRef.current && !autoSwappedRef.current) {
+      autoTimer = window.setTimeout(() => {
+        const swap = onSwapSourceRef.current
+        if (video.readyState >= 1 || autoSwappedRef.current || !swap) return
+        autoSwappedRef.current = true
+        setFailoverNotice('这条线路 12 秒没出首帧，已自动换到下一条')
+        setSourcingSeconds(0)
+        swap()
+      }, 12_000)
+    }
     video.addEventListener('loadedmetadata', markReady)
     video.addEventListener('canplay', markReady)
     return () => {
       window.clearTimeout(shortTimer)
       window.clearTimeout(longTimer)
+      window.clearTimeout(autoTimer)
       window.clearInterval(ticker)
       video.removeEventListener('loadedmetadata', markReady)
       video.removeEventListener('canplay', markReady)
