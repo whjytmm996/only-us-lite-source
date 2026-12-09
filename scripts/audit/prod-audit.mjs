@@ -6,8 +6,8 @@
  *   node scripts/audit/prod-audit.mjs --deep     # 加深：4 部片换线轮换 + 断网感知，约 3-4 分钟
  *   node scripts/audit/prod-audit.mjs --out <json路径> --shots <截图目录>
  *
- * 检查：线上版本 / SW 代际是否与仓库一致、手机首屏指标与海报、首页响应、
- *       进房 CTA、播放器、侧栏推进返回、慢源 12 秒自动换线。
+ * 检查：线上版本 / SW 代际是否与仓库一致、房码守门（错码 404、create 才建房）、
+ *       手机首屏指标与海报、首页响应、进房 CTA、播放器、侧栏推进返回、慢源 12 秒自动换线。
  * 退出码：0 全过；1 有 FAIL；2 探测本身失败（打不开页面/代理挂了）。
  */
 import { chromium } from 'playwright-core'
@@ -45,6 +45,24 @@ async function httpGet(path) {
   for (let i = 0; i < 3; i++) {
     try {
       const r = await fetch(BASE + path, { cache: 'no-store', signal: AbortSignal.timeout(15000) })
+      return { ok: r.ok, status: r.status, text: await r.text() }
+    } catch (e) {
+      if (i === 2) return { ok: false, status: 0, text: String(e?.message ?? e) }
+      await sleep(1500)
+    }
+  }
+}
+
+async function httpPost(path, body) {
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await fetch(BASE + path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        cache: 'no-store',
+        signal: AbortSignal.timeout(15000),
+      })
       return { ok: r.ok, status: r.status, text: await r.text() }
     } catch (e) {
       if (i === 2) return { ok: false, status: 0, text: String(e?.message ?? e) }
@@ -108,6 +126,43 @@ try {
   if (onlineGen && localGen && onlineGen !== localGen) {
     check('sw-sync', 'SW 代际与仓库一致', false, `线上 v${onlineGen} ≠ 仓库 v${localGen}`)
   }
+
+  // ---------- 1b. 房码守门（服务端语义，纯 HTTP） ----------
+  // 回归 1.3.20 的两条铁律：不带 create 的请求绝不能建房；带 create 的必须能建、能读回、能回收。
+  // 用随机码，撞上真实房间的概率约 1/10^9，可忽略。
+  const randCode = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    let s = ''
+    for (let i = 0; i < 6; i++) s += chars[Math.floor(Math.random() * chars.length)]
+    return s
+  }
+  const auditClient = `audit-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+  const ghostCode = randCode()
+  const ghost = await httpPost(`/api/room/${ghostCode}`, {
+    clientId: auditClient,
+    presence: { ready: false, buffering: false },
+  })
+  let ghostErr = ''
+  try { ghostErr = JSON.parse(ghost.text).code ?? '' } catch {}
+  check('room-gate', '错房码 404 且不建房', ghost.status === 404 && ghostErr === 'room_not_found', `POST ${ghostCode} → ${ghost.status} ${ghostErr || ghost.text.slice(0, 50)}`)
+
+  const realCode = randCode()
+  const made = await httpPost(`/api/room/${realCode}`, {
+    clientId: auditClient,
+    create: true,
+    presence: { ready: false, buffering: false },
+  })
+  check('room-create', '新开房 create 请求可建房', made.status === 200 && made.ok, `POST create ${realCode} → ${made.status}`)
+
+  const seen = await httpGet(`/api/room/${realCode}?since=0`)
+  let seenBody = {}
+  try { seenBody = JSON.parse(seen.text) } catch {}
+  check('room-readback', '建房后 presence 可读回', seen.status === 200 && Boolean(seenBody?.presence?.[auditClient]), `presence ${Object.keys(seenBody?.presence ?? {}).length} 个`)
+
+  const left = await httpPost(`/api/room/${realCode}`, { clientId: auditClient, leave: true, final: true })
+  let leftBody = {}
+  try { leftBody = JSON.parse(left.text) } catch {}
+  check('room-release', '最后一人退出后空房回收', left.status === 200 && leftBody.released === true, `POST leave final ${realCode} → ${left.status} released=${leftBody.released}`)
 
   // ---------- 2. 手机首屏 ----------
   const cm = await br.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, serviceWorkers: 'block' })

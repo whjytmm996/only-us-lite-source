@@ -19,6 +19,10 @@ node scripts/audit/prod-audit.mjs --deep     # 深度：多片轮换 + 断网感
 | m-ttfc / d-ttfc | 手机 ≤ 6s / 桌面 ≤ 5s | 进首页、进详情到目录出帧 |
 | entry | CTA 可点 | 同时输出真实文案（和 TA 一起看 / 看预告片） |
 | room-video | 有 video 元素 | 进房成功的硬条件 |
+| room-gate | 错码 POST → 404 `room_not_found` | 1.3.20 房码守门；回退会变成「静默进空房」 |
+| room-create | 带 create 的 POST → 200 | 新开房入口不能被守门误伤 |
+| room-readback | 建房后 presence 能读回 | 防「返回 200 但没落库」 |
+| room-release | 最后一人 final 退出 → `released:true` | 空房必须回收，别攒垃圾房间 |
 | side-push / side-back | 出现「返回选集」且能退回 | 右侧面板推进层 |
 | slow-source | 12s 内出首帧或触发自动换线 | 慢源守门 |
 | offline-bar / offline-recover（deep） | 断网 6s 内出横幅，恢复后消失 | 链路感知 |
