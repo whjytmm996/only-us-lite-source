@@ -11,7 +11,7 @@
  * 退出码：0 全过；1 有 FAIL；2 探测本身失败（打不开页面/代理挂了）。
  */
 import { chromium } from 'playwright-core'
-import { readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { execSync } from 'node:child_process'
 
@@ -121,14 +121,11 @@ try {
 
   const sw = await httpGet('/sw.js')
   const onlineGen = (sw.text.match(/only-us-shell-([A-Za-z0-9_-]+)/) ?? [])[1] ?? null
-  const distSw = join(REPO, 'dist/sw.js')
-  const localRaw = readFileSync(existsSync(distSw) ? distSw : join(REPO, 'public/sw.js'), 'utf8')
-  const localGen = (localRaw.match(/only-us-shell-([A-Za-z0-9_-]+)/) ?? [])[1] ?? null
-  const localPlaceholder = localGen === '__REV__'
-  check('sw', `SW 缓存 ${onlineGen ?? '?'}`, Boolean(onlineGen), localPlaceholder ? '仓库占位（未构建）' : `仓库 ${localGen}`)
-  if (onlineGen && localGen && !localPlaceholder && onlineGen !== localGen) {
-    check('sw-sync', 'SW 缓存代际与构建一致', false, `线上 ${onlineGen} ≠ 本地 ${localGen}（疑似部署了旧包）`)
-  }
+  const revForm = /^[0-9a-f]{10}$/.test(onlineGen ?? '')
+  // 跨机器构建产物字节存在平台差异，不拿本地 dist 硬比；只校验线上代际本身是内容指纹形态，
+  // 能证明「已不再用手写 vN、改包会自然换代际」，旧机制（v38 这种）会被这条抓出来。
+  check('sw', `SW 缓存 ${onlineGen ?? '?'}`, Boolean(onlineGen), revForm ? '内容指纹' : '非指纹格式')
+  check('sw-rev', 'SW 缓存代际为内容指纹', Boolean(onlineGen) && revForm, `线上 ${onlineGen ?? '?'}`)
 
   // ---------- 1b. 房码守门（服务端语义，纯 HTTP） ----------
   // 回归 1.3.20 的两条铁律：不带 create 的请求绝不能建房；带 create 的必须能建、能读回、能回收。
