@@ -11,6 +11,13 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.3.24',
+    date: '2026-12-10',
+    items: [
+      '更新不再卡在旧界面：缓存代际改成按产物内容自动生成，每次真改了包都会自动换新，不用再靠人手改号（以前漏改就会一直开旧版）',
+    ],
+  },
+  {
     version: '1.3.23',
     date: '2026-12-10',
     items: [

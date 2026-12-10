@@ -11,7 +11,7 @@
  * 退出码：0 全过；1 有 FAIL；2 探测本身失败（打不开页面/代理挂了）。
  */
 import { chromium } from 'playwright-core'
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { execSync } from 'node:child_process'
 
@@ -120,11 +120,14 @@ try {
   }
 
   const sw = await httpGet('/sw.js')
-  const onlineGen = (sw.text.match(/only-us-shell-v(\d+)/) ?? [])[1] ?? null
-  const localGen = (readFileSync(join(REPO, 'public/sw.js'), 'utf8').match(/only-us-shell-v(\d+)/) ?? [])[1] ?? null
-  check('sw', `SW 代际 v${onlineGen ?? '?'}`, Boolean(onlineGen), `仓库 v${localGen ?? '?'}`)
-  if (onlineGen && localGen && onlineGen !== localGen) {
-    check('sw-sync', 'SW 代际与仓库一致', false, `线上 v${onlineGen} ≠ 仓库 v${localGen}`)
+  const onlineGen = (sw.text.match(/only-us-shell-([A-Za-z0-9_-]+)/) ?? [])[1] ?? null
+  const distSw = join(REPO, 'dist/sw.js')
+  const localRaw = readFileSync(existsSync(distSw) ? distSw : join(REPO, 'public/sw.js'), 'utf8')
+  const localGen = (localRaw.match(/only-us-shell-([A-Za-z0-9_-]+)/) ?? [])[1] ?? null
+  const localPlaceholder = localGen === '__REV__'
+  check('sw', `SW 缓存 ${onlineGen ?? '?'}`, Boolean(onlineGen), localPlaceholder ? '仓库占位（未构建）' : `仓库 ${localGen}`)
+  if (onlineGen && localGen && !localPlaceholder && onlineGen !== localGen) {
+    check('sw-sync', 'SW 缓存代际与构建一致', false, `线上 ${onlineGen} ≠ 本地 ${localGen}（疑似部署了旧包）`)
   }
 
   // ---------- 1b. 房码守门（服务端语义，纯 HTTP） ----------
