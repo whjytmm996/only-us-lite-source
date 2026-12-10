@@ -1,3 +1,5 @@
+import { lastLineOf } from './last-line'
+
 export type SourceKind = 'auto' | 'mp4' | 'hls'
 
 export type SourceCheckStatus = 'unknown' | 'ok' | 'failed'
@@ -233,7 +235,10 @@ export function sourcesOf(film: Film): FilmSource[] {
 
 export function defaultSource(film: Film): FilmSource | undefined {
   const list = sourcesOf(film)
-  return list.find(source => source.id === film.defaultSourceId) ?? list[0]
+  // 上次在这台设备真出过帧的线路优先：同一部片反复看，不必每次都从第一条开始试。
+  const remembered = lastLineOf(film.id)
+  const hit = remembered ? list.find(source => source.id === remembered) : undefined
+  return hit ?? list.find(source => source.id === film.defaultSourceId) ?? list[0]
 }
 
 export function filmUrl(film: Film): string {

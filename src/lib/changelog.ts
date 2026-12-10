@@ -11,6 +11,13 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.3.23',
+    date: '2026-12-10',
+    items: [
+      '同一部片记住上次真正出帧的线路：下次点「一起看」直接从那条开始，不用每次从第一条试（不做并发探测，采集站经不起）',
+    ],
+  },
+  {
     version: '1.3.22',
     date: '2026-12-10',
     items: [

@@ -8,6 +8,7 @@ import { SettingsSheet } from './components/SettingsSheet'
 import { APP_VERSION } from './version'
 import { DEMO_FILMS, defaultSource, filmUrl, sourcesOf, type Film, type FilmSource } from './lib/library'
 import { prefetchHls } from './lib/hls-prefetch'
+import { rememberLine } from './lib/last-line'
 import { useRoom, type LinkState } from './lib/use-room'
 import { applyPrefs, DEFAULT_PREFS, loadPrefs, savePrefs, type Prefs } from './lib/prefs'
 import { installGlobalDiagnostics, reportDiagnostic } from './lib/telemetry'
@@ -1369,6 +1370,8 @@ function App() {
   }) => {
     const owner = films.find(film => sourcesOf(film).some(source => source.id === health.sourceId))
     if (!owner) return
+    // 这条线路真出过帧：记住它，同一部片下次默认还用它（不并发探测，采集站经不起）。
+    if (health.ok) rememberLine(owner.id, health.sourceId)
     const now = Date.now()
     const nextSources = sourcesOf(owner).map(source =>
       source.id === health.sourceId

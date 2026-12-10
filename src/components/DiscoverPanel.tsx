@@ -12,6 +12,7 @@ import {
 } from '../lib/catalog'
 import { getCatalogDetail, getDiscoverCatalog, getTrendingCatalog, searchCatalog, posterSrc, posterSrcSet, CatalogApiError } from '../lib/catalog-client'
 import { isCmsApi, parseHttpUrl } from '../lib/sources'
+import { lastLineOf } from '../lib/last-line'
 import { CmsSources } from './CmsSources'
 import { DEMO_FILMS } from '../lib/library'
 
@@ -429,7 +430,10 @@ function CatalogDetailPanel({
   }
 
   const sortedLocal = sortedSources(localSources)
-  const primarySource = sortedLocal[0]
+  // 上次在这台设备真出过帧的线路优先，剩下的才按健康/画质排序。
+  const rememberedLine = local ? lastLineOf(local.id) : null
+  const primarySource =
+    (rememberedLine ? sortedLocal.find(source => source.id === rememberedLine) : undefined) ?? sortedLocal[0]
   const sourceAnchorRef = useRef<HTMLDivElement>(null)
   const jumpToSources = () => sourceAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   const score = typeof detail.voteAverage === 'number' && detail.voteAverage > 0 ? detail.voteAverage : 0
