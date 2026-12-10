@@ -31,6 +31,10 @@ export class RoomSocket {
 
   async fetch(request) {
     const url = new URL(request.url)
+    // 在线名单：房间接口占满时用它分辨「真的两个人」和「被杀掉的页面留下的幽灵」。
+    if (url.pathname === '/peers') {
+      return json({ peers: [...this.sessions.keys()] })
+    }
     if (url.pathname !== '/ws') return json({ error: 'not_found' }, 404)
     if (!allowedOrigin(request)) return json({ error: 'origin_not_allowed' }, 403)
 

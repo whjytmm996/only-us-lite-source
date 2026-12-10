@@ -20,6 +20,8 @@ type Props = {
   year?: number
   onPlay: (film: Film, source?: PlaybackSource) => void
   onSaveFilm: (film: Film) => Promise<Film>
+  /** 把「只有预告片」这个判断交给上层：详情页顶部的主按钮文案要跟真实内容一致。 */
+  onCatalogState?: (state: { trailerOnly: boolean }) => void
 }
 
 function matchLabel(film: CmsFilm, title: string): string {
@@ -28,7 +30,7 @@ function matchLabel(film: CmsFilm, title: string): string {
 }
 
 /** 详情页里自动加载的在线播放源：进来就查，选好集数点一下就能看。 */
-export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
+export function CmsSources({ title, year, onPlay, onSaveFilm, onCatalogState }: Props) {
   const cacheKey = cmsCacheKey(title, year)
   const [loading, setLoading] = useState(!getCachedCmsSearch(cacheKey))
   const [error, setError] = useState('')
@@ -86,6 +88,10 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
   )
   const otherLines = film && line ? film.lines.filter(item => item.id !== line.id) : []
   const liveSources = data?.sources.filter(item => item.ok && item.count > 0) ?? []
+  const trailerOnly = Boolean(film && isCmsTrailerName(film.name))
+  useEffect(() => {
+    onCatalogState?.({ trailerOnly })
+  }, [trailerOnly, onCatalogState])
 
   // 详情页在用户读简介、挑线路的这几秒里，把候选线路的采集站域名提前连上（只做 DNS/TCP/TLS，不发请求）。
   // 进房间时少一到两次握手，首帧更早。

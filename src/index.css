@@ -3782,6 +3782,78 @@ input:focus-visible {
   letter-spacing: 0.04em;
 }
 
+/* 单人等待层：画面停在 0:00 时解释「在等谁」，顺带把人叫进来。
+   只盖在画面上，不接管点击；点卡片外的任何地方仍交给播放器。 */
+.solo-wait {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: radial-gradient(circle at 50% 45%, rgba(6, 8, 13, 0.52), rgba(6, 8, 13, 0.18) 62%);
+  pointer-events: none;
+}
+
+.solo-wait-card {
+  width: min(320px, 86%);
+  padding: 18px 18px 15px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 18px;
+  background: rgba(9, 11, 17, 0.82);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(18px);
+  pointer-events: auto;
+}
+
+.solo-wait-card strong {
+  display: block;
+  color: #f2f3ff;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.solo-wait-card p {
+  margin: 6px 0 14px;
+  color: var(--muted-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.solo-wait-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.solo-wait-copy,
+.solo-wait-dismiss {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.solo-wait-copy {
+  border: 0;
+  background: #f4f5fb;
+  color: #0a0b10;
+}
+
+.solo-wait-copy:active {
+  transform: scale(0.97);
+}
+
+.solo-wait-dismiss {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: #c8c9df;
+}
+
 .countdown-veil {
   min-width: 112px;
   padding: 14px 22px 12px;

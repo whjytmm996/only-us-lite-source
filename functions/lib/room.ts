@@ -21,6 +21,11 @@ export type RoomEnv = {
   ROOM_DB?: RoomDatabase
   /** 仅用于测试/调参：覆盖房间空闲存活时长（毫秒）。 */
   ROOM_IDLE_TTL_MS?: string
+  /** 房间实时通道（Durable Object）：占满时用来核对谁真的还连着。 */
+  ROOM_WS?: {
+    idFromName(name: string): unknown
+    get(id: unknown): { fetch(input: Request): Promise<Response> }
+  }
 }
 
 type RoomRow = {
@@ -61,6 +66,8 @@ const CLIENT_RE = /^[A-Za-z0-9_-]{16,64}$/
 const MAX_BODY_BYTES = 24 * 1024
 const MAX_STATE_CHARS = 12 * 1024
 const PRESENCE_TTL_MS = 30_000
+// 心跳 5 秒一次；15 秒没心跳的座位一定是已经断掉的死会话（页面被杀、断网丢了）。
+const PRESENCE_FRESH_MS = 15_000
 const PRESENCE_KEEP_MS = 60_000
 // 房间只服务两个人：进房硬上限是 2 个活跃客户端，读取时也按同样的上限取。
 const MAX_PEERS = 2
@@ -72,6 +79,22 @@ function idleTtlMs(env: RoomEnv): number {
   const raw = Number(env.ROOM_IDLE_TTL_MS)
   if (!Number.isFinite(raw) || raw < 1000) return ROOM_IDLE_TTL_MS
   return Math.min(raw, 24 * 60 * 60_000)
+}
+
+/** 问实时通道「这间房现在谁还连着」。拿不到就返回 null，调用方保持原判。 */
+async function livePeers(env: RoomEnv, code: string): Promise<Set<string> | null> {
+  const binding = env.ROOM_WS
+  if (!binding) return null
+  try {
+    const stub = binding.get(binding.idFromName(code))
+    const response = await stub.fetch(new Request('https://room-ws.internal/peers'))
+    if (!response.ok) return null
+    const body = (await response.json()) as { peers?: unknown }
+    if (!Array.isArray(body.peers)) return null
+    return new Set(body.peers.filter((id): id is string => typeof id === 'string'))
+  } catch {
+    return null
+  }
 }
 
 export class RoomError extends Error {
@@ -289,7 +312,30 @@ export async function handleRoomRequest(
     .all<{ client_id: string }>()
   const activeIds = (activePeers.results ?? []).map(row => row.client_id)
   if (!leave && !activeIds.includes(clientId) && activeIds.length >= 2) {
-    return { status: 409, body: { error: '房间已满，最多 2 人', code: 'room_full' } }
+    // 房间只有两个座位，但被杀掉的页面会留下一条不再心跳的 presence，
+    // 它能把真正的第二个人挡在门外（前端只拿到 room_full 就直接放弃了）。
+    // 占满时向实时通道要一份在线名单：不在名单里、且已经错过至少一拍心跳的座位，
+    // 判为幽灵直接释放。DO 不可用时保持原行为，宁严不松。
+    const live = await livePeers(env, code)
+    if (live) {
+      for (const id of activeIds) {
+        if (live.has(id)) continue
+        const row = await db
+          .prepare('SELECT updated_at FROM presence WHERE code = ? AND client_id = ?')
+          .bind(code, id)
+          .first<{ updated_at: number }>()
+        if (!row || Number(row.updated_at) >= now - PRESENCE_FRESH_MS) continue
+        await db.prepare('DELETE FROM presence WHERE code = ? AND client_id = ?').bind(code, id).run()
+      }
+    }
+    const afterPeers = await db
+      .prepare('SELECT client_id FROM presence WHERE code = ? AND updated_at >= ? LIMIT 3')
+      .bind(code, now - PRESENCE_TTL_MS)
+      .all<{ client_id: string }>()
+    const afterIds = (afterPeers.results ?? []).map(row => row.client_id)
+    if (!afterIds.includes(clientId) && afterIds.length >= 2) {
+      return { status: 409, body: { error: '房间已满，最多 2 人', code: 'room_full' } }
+    }
   }
 
   const statements: RoomStatement[] = []

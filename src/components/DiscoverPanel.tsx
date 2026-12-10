@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { Film, PlaybackSource } from '../lib/library'
 import { inferSourceKind, sourcesOf } from '../lib/library'
@@ -351,6 +351,8 @@ function CatalogDetailPanel({
   const [sourceUrl, setSourceUrl] = useState('')
   const [sourceError, setSourceError] = useState('')
   const [sourceBusy, setSourceBusy] = useState(false)
+  // 采集站只回预告片时，顶部大按钮不能再写「选片源，一起看」——点下去只会拿到一条 2 分钟预告。
+  const [catalogTrailerOnly, setCatalogTrailerOnly] = useState(false)
 
   const play = (source?: PlaybackSource) => {
     const sourceFilm = source
@@ -437,6 +439,10 @@ function CatalogDetailPanel({
     (rememberedLine ? sortedLocal.find(source => source.id === rememberedLine) : undefined) ?? sortedLocal[0]
   const sourceAnchorRef = useRef<HTMLDivElement>(null)
   const jumpToSources = () => sourceAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  // 固定引用，CmsSources 的同步 effect 才不会每次渲染都重跑。
+  const handleCatalogState = useCallback((next: { trailerOnly: boolean }) => {
+    setCatalogTrailerOnly(next.trailerOnly)
+  }, [])
   const score = typeof detail.voteAverage === 'number' && detail.voteAverage > 0 ? detail.voteAverage : 0
 
   return (
@@ -476,7 +482,7 @@ function CatalogDetailPanel({
               <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
                 <path d="M7.6 4.6 19.4 12 7.6 19.4z" fill="currentColor" />
               </svg>
-              {primarySource ? '和 TA 一起看' : '选片源，一起看'}
+              {primarySource ? '和 TA 一起看' : catalogTrailerOnly ? '看预告片 · 一起看' : '选片源，一起看'}
             </button>
           </div>
           {detail.overview && <p className="dt-overview">{detail.overview}</p>}
@@ -485,7 +491,13 @@ function CatalogDetailPanel({
 
       <div className="dt-body">
         <div className="dt-main" ref={sourceAnchorRef}>
-          <CmsSources title={detail.title} year={detail.year} onPlay={onPlay} onSaveFilm={onSaveFilm} />
+          <CmsSources
+            title={detail.title}
+            year={detail.year}
+            onPlay={onPlay}
+            onSaveFilm={onSaveFilm}
+            onCatalogState={handleCatalogState}
+          />
 
           {localSources.length > 0 && (
             <>

@@ -132,6 +132,9 @@ type PlayerProps = {
   partnerBuffering?: boolean
   /** TA 的在场视图：时间与接收时刻，用来在进度条上画出 TA 的位置。 */
   partnerView?: PartnerView | null
+  /** 房里只有自己一个人：画面停在 0:00 时给一句明确的「在等谁、怎么把人叫进来」。 */
+  soloWaiting?: boolean
+  onCopyInvite?: () => void
   onReaction?: (reaction: ReactionPayload) => void
   onEvent: (event: SyncEvent, time: number, paused: boolean, playbackRate?: number) => void
   onLocalTime?: (time: number, duration: number) => void
@@ -317,6 +320,8 @@ export function Player({
   partnerReaction = null,
   partnerBuffering = false,
   partnerView = null,
+  soloWaiting = false,
+  onCopyInvite,
   onReaction,
   onEvent,
   onLocalTime,
@@ -368,6 +373,11 @@ export function Player({
   // 已缓冲比例：弱网时能一眼看出哪一段拖过去不用等，不用盲试。
   const [buffered, setBuffered] = useState(0)
   const [needsGesture, setNeedsGesture] = useState(false)
+  // 单人等待层：默认盖在 0:00 上，点一下就散，不跟用户抢控制。
+  // 记住的是「哪个片源被点掉过」，换片 / 换源后自动重新提示，不需要 effect 去清理。
+  const [soloDismissedFor, setSoloDismissedFor] = useState('')
+  const soloDismissed = Boolean(state.url) && soloDismissedFor === state.url
+  const [atHead, setAtHead] = useState(true)
   const [muted, setMuted] = useState(false)
   const [volume, setVolume] = useState(1)
   const [playing, setPlaying] = useState(false)
@@ -1980,7 +1990,12 @@ export function Player({
           })
         }}
         onError={handleNativeError}
-        onTimeUpdate={handleTimeUpdate}
+        onTimeUpdate={event => {
+          // 只在 0:00 附近挂等待层；已经开始放了就别再挡在画面上。
+          const head = event.currentTarget.currentTime < 2
+          setAtHead(previous => (previous === head ? previous : head))
+          handleTimeUpdate()
+        }}
         onProgress={handleBufferedProgress}
         onEnded={() => {
           setPlaying(false)
@@ -2085,6 +2100,25 @@ export function Player({
         <div className="countdown-veil" role="status" aria-live="polite">
           <strong>{countdown}</strong>
           <em>一起继续</em>
+        </div>
+      )}
+
+      {!isEmpty && !loadError && soloWaiting && !soloDismissed && !playing && atHead && (
+        <div className="solo-wait">
+          <div className="solo-wait-card" role="status" aria-live="polite">
+            <strong>等 TA 进来就同步开始</strong>
+            <p>房码已经建好。TA 打开你发的链接，就会坐进同一块银幕。</p>
+            <div className="solo-wait-actions">
+              {onCopyInvite && (
+                <button type="button" className="solo-wait-copy" onClick={onCopyInvite}>
+                  复制邀请链接
+                </button>
+              )}
+              <button type="button" className="solo-wait-dismiss" onClick={() => setSoloDismissedFor(state.url)}>
+                我先试一下
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

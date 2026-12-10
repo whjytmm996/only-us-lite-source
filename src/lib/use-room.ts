@@ -709,7 +709,20 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
         return
       }
       if (message.type === 'ready') {
+        // 进房时 D1 快照里可能还带着已经关掉的旧会话（页面被杀，没来得及 leave）。
+        // 那批幽灵会一直留在本地 presence 里，把「2 人」顶成「3 人」。
+        // 实时通道是权威：以它报上来的在线名单为准，名单外的先清掉；
+        // 真对端每 5 秒一次心跳，万一被误清也会在下一拍回来。
         if (message.peers) {
+          const online = new Set(message.peers)
+          const next: Record<string, PeerPresence> = {}
+          for (const [id, presence] of Object.entries(presenceMapRef.current)) {
+            if (id === clientId) continue
+            if (online.has(id)) next[id] = presence
+          }
+          if (Object.keys(next).length !== Object.keys(presenceMapRef.current).length) {
+            updatePresence(next)
+          }
           for (const peerId of message.peers) {
             if (peerId !== clientId) p2pRef.current?.ensure(peerId)
           }
@@ -811,10 +824,21 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
         if (cancelled) return
         joinAttempts += 1
         const failureCode = (err as { code?: string }).code
+        if (failureCode === 'room_full') {
+          // 被杀掉的旧会话可能还占着座位，服务端会在 10 秒内核对在线名单后释放。
+          // 这里短退避重试，别让第二个人第一次进来就被判死刑。
+          if (joinAttempts >= 4) {
+            setStatus('error')
+            setError('房间已满，最多 2 人')
+            return
+          }
+          setError('房间已满，正在确认对方是不是真的还在…')
+          joinTimer = window.setTimeout(() => void join(), 2_500)
+          return
+        }
         if (
           failureCode === 'room_relay_unavailable' ||
           failureCode === 'invalid_room_code' ||
-          failureCode === 'room_full' ||
           failureCode === 'room_not_found'
         ) {
           setStatus('error')
@@ -899,6 +923,17 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
         linkRef.current = next
         setLink(next)
         setLinkSince(next === 'lost' ? now : 0)
+      }
+      // presence 幽灵清理（兜底）：对端页面被杀掉后不会再发心跳，它的最后一条 presence
+      // 可能被读进本地再没人删。主清理在 WS ready 时按在线名单做；这里只做长周期卫生，
+      // 阈值取 5 分钟：手机切后台后系统会挂起 JS 和连接，真对端可能几分钟没有心跳，
+      // 短阈值会把她误判成幽灵。主清理仍以 WS ready 的在线名单为准。
+      const peerTtl = 300_000
+      const live = Object.entries(presenceMapRef.current).filter(([, presence]) => now - (presence.seenAt ?? 0) <= peerTtl)
+      if (live.length !== Object.keys(presenceMapRef.current).length) {
+        const next: Record<string, PeerPresence> = {}
+        for (const [id, presence] of live) next[id] = presence
+        updatePresence(next)
       }
       // TA 掉线只在实时通道在线时判定：纯 D1 轮询时 presence 是 30 秒级的，拿它当下线依据会误报。
       const partner = Object.entries(presenceMapRef.current).find(([id]) => id !== clientId)

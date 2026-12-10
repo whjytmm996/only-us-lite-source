@@ -11,6 +11,15 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.3.26',
+    date: '2026-12-10',
+    items: [
+      '房间里不会再冒出「第 3 个人」：关掉的旧页面不会再被算进人数',
+      '一个人先进房时，画面上直接写清在等谁，顺手把「复制邀请链接」放到手边',
+      '详情页顶部按钮按真实内容说话：采集站只有预告片时直接写「看预告片 · 一起看」',
+    ],
+  },
+  {
     version: '1.3.25',
     date: '2026-12-10',
     items: [

@@ -1740,6 +1740,8 @@ function App() {
                 partnerReaction={room.partnerReaction}
                 partnerBuffering={room.partnerBuffering}
                 partnerView={room.partnerView}
+                soloWaiting={room.peerCount === 0}
+                onCopyInvite={() => void copyInvite('share')}
                 onReaction={room.sendReaction}
                 onEvent={handlePlayerEvent}
                 onHealth={health => void updateSourceHealth(health)}
