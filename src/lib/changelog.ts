@@ -11,6 +11,13 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.3.25',
+    date: '2026-12-10',
+    items: [
+      '打开详情的那几秒里提前把片源服务器连上（DNS、TCP、TLS 都在读简介时完成），点进房间少一次握手，首帧来得更快'
+    ],
+  },
+  {
     version: '1.3.24',
     date: '2026-12-10',
     items: [

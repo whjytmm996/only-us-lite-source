@@ -13,6 +13,7 @@ import {
 import { getCatalogDetail, getDiscoverCatalog, getTrendingCatalog, searchCatalog, posterSrc, posterSrcSet, CatalogApiError } from '../lib/catalog-client'
 import { isCmsApi, parseHttpUrl } from '../lib/sources'
 import { lastLineOf } from '../lib/last-line'
+import { warmSourceHosts } from '../lib/preconnect'
 import { CmsSources } from './CmsSources'
 import { DEMO_FILMS } from '../lib/library'
 
@@ -1138,6 +1139,14 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
       if (detailAbortRef.current === controller) detailAbortRef.current = null
     }
   }
+
+  // 详情页开到哪条源，就把那台片源服务器提前连上：用户读简介的这几秒足够完成 DNS/TCP/TLS，
+  // 点「一起看」进房时少一到两个往返。只连已选定的源，不发探测。
+  useEffect(() => {
+    if (!detail) return
+    const withSources = detail as CatalogDetail & { url?: string; localSources?: PlaybackSource[] }
+    warmSourceHosts([withSources.url, ...(withSources.localSources ?? []).map(s => s.url)])
+  }, [detail])
 
   const closeDetail = () => {
     detailAbortRef.current?.abort()

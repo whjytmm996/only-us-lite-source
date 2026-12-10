@@ -11,6 +11,7 @@ import {
   setCachedCmsSearch,
 } from '../lib/cms-availability'
 import { prefetchHls } from '../lib/hls-prefetch'
+import { warmSourceHosts } from '../lib/preconnect'
 
 type Props = {
   /** 详情页片名；聚合接口按这个名字查。 */
@@ -85,6 +86,18 @@ export function CmsSources({ title, year, onPlay, onSaveFilm }: Props) {
   )
   const otherLines = film && line ? film.lines.filter(item => item.id !== line.id) : []
   const liveSources = data?.sources.filter(item => item.ok && item.count > 0) ?? []
+
+  // 详情页在用户读简介、挑线路的这几秒里，把候选线路的采集站域名提前连上（只做 DNS/TCP/TLS，不发请求）。
+  // 进房间时少一到两次握手，首帧更早。
+  useEffect(() => {
+    if (!film) return
+    const urls: string[] = []
+    for (const item of film.lines.slice(0, 3)) {
+      const ep = item.episodes[0]
+      if (ep?.url) urls.push(ep.url)
+    }
+    warmSourceHosts(urls)
+  }, [film])
 
   const pickFilm = (key: string) => {
     setFilmKey(key)
