@@ -218,6 +218,12 @@ function shortSourceName(name: string): string {
   return parts.length > 0 ? parts.join(' · ') : name
 }
 
+/** 线路 chip 只留站点名：`金鹰资源 · 预告片` → `金鹰资源`，房主和加入者的标签才对得上。 */
+function lineChipName(name: string): string {
+  const base = name.split(' · ')[0]?.trim()
+  return base || name
+}
+
 function ContinueCard({
   film,
   time,
@@ -1083,7 +1089,8 @@ function App() {
   const sharedSourcesOf = (film: Film) =>
     (film.sources ?? [])
       .slice(0, 12)
-      .map(item => ({ id: item.id, name: shortSourceName(item.name), url: item.url.slice(0, 600) }))
+      // 存原名（不截短），chip 渲染时再归一到站点名，副标题仍能显示「· 预告片」
+      .map(item => ({ id: item.id, name: item.name.slice(0, 80), url: item.url.slice(0, 600) }))
 
   const playFilm = (film: Film, explicitSource?: FilmSource, startTime?: number) => {
     const source = explicitSource ?? defaultSource(film) ?? sourcesOf(film)[0]
@@ -1845,7 +1852,7 @@ function App() {
                             onClick={() => switchCmsLine(option.line.id)}
                             aria-pressed={(cmsLineId ?? cmsReference.id) === option.line.id}
                           >
-                            {option.line.sourceName}
+                            {lineChipName(option.line.sourceName)}
                             <span>{option.line.episodes.length}集</span>
                           </button>
                         ))}
@@ -1886,7 +1893,7 @@ function App() {
                             onClick={() => switchSource(active, source)}
                             aria-pressed={current}
                           >
-                            {shortSourceName(source.name)}
+                            {lineChipName(source.name)}
                             <span>1集</span>
                           </button>
                         )

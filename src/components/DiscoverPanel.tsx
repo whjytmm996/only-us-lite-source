@@ -146,7 +146,16 @@ function sortedSources(list: PlaybackSource[]): PlaybackSource[] {
  * 首页整屏大图轮播：参照影牛的逻辑——影片本身就是首页，片名、简介和操作压在剧照上。
  * 只挂载“当前 + 下一张”，其余等轮到前再取，首屏不多拉图；用户点过之后不再自动轮播。
  */
-function HeroCarousel({ items, onOpen }: { items: CatalogFilm[]; onOpen: (item: CatalogFilm) => void }) {
+function HeroCarousel({
+  items,
+  onOpen,
+  inert,
+}: {
+  items: CatalogFilm[]
+  onOpen: (item: CatalogFilm) => void
+  /** 详情打开时把 hero 从可点/可聚焦/读屏里摘掉，避免同文案 CTA 留两层 */
+  inert?: boolean
+}) {
   const count = items.length
   // cursor.prev 只留一张做淡出，下一张等当前这张加载完再取——首屏只下载一张剧照。
   const [cursor, setCursor] = useState({ index: 0, prev: -1 })
@@ -196,6 +205,7 @@ function HeroCarousel({ items, onOpen }: { items: CatalogFilm[]; onOpen: (item: 
       className="hero"
       aria-roledescription="carousel"
       aria-label="热门电影"
+      inert={inert || undefined}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onFocusCapture={() => setPaused(true)}
@@ -813,6 +823,13 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
     }
   }
 
+  // 引导条是浮层：4.6 秒自己收，且不写 localStorage（没看到的人下次还能看到）；点「知道了」才算永不再现。
+  useEffect(() => {
+    if (!firstHint) return
+    const timer = window.setTimeout(() => setFirstHint(false), 4600)
+    return () => window.clearTimeout(timer)
+  }, [firstHint])
+
   const submitJoin = (event?: FormEvent) => {
     event?.preventDefault()
     if (!onJoinRoom) return
@@ -1142,7 +1159,11 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
         <div className="hero hero-skeleton" aria-hidden="true" />
       )}
       {mode === 'idle' && trendingWithSources.length > 0 && (
-        <HeroCarousel items={heroItems} onOpen={item => void openDetail(item)} />
+        <HeroCarousel
+          items={heroItems}
+          onOpen={item => void openDetail(item)}
+          inert={Boolean(detail) || deepLoading}
+        />
       )}
 
       <div className="discover-toolbar">

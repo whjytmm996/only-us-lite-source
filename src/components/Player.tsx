@@ -372,6 +372,8 @@ export function Player({
   const [volume, setVolume] = useState(1)
   const [playing, setPlaying] = useState(false)
   const [buffering, setBuffering] = useState(false)
+  // 首帧还没到就点了播放：记下意图，等 canplay 自动起播，别再让用户点第二下（第二下会落成暂停）。
+  const [centerPending, setCenterPending] = useState(false)
   const [loadError, setLoadError] = useState('')
   // 片源加载态：readyState 迟迟不到 1 的时候，界面不能只留一块黑。
   // ready → 什么都没发生；loading → 1.5 秒还没首帧；stalled → 8 秒还没首帧。
@@ -1382,7 +1384,9 @@ export function Player({
       pendingTimeRef.current = null
       if (pendingPlayRef.current) {
         pendingPlayRef.current = false
-        void video.play().catch(() => setNeedsGesture(true))
+        setCenterPending(false)
+        // 走 resumeNow：起播要把 play 事件广播出去，否则对方以为这边还在暂停。
+        resumeNow()
       }
       return
     }
@@ -1399,7 +1403,9 @@ export function Player({
 
     if (pendingPlayRef.current) {
       pendingPlayRef.current = false
-      void video.play().catch(() => setNeedsGesture(true))
+      setCenterPending(false)
+      // 首帧前点下的播放意图：到首帧就播，并且必须广播 play，两端状态才一致。
+      resumeNow()
     }
   }
 
@@ -1434,6 +1440,7 @@ export function Player({
     if (countdownActiveRef.current) {
       clearCountdown()
       pendingPlayRef.current = false
+      setCenterPending(false)
       emit('pause', video.currentTime, true, true)
       return
     }
@@ -1442,6 +1449,7 @@ export function Player({
       resumeNow()
     } else {
       pendingPlayRef.current = false
+      setCenterPending(false)
       clearCountdown()
       video.pause()
       emit('pause', video.currentTime, true, true)
@@ -1951,9 +1959,18 @@ export function Player({
             sourceId: currentSourceRef.current?.id,
           })
         }}
-        onCanPlay={() => setBuffering(false)}
+        onCanPlay={() => {
+          setBuffering(false)
+          setCenterPending(false)
+          // metadata 早就过了才点的（readyState 0/1 卡在 canplay 前）：到这里补一次，不然意图永远挂空。
+          if (pendingPlayRef.current) {
+            pendingPlayRef.current = false
+            resumeNow()
+          }
+        }}
         onPlaying={() => {
           setBuffering(false)
+          setCenterPending(false)
           setPlaying(true)
           onPresenceRef.current?.({
             ready: true,
@@ -1988,7 +2005,7 @@ export function Player({
 
       {!isEmpty && !loadError && (
         <button
-          className={`player-center-play${playing ? ' is-playing' : ''}${controlsVisible ? ' is-visible' : ''}`}
+          className={`player-center-play${playing ? ' is-playing' : ''}${centerPending && !playing ? ' is-loading' : ''}${controlsVisible ? ' is-visible' : ''}`}
           type="button"
           onClick={event => {
             // 双击里的第二下（detail=2）不再切一次，否则一次双击会播放→暂停。
@@ -1998,9 +2015,17 @@ export function Player({
               holdFiredRef.current = false
               return
             }
+            const video = videoRef.current
+            // 片源还在首帧前：记下播放意图，等 canplay 自己起播；这期间重复点击不再 toggle。
+            if (video && video.paused && video.readyState < 2) {
+              pendingPlayRef.current = true
+              pendingSetAtRef.current = Date.now()
+              setCenterPending(true)
+              return
+            }
             toggle()
           }}
-          aria-label={playing ? '暂停' : '播放'}
+          aria-label={playing ? '暂停' : centerPending ? '正在加载' : '播放'}
           tabIndex={-1}
         >
           {playing ? (
@@ -2103,12 +2128,25 @@ export function Player({
       )}
 
       {!isEmpty && !loadError && sourcePhase === 'loading' && (
-        <div className="player-sourcing" role="status" aria-live="polite">
+        <div
+          className="player-sourcing"
+          role="status"
+          aria-live="polite"
+          onClick={() => {
+            // 首帧前整层可点（大圆被这层盖住）：点了就记账，片源一到自动播，不能再是「点了没反应」。
+            if (!pendingPlayRef.current) {
+              pendingPlayRef.current = true
+              pendingSetAtRef.current = Date.now()
+            }
+            setCenterPending(true)
+          }}
+        >
           <span className="sourcing-ring" aria-hidden="true" />
           <strong>{sourcingSeconds >= 4 ? '正在连接线路…' : '正在拉取片源…'}</strong>
           <em>
             {sourceLabel ?? '在线片源'}
             {sourcingSeconds >= 2 ? ` · 已等 ${sourcingSeconds} 秒` : ''}
+            {centerPending ? ' · 已记下，片源一到就播' : ''}
           </em>
         </div>
       )}

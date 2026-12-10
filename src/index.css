@@ -8587,6 +8587,28 @@ body.is-room .shell-room {
   pointer-events: auto;
 }
 
+/* 首帧还没到就点播：图标换成转圈，明确告诉人「记下了，正在等片源」 */
+.player-center-play.is-loading svg {
+  opacity: 0;
+}
+
+.player-center-play.is-loading::after {
+  content: '';
+  grid-area: 1 / 1;
+  width: 26px;
+  height: 26px;
+  border: 2.5px solid rgba(255, 255, 255, 0.3);
+  border-top-color: rgba(255, 255, 255, 0.95);
+  border-radius: 50%;
+  animation: player-center-spin 0.8s linear infinite;
+}
+
+@keyframes player-center-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
 /* 控件行在上、进度条贴底（DOM 里进度条在前，靠 column-reverse 翻过来）。 */
 .room-page .player-controls {
   display: flex;
@@ -11431,6 +11453,8 @@ details.settings-fold {
   gap: 7px;
   padding: 24px 20px;
   text-align: center;
+  /* 首帧前这层盖住大圆：整层可点，点击等于「我要看」，片源到了自动起播 */
+  cursor: pointer;
   background: radial-gradient(78% 68% at 50% 46%, rgba(10, 11, 16, 0.88), rgba(8, 9, 13, 0.7));
 }
 
@@ -11702,18 +11726,39 @@ details.settings-fold {
   font-size: 12px;
 }
 
-/* 首次进站的三步说明：一条细横条，不抢 hero 的戏，点「知道了」永不再现 */
+/* 首次进站的三步说明：浮层贴底，不占文档流——首访首屏也要能整行露出热门海报 */
 .first-hint {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 80;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  max-width: 760px;
-  margin: 14px 0 2px;
+  width: calc(100% - 24px);
+  max-width: 520px;
+  margin: 0;
   padding: 10px 14px;
   border: 1px solid var(--ou-line);
   border-radius: var(--ou-radius);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.02));
+  background: rgba(18, 18, 22, 0.86);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+  animation: first-hint-in 0.3s ease both;
+}
+
+@keyframes first-hint-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 12px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
 }
 
 .first-hint ol {
