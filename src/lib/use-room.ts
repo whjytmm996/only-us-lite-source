@@ -143,7 +143,7 @@ function samePresence(a: Record<string, PeerPresence>, b: Record<string, PeerPre
 }
 
 export type PushInput = Partial<
-  Pick<RoomState, 'filmId' | 'sourceId' | 'url' | 'title' | 'paused' | 'time' | 'playbackRate' | 'clock' | 'sourceProvider'>
+  Pick<RoomState, 'filmId' | 'sourceId' | 'url' | 'title' | 'paused' | 'time' | 'playbackRate' | 'clock' | 'sourceProvider' | 'sourceList'>
 > & {
   event: SyncEvent
 }

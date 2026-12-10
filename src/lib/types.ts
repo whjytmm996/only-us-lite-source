@@ -20,6 +20,13 @@ export type ReactionPayload = {
   at: number
 }
 
+/** 房间共享的线路摘要：加入者本机没有采集站索引时，靠它还原在线片源身份并换线。 */
+export type RoomSourceRef = {
+  id: string
+  name: string
+  url: string
+}
+
 export type RoomState = {
   filmId: string
   sourceId: string
@@ -31,6 +38,8 @@ export type RoomState = {
   ts: number
   /** 来源适配器类型，只用于接收端恢复真实来源身份，不含凭据。 */
   sourceProvider?: 'manual' | 'm3u' | 'tmdb'
+  /** 当前影片的全部线路（A 端进房/换线时随状态带上），最多 12 条。 */
+  sourceList?: RoomSourceRef[]
   /** Lamport clock：显式操作 +1，与 seq 独立。 */
   clock: number
   /** 同一 actor 的事件序号，只用于重放检测。 */

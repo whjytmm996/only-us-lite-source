@@ -556,6 +556,33 @@ function App() {
       const byId = allFilms.find(film => film.id === room.state.filmId)
       if (byId) return byId
     }
+    // 加入者本机没有采集站索引：用房间带来的线路清单还原「在线片源」，
+    // 否则会退化成「我的片源 · 默认源」，选集消失、也换不了线。
+    const shared = room.state.sourceList
+    if (room.state.filmId.startsWith('cms-') && shared && shared.length > 0) {
+      const sources: FilmSource[] = shared.map(item => ({
+        id: item.id,
+        filmId: room.state.filmId,
+        name: item.name,
+        url: item.url,
+        type: 'hls',
+        priority: 0,
+        createdAt: 0,
+        updatedAt: 0,
+        lastCheckStatus: 'unknown',
+      }))
+      return {
+        id: room.state.filmId,
+        title: room.state.title || '在线片源',
+        subtitle: '在线片源',
+        url: room.state.url,
+        license: '在线片源',
+        note: '跟随房间加载',
+        tone: ['#8b7cff', '#5b8def'],
+        sources,
+        defaultSourceId: room.state.sourceId || sources[0]?.id,
+      }
+    }
     const byUrl = allFilms.find(film => sourcesOf(film).some(source => source.url === room.state.url))
     if (byUrl) return byUrl
     return {
@@ -567,7 +594,7 @@ function App() {
       note: '由房内成员加载',
       tone: ['#64748b', '#334155'],
     }
-  }, [allFilms, room.state.url, room.state.title, room.state.filmId])
+  }, [allFilms, room.state.url, room.state.title, room.state.filmId, room.state.sourceList, room.state.sourceId])
 
   const activeSource = useMemo<FilmSource | undefined>(() => {
     if (!active) return undefined
@@ -623,6 +650,8 @@ function App() {
   // 房间加载的任何直链都会自动落进本机片库，B 端看过也不会丢源。
   useEffect(() => {
     if (view !== 'room' || !room.state.url) return
+    // 采集站聚合片由房间自带的线路身份还原；落成本机「默认源」只会把身份降级、污染片库。
+    if (parseCmsFilmId(room.state.filmId)) return
     const parsed = parseHttpUrl(room.state.url)
     if (!parsed || isCmsApi(parsed)) return
     // 在线片源的真实地址由聚合结果自己落库（含线路/剧集索引），这里不再存一份重复的“自定义直链”。
@@ -674,7 +703,7 @@ function App() {
       .catch(err => {
         setStorageError(err instanceof Error ? err.message : '直链自动保存失败')
       })
-  }, [active, allFilms, room.state.title, room.state.url, view])
+  }, [active, allFilms, room.state.filmId, room.state.title, room.state.url, view])
 
   // B 端进房时本机没有这部聚合片的线路/剧集索引，按片名回查一次补全，房间页两边都能切线路、切集。
   const cmsHydrateRef = useRef<Set<string>>(new Set())
@@ -1050,6 +1079,12 @@ function App() {
     error: '连接异常',
   }[cloudStatus]
 
+  // 房间状态里带一份线路摘要：加入者本机没有采集站索引时，靠它显示并切换线路。
+  const sharedSourcesOf = (film: Film) =>
+    (film.sources ?? [])
+      .slice(0, 12)
+      .map(item => ({ id: item.id, name: shortSourceName(item.name), url: item.url.slice(0, 600) }))
+
   const playFilm = (film: Film, explicitSource?: FilmSource, startTime?: number) => {
     const source = explicitSource ?? defaultSource(film) ?? sourcesOf(film)[0]
     if (!source) return
@@ -1062,6 +1097,7 @@ function App() {
       sourceProvider: source.provider,
       url: source.url,
       title: film.title,
+      sourceList: sharedSourcesOf(film),
       paused: true,
       time,
       event: 'load',
@@ -1108,6 +1144,7 @@ function App() {
       sourceProvider: source.provider,
       url: source.url,
       title: film.title,
+      sourceList: sharedSourcesOf(film),
       paused: room.state.paused,
       time,
       event: 'sourceChange',
@@ -1830,6 +1867,31 @@ function App() {
                         ))}
                       </div>
                     )}
+                  </div>
+                ) : active && (active.sources?.length ?? 0) > 1 ? (
+                  // 加入者没有本机 cms 索引，但房间带来了线路摘要：照样能看见、能切。
+                  <div className="side-episodes">
+                    <div className="side-head">
+                      <strong>选集</strong>
+                      <span>{active.sources?.length ?? 0} 条线路</span>
+                    </div>
+                    <div className="line-chips" role="group" aria-label="切换线路">
+                      {(active.sources ?? []).map(source => {
+                        const current = (room.state.sourceId || activeSource?.id) === source.id
+                        return (
+                          <button
+                            key={source.id}
+                            type="button"
+                            className={`line-chip${current ? ' is-current' : ''}`}
+                            onClick={() => switchSource(active, source)}
+                            aria-pressed={current}
+                          >
+                            {shortSourceName(source.name)}
+                            <span>1集</span>
+                          </button>
+                        )
+                      })}
+                    </div>
                   </div>
                 ) : (
                   <p className="side-empty">

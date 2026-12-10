@@ -11,6 +11,14 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.3.21',
+    date: '2026-12-09',
+    items: [
+      '加入房间的人不再把房主的在线片源认成「我的片源 · 默认源」：房间状态现在带着线路清单，B 端进房就能看到全部线路，也能直接换线',
+      '采集站聚合片不再被自动存成本机「默认源」，B 端片库不会被这类临时地址污染',
+    ],
+  },
+  {
     version: '1.3.20',
     date: '2026-12-08',
     items: [
