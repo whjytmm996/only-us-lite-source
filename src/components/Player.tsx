@@ -1468,14 +1468,39 @@ export function Player({
     }
   }
 
+  const seekFromPointer = (event: React.PointerEvent<HTMLInputElement>) => {
+    const video = videoRef.current
+    if (!video) return
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (rect.width <= 0) return
+    const raw = clamp((event.clientX - rect.left - 6.5) / (rect.width - 13), 0, 1)
+    const safeDuration = Number.isFinite(video.duration) ? video.duration : duration
+    if (!Number.isFinite(safeDuration) || safeDuration <= 0) return
+    const value = raw * safeDuration
+    setScrubbing(value)
+    // 受控 range 的 value 取自 currentTime，不把 state 一起推过去，
+    // 松手瞬间会回跳到旧值并触发 change，把刚 seek 好的进度又写回去。
+    setCurrentTime(value)
+    lastTimeUiRef.current = value
+    // 拖动全程占住本地意图窗口，否则对端每秒一次的 tick 会把进度拽回去，
+    // 松手时广播出去的还是被拽回来的旧位置（「进度对不齐」就是这么来的）。
+    localIntentUntilRef.current = Date.now() + 2000
+    video.currentTime = value
+  }
+
   const commitSeek = () => {
     const video = videoRef.current
     if (!video) return
+    // 先把 UI 时间对齐到真实播放位置，再放开 scrubbing，
+    // 否则受控 range 会用旧的 currentTime 回填并触发一次 change，把 seek 覆盖掉。
+    const committed = video.currentTime
+    lastTimeUiRef.current = committed
+    setCurrentTime(committed)
     setScrubbing(null)
     setScrubTip(null)
     localIntentUntilRef.current = Date.now() + 1500
-    onLocalTimeRef.current?.(video.currentTime, video.duration)
-    emit('seek', video.currentTime, video.paused, true)
+    onLocalTimeRef.current?.(committed, video.duration)
+    emit('seek', committed, video.paused, true)
     reportPosition(true)
   }
 
@@ -2254,6 +2279,13 @@ export function Player({
                     setScrubbing(value)
                     if (videoRef.current) videoRef.current.currentTime = value
                   }}
+                  onPointerDown={event => {
+                    // 自绘 range 在移动端点击轨道不会跳（原生行为只认拇指拖拽），
+                    // 这里按坐标自己算，点哪儿跳哪儿，按住还能接着跟手。
+                    if (!Number.isFinite(duration) || duration <= 0) return
+                    event.currentTarget.setPointerCapture(event.pointerId)
+                    seekFromPointer(event)
+                  }}
                   onPointerMove={event => {
                     if (!Number.isFinite(duration) || duration <= 0) return
                     const rect = event.currentTarget.getBoundingClientRect()
@@ -2264,10 +2296,21 @@ export function Player({
                     setScrubTip(previous =>
                       previous && Math.abs(previous.ratio - raw) < 0.002 ? previous : { ratio: raw, time: raw * duration },
                     )
+                    if (event.currentTarget.hasPointerCapture(event.pointerId)) seekFromPointer(event)
                   }}
                   onPointerLeave={() => setScrubTip(null)}
-                  onPointerCancel={() => setScrubTip(null)}
-                  onPointerUp={commitSeek}
+                  onPointerCancel={event => {
+                    setScrubTip(null)
+                    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                      event.currentTarget.releasePointerCapture(event.pointerId)
+                    }
+                  }}
+                  onPointerUp={event => {
+                    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                      event.currentTarget.releasePointerCapture(event.pointerId)
+                    }
+                    commitSeek()
+                  }}
                   onKeyUp={commitSeek}
                   onTouchEnd={commitSeek}
                   aria-label="播放进度"

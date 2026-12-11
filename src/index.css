@@ -3796,6 +3796,25 @@ input:focus-visible {
   pointer-events: none;
 }
 
+/* 手机竖屏：控制条就压在画面下半部，卡片居中会把「我先试一下」正好摞在进度条上，
+   点进度就变成点按钮。窄屏一律靠上排，正文也收掉，只留标题 + 两个按钮。 */
+@media (max-width: 720px) {
+  .solo-wait {
+    align-items: flex-start;
+    padding-top: 10px;
+  }
+
+  .solo-wait-card {
+    width: min(300px, 88%);
+    padding: 12px 14px 10px;
+    border-radius: 14px;
+  }
+
+  .solo-wait-card p {
+    display: none;
+  }
+}
+
 .solo-wait-card {
   width: min(320px, 86%);
   padding: 18px 18px 15px;

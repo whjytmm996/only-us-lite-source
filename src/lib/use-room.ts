@@ -4,7 +4,9 @@ import { EMPTY_STATE, type ReactionPayload, type RoomState, type RoomStatus, typ
 
 const CLIENT_KEY = 'onlyus.lite.clientId'
 const POLL_MS = 500
-const POLL_WATCHDOG_MS = 30_000
+// 实时通道在线时的 D1 看门狗。移动网络下 WebSocket 会半死（没断、但收不到），
+// 原来 30 秒才兜一次，用户体感就是「另一端没反应」；5 秒一次只读查询，成本可忽略。
+const POLL_WATCHDOG_MS = 5_000
 const POLL_TIMEOUT_MS = 8_000
 const POST_TIMEOUT_MS = 10_000
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim() ?? ''
@@ -319,16 +321,21 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
       }
     }
 
+    // 最后一次收到对端状态的时间：用于识别「链路单向 / clock 分叉」。
+    let lastRemoteAt = 0
     const applyRemote = (next: RoomState) => {
       const current = stateRef.current
       // 第一次同步必须接受 tick，否则晚加入的人会停在空房间，看不到对方正在播放的片。
       const initialSync = !current.url
       // tick 不能在“对方已经暂停”的状态上把播放恢复起来。
       if (next.event === 'tick' && !initialSync && (current.paused || next.paused)) return
+      // 链路的逃生阀：超过 8 秒没收到过对端任何状态，说明两边 clock 已经分叉
+      // （对端没收到过我的，我也没有它的）。这时候再按 Lamport 丢弃，人就被卡死了。
+      const stalled = Date.now() - lastRemoteAt > 8_000
       // Lamport clock + actorId 全序；clock 相同才由 actorId 字典序决定，seq 只处理同一 actor 的重放。
-      if (next.clock !== current.clock) {
+      if (!stalled && next.clock !== current.clock) {
         if (next.clock < current.clock) return
-      } else {
+      } else if (!stalled) {
         const nextActor = next.by || ''
         const currentActor = current.by || ''
         if (nextActor !== currentActor) {
@@ -337,6 +344,7 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
           return
         }
       }
+      if (next.by && next.by !== clientId) lastRemoteAt = Date.now()
       seqRef.current = Math.max(seqRef.current, next.seq)
       clockRef.current = Math.max(clockRef.current, next.clock)
       stateRef.current = next
