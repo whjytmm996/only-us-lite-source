@@ -1447,6 +1447,8 @@ export function Player({
   const toggle = () => {
     const video = videoRef.current
     if (!video) return
+    // 单人等待提示只是提示，不能当墙：点播放键就等于「我先试一下」。
+    if (soloWaiting && !soloDismissed) setSoloDismissedFor(state.url)
     if (countdownActiveRef.current) {
       clearCountdown()
       pendingPlayRef.current = false

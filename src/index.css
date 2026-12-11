@@ -3804,6 +3804,16 @@ input:focus-visible {
   background: rgba(9, 11, 17, 0.82);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(18px);
+  /* 卡片本身不吃点击：它正好压在中央播放键上，挡一下就成了「点开始没反应」。
+     只有「复制邀请链接 / 我先试一下」两个按钮接收事件。 */
+  pointer-events: none;
+}
+
+.solo-wait-actions {
+  pointer-events: none;
+}
+
+.solo-wait-actions button {
   pointer-events: auto;
 }
 
