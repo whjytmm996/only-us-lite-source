@@ -516,6 +516,8 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
           sendRealtime('presence', { clientId, presence: currentPresenceRef.current })
           if (stateRef.current.url) sendRealtime('state', { state: stateRef.current })
           sendRealtime('hello', { clientId })
+          // Supabase 也通了，之前丢掉的 offer 同样补一次。
+          p2pRef.current?.kick()
           requestPoll(0)
         } else if (message.topic === realtimeTopic && message.payload?.status !== 'ok') {
           try {
@@ -769,6 +771,8 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
         socketConnected = true
         socketAttempts = 0
         sendSocket({ type: 'presence', presence: currentPresenceRef.current })
+        // 早前发不出去的 offer 在这里补一次，别让 P2P 干等看门狗。
+        p2pRef.current?.kick()
         requestPoll(0)
       }
       ws.onmessage = handleSocketMessage

@@ -45,6 +45,11 @@ export class PeerLink {
   private pendingCandidates: RTCIceCandidateInit[] = []
   private closed = false
   private offering = false
+  // 握手看门狗：offer / answer / ICE 任何一环在公网丢一次，旧逻辑会永远停在 connecting。
+  // 超时后按退避重建，presence 心跳会自然把新 offer 再发一遍。
+  private handshakeTimer: number | undefined
+  private retryAt = 0
+  private attempts = 0
 
   private readonly options: Options
 
@@ -60,9 +65,26 @@ export class PeerLink {
     return this.peerId
   }
 
+  /**
+   * 信令通道（WS / Supabase）刚就绪时叫一声：如果这一轮 pc 还停在 new，
+   * 说明 offer 是在通道没通的时候发出去的、对方根本没收到，直接重建重发，
+   * 不用干等看门狗。
+   */
+  kick(): void {
+    if (this.closed || this.isOpen) return
+    const pc = this.pc
+    if (!pc || pc.connectionState !== 'new') return
+    const peer = this.peerId
+    if (!peer) return
+    this.retryAt = 0
+    this.reset()
+    this.ensure(peer)
+  }
+
   ensure(peerId: string): void {
     if (!peerId || peerId === this.options.selfId || this.closed) return
     if (typeof RTCPeerConnection === 'undefined') return
+    if (this.retryAt && Date.now() < this.retryAt) return
     if (this.peerId === peerId) {
       if (this.pc && this.pc.connectionState !== 'failed' && this.pc.connectionState !== 'closed') return
       this.reset()
@@ -85,11 +107,18 @@ export class PeerLink {
       }
     }
     pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') {
+        this.attempts = 0
+        this.retryAt = 0
+        this.clearHandshake()
+        return
+      }
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
         if (this.pc === pc) this.reset()
       }
     }
     pc.ondatachannel = event => this.attach(event.channel)
+    this.armHandshake(pc)
 
     // 两端同时发起会打架；固定 clientId 较小的一端做 offer。
     if (this.options.selfId < peerId) {
@@ -161,6 +190,7 @@ export class PeerLink {
   }
 
   private reset(): void {
+    this.clearHandshake()
     this.pendingCandidates = []
     this.offering = false
     const channel = this.channel
@@ -190,8 +220,31 @@ export class PeerLink {
     if (!this.closed) this.peerId = ''
   }
 
-  private async makeOffer(): Promise<void> {
-    const pc = this.pc
+  private clearHandshake(): void {
+    if (this.handshakeTimer !== undefined) {
+      window.clearTimeout(this.handshakeTimer)
+      this.handshakeTimer = undefined
+    }
+  }
+
+  /**
+   * 5 秒还没 connected 就判定这一轮握手丢了（offer 发在 socket 就绪前、ICE 候选被
+   * 防火墙吞掉都算），清空重来。退避 1.5s → 3s → 6s → 12s，封顶 15s，避免弱网下
+   * 每秒重建把 CPU 和信令都打满。
+   */
+  private armHandshake(pc: RTCPeerConnection): void {
+    this.clearHandshake()
+    this.handshakeTimer = window.setTimeout(() => {
+      this.handshakeTimer = undefined
+      if (this.closed || this.pc !== pc) return
+      if (pc.connectionState === 'connected') return
+      this.attempts += 1
+      this.retryAt = Date.now() + Math.min(15000, 1500 * 2 ** Math.min(this.attempts - 1, 4))
+      this.reset()
+    }, 5000)
+  }
+
+  private async makeOffer(): Promise<void> {    const pc = this.pc
     if (!pc || !this.offering) return
     try {
       const offer = await pc.createOffer()
