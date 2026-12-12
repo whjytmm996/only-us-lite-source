@@ -2080,7 +2080,8 @@ export function Player({
         onWaiting={() => {
           setBuffering(true)
           // 已经在放的时候又卡住：连续 6 秒才提示换线；起播/seek 的短暂 waiting 不算。
-          if (playing && stallTimerRef.current === null) {
+          // 用 video.paused 判断而不是 React 的 playing：seek/补帧时 playing 状态可能滞后。
+          if (!videoRef.current?.paused && stallTimerRef.current === null) {
             stallTimerRef.current = window.setTimeout(() => {
               stallTimerRef.current = null
               setStallTip(true)
