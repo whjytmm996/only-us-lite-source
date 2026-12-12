@@ -14,7 +14,8 @@ const SEEK_TAP_SECONDS = 10
 const HOLD_DELAY_MS = 500
 const HOLD_RATE = 2
 const REACTION_COOLDOWN_MS = 1500
-const CONTROLS_HIDE_MS = 2800
+// 2.8 秒连一条弹幕都来不及发：手指刚抬起，进度条和表情键就没了。
+const CONTROLS_HIDE_MS = 4500
 const BUFFER_WAIT_MS = 2000
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
@@ -1853,9 +1854,10 @@ export function Player({
   // 全屏不再挂在双击上（和中央播放键语义打架），走 F 键和控制条按钮。
   const handleSurfaceDouble = (clientX: number, rect: DOMRect) => {
     const ratio = (clientX - rect.left) / Math.max(rect.width, 1)
+    // 双击中间不再暂停：想停只在画面中心那颗键上停。
+    // 原来这里 toggle()，手指一抖就把两个人的片子按停，是最招人烦的误触。
     if (ratio < 0.35) pulseSeek('back')
     else if (ratio > 0.65) pulseSeek('fwd')
-    else toggle()
   }
 
   const handleSurfacePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
