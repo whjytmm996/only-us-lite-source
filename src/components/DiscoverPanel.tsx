@@ -1123,10 +1123,27 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
   }, [])
 
   const openDetail = async (item: CatalogFilm, trigger?: HTMLButtonElement) => {
-    if (item.tmdbId <= 0) return
+    const knownType = item.mediaType === 'movie' || item.mediaType === 'tv' ? item.mediaType : null
+    // 没有合法 TMDB 身份（CMS 片、人物脏数据）就别去请求详情接口——它只认 movie/tv，
+    // 注定 400。直接开本地详情，让用户选线路或填地址进房。
+    if (!knownType || !Number.isFinite(item.tmdbId) || item.tmdbId <= 0) {
+      if (trigger) detailReturnFocus.current = trigger
+      detailAbortRef.current?.abort()
+      detailAbortRef.current = null
+      detailRequestIdRef.current += 1
+      setDetailError('')
+      setDetail(
+        attachLocalSources(
+          { ...item, sourceNote: '这部片没有 TMDB 资料，直接选线路或填播放地址进房。' },
+          allFilms,
+        ),
+      )
+      setDetailStatus('ready')
+      return
+    }
     if (trigger) detailReturnFocus.current = trigger
     pushDetailUrl(item.id)
-    const cacheKey = `${item.mediaType}:${item.tmdbId}:zh-CN`
+    const cacheKey = `${knownType}:${item.tmdbId}:zh-CN`
     const cached = detailCacheRef.current.get(cacheKey)
 
     detailAbortRef.current?.abort()
@@ -1151,7 +1168,7 @@ export function DiscoverPanel({ films, onPlay, onSaveFilm, librarySlot, recentCo
     const controller = new AbortController()
     detailAbortRef.current = controller
     try {
-      const data = await getCatalogDetail(item.tmdbId, item.mediaType, { language: 'zh-CN', signal: controller.signal })
+      const data = await getCatalogDetail(item.tmdbId, knownType, { language: 'zh-CN', signal: controller.signal })
       if (requestId !== detailRequestIdRef.current || controller.signal.aborted) return
       detailCacheRef.current.set(cacheKey, data)
       if (detailCacheRef.current.size > 24) {

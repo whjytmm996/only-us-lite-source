@@ -365,6 +365,9 @@ export async function searchTmdb(env: CatalogEnv, query: string, language: strin
   const results = (data.results ?? [])
     .map(mapSearchItem)
     .filter((item): item is CatalogFilm => Boolean(item))
+    // TMDB multi 偶尔会混进人物/关键词等非影视项（mediaType 不是 movie/tv），
+    // 详情接口只认这两种，露出去就是一张点了必报错的红卡片，一律丢掉。
+    .filter(item => item.mediaType === 'movie' || item.mediaType === 'tv')
   return {
     provider: 'tmdb',
     query,
