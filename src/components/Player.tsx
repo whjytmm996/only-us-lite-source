@@ -392,6 +392,16 @@ export function Player({
   const [volume, setVolume] = useState(1)
   const [playing, setPlaying] = useState(false)
   const [buffering, setBuffering] = useState(false)
+  // 播放中连续缓冲超过 6 秒：给一个明确的出口，而不是让人盯着转圈
+  const [stallTip, setStallTip] = useState(false)
+  const stallTimerRef = useRef<number | null>(null)
+  const clearStall = () => {
+    if (stallTimerRef.current !== null) {
+      window.clearTimeout(stallTimerRef.current)
+      stallTimerRef.current = null
+    }
+    setStallTip(false)
+  }
   // 首帧还没到就点了播放：记下意图，等 canplay 自动起播，别再让用户点第二下（第二下会落成暂停）。
   const [centerPending, setCenterPending] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -790,6 +800,7 @@ export function Player({
     setQualityLevels([])
     setQualityLevel(-1)
     setBuffering(false)
+    setStallTip(false)
     setPlaying(false)
     setDuration(0)
     if (pendingTimeRef.current !== null) setCurrentTime(pendingTimeRef.current)
@@ -815,8 +826,10 @@ export function Player({
         enableWorker: true,
         lowLatencyMode: false,
         backBufferLength: 30,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
+        // 双人看片最怕「一条慢线把缓冲吃穿」：往前多存 6 个分片，单次抖动不穿透到画面。
+        // 起播仍然只等 3 个分片，首帧时间不变。
+        maxBufferLength: 60,
+        maxMaxBufferLength: 120,
         capLevelToPlayerSize: true,
         startLevel: -1,
       })
@@ -1435,6 +1448,7 @@ export function Player({
     return () => {
       destroyHls()
       clearRetry()
+      if (stallTimerRef.current !== null) window.clearTimeout(stallTimerRef.current)
       if (failoverNoticeTimerRef.current !== null) window.clearTimeout(failoverNoticeTimerRef.current)
     }
   }, [])
@@ -2060,10 +2074,18 @@ export function Player({
         }}
         onPause={() => {
           setPlaying(false)
+          clearStall()
           reportPosition(true)
         }}
         onWaiting={() => {
           setBuffering(true)
+          // 已经在放的时候又卡住：连续 6 秒才提示换线；起播/seek 的短暂 waiting 不算。
+          if (playing && stallTimerRef.current === null) {
+            stallTimerRef.current = window.setTimeout(() => {
+              stallTimerRef.current = null
+              setStallTip(true)
+            }, 6000)
+          }
           onPresenceRef.current?.({
             buffering: true,
             ready: false,
@@ -2073,6 +2095,7 @@ export function Player({
         }}
         onCanPlay={() => {
           setBuffering(false)
+          clearStall()
           setCenterPending(false)
           // metadata 早就过了才点的（readyState 0/1 卡在 canplay 前）：到这里补一次，不然意图永远挂空。
           if (pendingPlayRef.current) {
@@ -2082,6 +2105,7 @@ export function Player({
         }}
         onPlaying={() => {
           setBuffering(false)
+          clearStall()
           setCenterPending(false)
           setPlaying(true)
           onPresenceRef.current?.({
@@ -2261,6 +2285,21 @@ export function Player({
 
       {(failoverNotice || castNotice) && !isEmpty && (
         <div className="player-toast">{castNotice || failoverNotice}</div>
+      )}
+
+      {stallTip && !isEmpty && !loadError && onSwapSource && (
+        <div className="player-toast player-stall-toast" role="status">
+          <span>这条线路卡住了 · 已等 6 秒</span>
+          <button
+            type="button"
+            onClick={() => {
+              setStallTip(false)
+              onSwapSource()
+            }}
+          >
+            换一条线路
+          </button>
+        </div>
       )}
 
       {!isEmpty && !loadError && sourcePhase === 'loading' && (

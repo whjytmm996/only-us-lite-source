@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Film, PlaybackSource } from '../lib/library'
-import { buildCmsPlayable, searchCms, type CmsFilm, type CmsSearchResponse } from '../lib/cms'
+import { buildCmsPlayable, searchCms, type CmsFilm, type CmsLine, type CmsSearchResponse } from '../lib/cms'
+import { peekLineSpeed, probeLine, type LineSpeed } from '../lib/line-probe'
 import {
   cmsCacheKey,
   cmsTitleMatch,
@@ -31,6 +32,26 @@ function matchLabel(film: CmsFilm, title: string): string {
   return score === 3 ? '同名' : score > 0 ? '相近' : '不同名'
 }
 
+/** 已测出速度的线路里挑最快的一条；一条都没测出来就返回空。 */
+function fastestLine(lines: CmsLine[], speeds: Record<string, LineSpeed>): string {
+  let best = ''
+  let bestMs = Number.POSITIVE_INFINITY
+  for (const line of lines) {
+    const speed = speeds[line.id]
+    if (speed?.ok && speed.ms < bestMs) {
+      bestMs = speed.ms
+      best = line.id
+    }
+  }
+  return best
+}
+
+function speedText(speed: LineSpeed | undefined): string {
+  if (!speed) return '测速中'
+  if (!speed.ok) return '超时'
+  return speed.ms < 350 ? `${speed.ms}ms · 快` : `${speed.ms}ms`
+}
+
 /** 详情页里自动加载的在线播放源：进来就查，选好集数点一下就能看。 */
 export function CmsSources({ title, year, onPlay, onSaveFilm, onCatalogState, goButtonRef }: Props) {
   const cacheKey = cmsCacheKey(title, year)
@@ -42,6 +63,10 @@ export function CmsSources({ title, year, onPlay, onSaveFilm, onCatalogState, go
   const [episodeIndex, setEpisodeIndex] = useState(0)
   const [busy, setBusy] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
+  // 线路速度：undefined=还没测出来，ok=false 是超时/拉不动。按片名分桶，换片天然失效。
+  const [speedState, setSpeedState] = useState<{ film: string; map: Record<string, LineSpeed> }>({ film: '', map: {} })
+  const speedsRef = useRef<Record<string, LineSpeed>>({})
+  const userPickedRef = useRef(false)
 
   useEffect(() => {
     let cancelled = false
@@ -81,6 +106,10 @@ export function CmsSources({ title, year, onPlay, onSaveFilm, onCatalogState, go
   const matched = useMemo(() => films.find(item => cmsTitleMatch(item.name, title) > 0) ?? null, [films, title])
   const picked = films.find(item => item.key === filmKey) ?? null
   const film = picked ?? matched
+  const speeds = useMemo(
+    () => (speedState.film === (film?.key ?? '') ? speedState.map : {}),
+    [speedState, film?.key],
+  )
   const line = film?.lines.find(item => item.id === lineId) ?? film?.lines[0]
   const episodes = line?.episodes ?? []
   const safeIndex = Math.min(episodeIndex, Math.max(0, episodes.length - 1))
@@ -88,7 +117,21 @@ export function CmsSources({ title, year, onPlay, onSaveFilm, onCatalogState, go
     () => (film && line ? buildCmsPlayable(film, line.id, safeIndex) : null),
     [film, line, safeIndex],
   )
-  const otherLines = film && line ? film.lines.filter(item => item.id !== line.id) : []
+  const orderedLines = useMemo(() => {
+    if (!film) return []
+    const position = new Map(film.lines.map((item, index) => [item.id, index]))
+    return [...film.lines].sort((a, b) => {
+      const sa = speeds[a.id]
+      const sb = speeds[b.id]
+      const rankA = sa ? (sa.ok ? 0 : 2) : 1
+      const rankB = sb ? (sb.ok ? 0 : 2) : 1
+      if (rankA !== rankB) return rankA - rankB
+      if (rankA === 0 && sa && sb) return sa.ms - sb.ms
+      return (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0)
+    })
+  }, [film, speeds])
+
+  const otherLines = film && line ? orderedLines.filter(item => item.id !== line.id) : []
   const liveSources = data?.sources.filter(item => item.ok && item.count > 0) ?? []
   const trailerOnly = Boolean(film && isCmsTrailerName(film.name))
   useEffect(() => {
@@ -107,6 +150,37 @@ export function CmsSources({ title, year, onPlay, onSaveFilm, onCatalogState, go
     warmSourceHosts(urls)
   }, [film])
 
+  // 线路测速：最多测前 8 条、3 并发，量的是「这台设备此刻拉这条线首个分片」的耗时。
+  // 结果一到就按速度重排，并把最快的一条选上；用户自己点过就不再抢。
+  useEffect(() => {
+    if (!film || film.lines.length === 0) return
+    let cancelled = false
+    speedsRef.current = {}
+    userPickedRef.current = false
+    const queue = film.lines.slice(0, 8)
+    const worker = async () => {
+      while (queue.length > 0 && !cancelled) {
+        const item = queue.shift()
+        if (!item) break
+        const episode = item.episodes[0]
+        if (!episode?.url) continue
+        const key = `${film.key}:${item.id}:${episode.url}`
+        const cached = peekLineSpeed(key)
+        const target = episode.proxy ? new URL(episode.proxy, window.location.origin).toString() : episode.url
+        const speed = cached ?? (await probeLine(key, target, 5000))
+        if (cancelled) return
+        speedsRef.current = { ...speedsRef.current, [item.id]: speed }
+        setSpeedState({ film: film.key, map: speedsRef.current })
+        const best = fastestLine(film.lines, speedsRef.current)
+        if (best && !userPickedRef.current) setLineId(best)
+      }
+    }
+    void Promise.all(Array.from({ length: Math.min(2, queue.length) }, worker))
+    return () => {
+      cancelled = true
+    }
+  }, [film])
+
   const pickFilm = (key: string) => {
     setFilmKey(key)
     setLineId('')
@@ -114,6 +188,7 @@ export function CmsSources({ title, year, onPlay, onSaveFilm, onCatalogState, go
   }
 
   const pickLine = (id: string) => {
+    userPickedRef.current = true
     setLineId(id)
     setEpisodeIndex(0)
   }
@@ -218,16 +293,28 @@ export function CmsSources({ title, year, onPlay, onSaveFilm, onCatalogState, go
           )}
 
           <div className="cms-play">
-            <label className="cms-field">
-              <span>线路</span>
-              <select value={line.id} onChange={event => pickLine(event.target.value)} aria-label="选择线路">
-                {film.lines.map((item, index) => (
-                  <option key={item.id} value={item.id}>
-                    {`${item.sourceName || `线路 ${index + 1}`}${item.episodes.length > 1 ? ` · ${item.episodes.length} 集` : ''}`}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="cms-field cms-line-field">
+              <span>线路{Object.keys(speeds).length > 0 ? ' · 按实测速度排' : ' · 测速中'}</span>
+              <div className="cms-line-chips" role="radiogroup" aria-label="选择线路">
+                {orderedLines.slice(0, 6).map((item, index) => {
+                  const speed = speeds[item.id]
+                  const active = line.id === item.id
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={`cms-line-chip${active ? ' is-active' : ''}${speed?.ok && speed.ms < 350 ? ' is-fast' : ''}`}
+                      onClick={() => pickLine(item.id)}
+                    >
+                      <strong>{item.sourceName || `线路 ${index + 1}`}</strong>
+                      <em>{speedText(speed)}</em>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
             {episodes.length > 1 && (
               <label className="cms-field">
                 <span>集数</span>

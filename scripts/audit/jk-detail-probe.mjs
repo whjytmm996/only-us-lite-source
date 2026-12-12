@@ -12,7 +12,7 @@ const cards = page.locator('.catalog-card .catalog-open')
 const n = await cards.count()
 const titles = []
 for (let i = 0; i < Math.min(n, 6); i++) titles.push((await cards.nth(i).getAttribute('aria-label')) || '')
-const idx = titles.findIndex(t => t.includes('西蒙斯'))
+const idx = titles.findIndex(t => t.includes('JK与六法全书'))
 let clicked = null
 if (idx >= 0) { clicked = titles[idx]; await cards.nth(idx).click() }
 await page.waitForTimeout(5000)
@@ -21,6 +21,7 @@ const hit = body.split('\n').filter(l => l.includes('详情资料加载失败') 
 await page.screenshot({ path: 'shots/admin-1339/jk-detail2.png' })
 console.log(JSON.stringify({ n, titles, clicked, net: net.slice(-6), hit }))
 await browser.close()
+
 
 
 

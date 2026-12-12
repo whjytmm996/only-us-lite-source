@@ -1095,6 +1095,31 @@ input:focus-visible {
   text-overflow: ellipsis;
 }
 
+.player-stall-toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding-right: 6px;
+  white-space: normal;
+}
+
+.player-stall-toast button {
+  flex: none;
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 196, 120, 0.45);
+  border-radius: 999px;
+  color: #1b1310;
+  background: #ffc478;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.player-stall-toast button:active {
+  transform: scale(0.97);
+}
+
 .player-source-label {
   position: absolute;
   top: 12px;
@@ -6096,6 +6121,61 @@ a {
 .cms-field select:focus {
   border-color: rgba(139, 124, 255, 0.7);
   box-shadow: 0 0 0 3px rgba(139, 124, 255, 0.12);
+}
+
+.cms-line-field {
+  grid-column: 1 / -1;
+}
+
+.cms-line-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.cms-line-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  color: #e9edf5;
+  background: rgba(0, 0, 0, 0.22);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.cms-line-chip strong {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cms-line-chip em {
+  color: var(--muted-2);
+  font-size: 10.5px;
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.cms-line-chip.is-fast em {
+  color: #7ee2a8;
+}
+
+.cms-line-chip.is-active {
+  border-color: rgba(139, 124, 255, 0.72);
+  background: rgba(139, 124, 255, 0.16);
+}
+
+.cms-line-chip.is-active em {
+  color: #cfc6ff;
+}
+
+.cms-line-chip:active {
+  transform: scale(0.98);
 }
 
 .cms-play-go {
