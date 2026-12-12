@@ -25,4 +25,26 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {})
   })
+
+  // 新代际的 SW 接管后，页面手里还是旧 index.html：它引用的旧 hash 资产在新部署里已经不存在，
+  // 表现就是「白屏 / 点了没反应，清缓存才好」。接管即自动刷新一次，每个会话只来一次。
+  // 首次访问没有旧 SW（controller 为空），接管时不需要刷；只有「旧壳被新 SW 换掉」才刷。
+  const hadController = Boolean(navigator.serviceWorker.controller)
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return
+    if (sessionStorage.getItem('onlyus.swReloaded') === '1') return
+    // 正在放片就别打断；等这一轮播完或用户下次打开再刷。
+    const video = document.querySelector('video')
+    if (video && !video.paused) return
+    sessionStorage.setItem('onlyus.swReloaded', '1')
+    window.location.reload()
+  })
+
+  // 兜底：分包加载 404（旧壳引用了新部署里没有的 hash）时也一样刷新一次。
+  window.addEventListener('vite:preloadError', (event) => {
+    if (sessionStorage.getItem('onlyus.swReloaded') === '1') return
+    event.preventDefault()
+    sessionStorage.setItem('onlyus.swReloaded', '1')
+    window.location.reload()
+  })
 }
