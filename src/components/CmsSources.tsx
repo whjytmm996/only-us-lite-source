@@ -22,6 +22,8 @@ type Props = {
   onSaveFilm: (film: Film) => Promise<Film>
   /** 把「只有预告片」这个判断交给上层：详情页顶部的主按钮文案要跟真实内容一致。 */
   onCatalogState?: (state: { trailerOnly: boolean }) => void
+  /** 详情页顶部那颗大按钮要能一键顶到这颗真按钮上，别再让人滚下去点第二次。 */
+  goButtonRef?: React.RefObject<HTMLButtonElement | null>
 }
 
 function matchLabel(film: CmsFilm, title: string): string {
@@ -30,7 +32,7 @@ function matchLabel(film: CmsFilm, title: string): string {
 }
 
 /** 详情页里自动加载的在线播放源：进来就查，选好集数点一下就能看。 */
-export function CmsSources({ title, year, onPlay, onSaveFilm, onCatalogState }: Props) {
+export function CmsSources({ title, year, onPlay, onSaveFilm, onCatalogState, goButtonRef }: Props) {
   const cacheKey = cmsCacheKey(title, year)
   const [loading, setLoading] = useState(!getCachedCmsSearch(cacheKey))
   const [error, setError] = useState('')
@@ -243,6 +245,7 @@ export function CmsSources({ title, year, onPlay, onSaveFilm, onCatalogState }: 
               </label>
             )}
             <button
+              ref={goButtonRef}
               className="primary catalog-source-submit cms-play-go"
               type="button"
               disabled={busy || !playable}

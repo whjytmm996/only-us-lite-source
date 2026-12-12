@@ -438,6 +438,9 @@ function CatalogDetailPanel({
   const primarySource =
     (rememberedLine ? sortedLocal.find(source => source.id === rememberedLine) : undefined) ?? sortedLocal[0]
   const sourceAnchorRef = useRef<HTMLDivElement>(null)
+  // 顶部大按钮和片源区那颗真按钮之间只隔一次点击：没有本地片源时直接顶上真按钮，
+  // 别再让用户「点一下 → 页面滚一下 → 再点一次」。
+  const cmsGoRef = useRef<HTMLButtonElement | null>(null)
   const jumpToSources = () => sourceAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   // 固定引用，CmsSources 的同步 effect 才不会每次渲染都重跑。
   const handleCatalogState = useCallback((next: { trailerOnly: boolean }) => {
@@ -477,7 +480,20 @@ function CatalogDetailPanel({
             <button
               className="dt-play"
               type="button"
-              onClick={() => (primarySource ? play(primarySource) : jumpToSources())}
+              onClick={() => {
+                if (primarySource) {
+                  play(primarySource)
+                  return
+                }
+                // 在线片源已经在下面备好了：一次点击直接开局。
+                const go = cmsGoRef.current
+                if (go && !go.disabled) {
+                  go.click()
+                  return
+                }
+                // 源还在路上或这条线路没地址：滚下去，让人看见「正在打开 / 暂无片源」的真实状态。
+                jumpToSources()
+              }}
             >
               <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
                 <path d="M7.6 4.6 19.4 12 7.6 19.4z" fill="currentColor" />
@@ -497,6 +513,7 @@ function CatalogDetailPanel({
             onPlay={onPlay}
             onSaveFilm={onSaveFilm}
             onCatalogState={handleCatalogState}
+            goButtonRef={cmsGoRef}
           />
 
           {localSources.length > 0 && (
