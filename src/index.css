@@ -12391,3 +12391,44 @@ details.settings-fold {
     animation: none;
   }
 }
+
+/* ==========================================================================
+   手机横屏：屏幕只有 390 高，右侧信息栏必须让位给画面。
+   原来 844 宽会命中 641px 的桌面两栏规则，画面只剩 524 宽，等于看了一半屏幕。
+   ========================================================================== */
+@media (orientation: landscape) and (max-height: 520px) {
+  .room-page {
+    padding-top: 0;
+  }
+
+  .room-page .room-stage {
+    height: 100dvh;
+    height: 100vh;
+  }
+
+  .room-page .room-side {
+    display: none;
+  }
+
+  .room-page .room-stage-main .player-shell,
+  .room-page .room-stage-main .player-shell.is-empty {
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    aspect-ratio: auto;
+  }
+
+  .room-page .player-video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .room-page .room-bar {
+    padding: 8px 12px 14px;
+  }
+
+  .room-page .room-bar .room-code {
+    font-size: 15px;
+  }
+}
