@@ -32,7 +32,23 @@ export function clearAdminToken(): void {
   }
 }
 
-export type AdminSource = { id: string; name: string; api: string; enabled: number; sort: number; updated_at: number }
+export type AdminSource = {
+  id: string
+  name: string
+  api: string
+  enabled: number
+  sort: number
+  updated_at: number
+  site?: string | null
+  total?: number | null
+  kind?: string | null
+  origin?: string | null
+  is_adult?: number | null
+  last_ok?: number | null
+  last_ms?: number | null
+  last_checked?: number | null
+  fail_count?: number | null
+}
 export type AdminConfig = Record<string, string>
 export type AdminOverview = {
   ok: boolean
@@ -70,6 +86,9 @@ export type AuditReport = {
 export type SourceTestResult = { ok: boolean; count: number; ms: number; error?: string }
 export type SourceProbeRow = SourceTestResult & { id: string; name: string }
 export type ProbeAllResult = { testedAt: number; rows: SourceProbeRow[] }
+export type SourceCheckRow = SourceProbeRow & { enabled: number; site?: string | null; total?: number | null }
+export type SourceCheckResult = { testedAt: number; rows: SourceCheckRow[]; disabled: number; pending: number }
+export type SourceImportResult = { added: number; updated: number; skipped: number; total: number; errors: string[] }
 export type HealthInfo = {
   ok: boolean
   tmdbConfigured: boolean
@@ -118,6 +137,8 @@ export const adminApi = {
   deleteSource: (id: string) => call<{ deleted: string }>(`/sources/${id}`, 'DELETE'),
   testSource: (payload: { id?: string; api?: string; name?: string }) => call<SourceTestResult>('/sources/test', 'POST', payload),
   testAllSources: () => call<ProbeAllResult>('/sources/test-all', 'POST', {}),
+  importSources: (items: unknown[]) => call<SourceImportResult>('/sources/import', 'POST', { items }),
+  checkSources: () => call<SourceCheckResult>('/sources/check', 'POST', {}),
   getConfig: () => call<{ config: AdminConfig }>('/config', 'GET'),
   setConfig: (key: string, value: string) => call<{ config: AdminConfig }>('/config', 'PUT', { key, value }),
   listBlocked: () => call<{ blocked: BlockRow[] }>('/blocklist', 'GET'),

@@ -78,7 +78,21 @@ function db(env: AdminEnv): RoomDatabase {
   return env.ROOM_DB
 }
 
-type SourceRow = CmsSourceConfig & { enabled: number; sort: number; updated_at: number }
+type SourceRow = CmsSourceConfig & {
+  enabled: number
+  sort: number
+  updated_at: number
+  /** 批量导入带过来的元信息，老库没有这些列时全靠下面 listSources 的兜底 */
+  site?: string | null
+  total?: number | null
+  kind?: string | null
+  origin?: string | null
+  is_adult?: number | null
+  last_ok?: number | null
+  last_ms?: number | null
+  last_checked?: number | null
+  fail_count?: number | null
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -127,8 +141,156 @@ function validId(value: unknown): string {
 }
 
 async function listSources(env: AdminEnv): Promise<SourceRow[]> {
-  const { results } = await db(env).prepare('SELECT id, name, api, enabled, sort, updated_at FROM cms_sources ORDER BY sort, id').all<SourceRow>()
-  return results ?? []
+  // 用 SELECT * 而不是列清单：批量导入的扩展列是后加的，老库/没跑迁移时也不能整页 500。
+  const { results } = await db(env).prepare('SELECT * FROM cms_sources ORDER BY sort, id').all<SourceRow>()
+  return (results ?? []).map(row => ({
+    ...row,
+    enabled: Number(row.enabled) === 1 ? 1 : 0,
+    sort: Number(row.sort) || 0,
+    is_adult: Number(row.is_adult) || 0,
+    fail_count: Number(row.fail_count) || 0,
+  }))
+}
+
+/** 批量导入：按 api 去重（忽略结尾斜杠差异），已有源只更新元信息，不动它的启用状态。 */
+async function importSources(
+  env: AdminEnv,
+  body: Record<string, unknown>,
+): Promise<{ added: number; updated: number; skipped: number; total: number; errors: string[] }> {
+  const raw = body.items
+  if (!Array.isArray(raw)) throw new AdminError('items 必须是数组', 400, 'invalid_items')
+  if (raw.length === 0) throw new AdminError('没有可导入的源站', 400, 'empty_items')
+  if (raw.length > 300) throw new AdminError('单次最多导入 300 条，分批来', 400, 'too_many_items')
+
+  const database = db(env)
+  const existing = await database.prepare('SELECT id, api FROM cms_sources').all<{ id: string; api: string }>()
+  const byApi = new Map<string, string>()
+  const norm = (value: string) => value.trim().replace(/\/+$/, '').toLowerCase()
+  for (const row of existing.results ?? []) byApi.set(norm(row.api), row.id)
+
+  const head = await database.prepare('SELECT MAX(sort) AS m FROM cms_sources').first<{ m: number | null }>()
+  let nextSort = Number(head?.m ?? -1) + 1
+  const now = Date.now()
+  const errors: string[] = []
+  const statements: D1PreparedStatement[] = []
+  let added = 0
+  let updated = 0
+  let skipped = 0
+
+  raw.forEach((entry, index) => {
+    if (!isRecord(entry)) {
+      skipped += 1
+      errors.push(`第 ${index + 1} 条不是对象`)
+      return
+    }
+    let name: string
+    let api: string
+    try {
+      name = str(entry.name, '名称', 40)
+      api = validApi(entry.api)
+    } catch (error) {
+      skipped += 1
+      errors.push(`第 ${index + 1} 条：${error instanceof Error ? error.message : '字段不合法'}`)
+      return
+    }
+    const site = typeof entry.site === 'string' ? entry.site.trim().slice(0, 200) : null
+    const total = Number.isFinite(Number(entry.total)) ? Math.max(0, Math.round(Number(entry.total))) : null
+    const ms = Number.isFinite(Number(entry.ms)) ? Math.max(0, Math.round(Number(entry.ms))) : null
+    const kind = typeof entry.kind === 'string' ? entry.kind.trim().slice(0, 20) : null
+    const origin = typeof entry.source === 'string' ? entry.source.trim().slice(0, 40) : null
+    const isAdult =
+      typeof entry.isAdult === 'boolean' ? (entry.isAdult ? 1 : 0) : entry.isAdult === 1 || entry.isAdult === 0 ? entry.isAdult : null
+    const hitId = byApi.get(norm(api))
+    if (hitId) {
+      updated += 1
+      statements.push(
+        database
+          .prepare(
+            `UPDATE cms_sources SET name = ?, site = COALESCE(?, site), total = COALESCE(?, total),
+               kind = COALESCE(?, kind), origin = COALESCE(?, origin), is_adult = COALESCE(?, is_adult),
+               last_ms = COALESCE(?, last_ms), updated_at = ? WHERE id = ?`,
+          )
+          .bind(name, site, total, kind, origin, isAdult, ms, now, hitId),
+      )
+      return
+    }
+    const id = `s${now.toString(36)}${index.toString(36)}${Math.random().toString(36).slice(2, 5)}`
+    byApi.set(norm(api), id)
+    added += 1
+    statements.push(
+      database
+        .prepare(
+          `INSERT INTO cms_sources (id, name, api, enabled, sort, updated_at, site, total, kind, origin, is_adult, last_ms)
+           VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(id, name, api, nextSort++, now, site, total, kind, origin, isAdult ?? 0, ms),
+    )
+  })
+
+  for (let index = 0; index < statements.length; index += 40) {
+    await database.batch(statements.slice(index, index + 40))
+  }
+  const count = await database.prepare('SELECT COUNT(*) AS n FROM cms_sources').first<{ n: number }>()
+  return { added, updated, skipped, total: Number(count?.n ?? 0), errors: errors.slice(0, 8) }
+}
+
+export type SourceCheckRow = SourceProbeRow & { enabled: number; lastMs?: number | null; site?: string | null; total?: number | null }
+
+/**
+ * 批量体检 + 自动整理：全部源（含已停用）逐个探测，超时/不通的自动停用，
+ * 通的按实测耗时从小到大重排 sort，慢的/挂的自动沉下去。结果同时写 cms_probe_log。
+ */
+async function checkAllSources(env: AdminEnv): Promise<{ testedAt: number; rows: SourceCheckRow[]; disabled: number; pending: number }> {
+  const sources = await listSources(env)
+  const database = db(env)
+  const started = Date.now()
+  const results: SourceCheckRow[] = []
+  const queue = [...sources]
+  const workers = Array.from({ length: Math.min(10, queue.length) }, async () => {
+    for (;;) {
+      // 单次请求最多占用 ~22s：源太多就只测前面一批，剩下的下次再点，避免请求被平台掐死。
+      if (Date.now() - started > 22_000) return
+      const source = queue.shift()
+      if (!source) return
+      // 后台探测给 6s，比搜索链路的 3.5s 宽松：慢站不该被一次测速判死。
+      const probe = await probeCmsSource({ id: source.id, name: source.name, api: source.api }, '电影', 6000)
+      results.push({
+        id: source.id,
+        name: source.name,
+        ok: probe.ok,
+        count: probe.count,
+        ms: probe.ms,
+        error: probe.error,
+        // 连续两次失败才真正停用：单次抖动/本地网络抽风不该把整张源表清空。
+        enabled: probe.ok ? 1 : (source.fail_count ?? 0) + 1 >= 2 ? 0 : 1,
+        site: source.site ?? null,
+        total: source.total ?? null,
+      })
+    }
+  })
+  await Promise.all(workers)
+
+  // 在线按耗时升序；失败的按「还留着启用」优先、名字其次，统一压到最后。
+  const online = results.filter(row => row.ok).sort((a, b) => a.ms - b.ms)
+  const offline = results
+    .filter(row => !row.ok)
+    .sort((a, b) => (b.enabled - a.enabled) || a.name.localeCompare(b.name, 'zh-Hans-CN'))
+  const ordered = [...online, ...offline]
+
+  const statements: D1PreparedStatement[] = ordered.map((row, index) =>
+    database
+      .prepare(
+        `UPDATE cms_sources SET enabled = ?, sort = ?, last_ok = ?, last_ms = ?, last_checked = ?,
+           fail_count = CASE WHEN ? = 1 THEN 0 ELSE fail_count + 1 END, updated_at = ? WHERE id = ?`,
+      )
+      .bind(row.enabled, index, row.ok ? started : 0, row.ms, started, row.ok ? 1 : 0, started, row.id),
+  )
+  for (let index = 0; index < statements.length; index += 40) {
+    await database.batch(statements.slice(index, index + 40))
+  }
+  void logProbes(env, ordered)
+
+  return { testedAt: started, rows: ordered, disabled: ordered.filter(row => row.enabled === 0).length, pending: sources.length - ordered.length }
 }
 
 async function addSource(env: AdminEnv, body: Record<string, unknown>): Promise<SourceRow> {
@@ -428,6 +590,8 @@ export async function handleAdmin(request: Request, env: AdminEnv, path: string)
   if (sub === '/overview' && method === 'GET') return { status: 200, body: await overview(env) }
   if (sub === '/sources' && method === 'GET') return { status: 200, body: { sources: await listSources(env) } }
   if (sub === '/sources' && method === 'POST') return { status: 201, body: await addSource(env, await readBody(request)) }
+  if (sub === '/sources/import' && method === 'POST') return { status: 200, body: await importSources(env, await readBody(request)) }
+  if (sub === '/sources/check' && method === 'POST') return { status: 200, body: await checkAllSources(env) }
   if (sub === '/sources/test' && method === 'POST') {
     const result = await testSource(env, await readBody(request))
     void logProbes(env, [{ id: 'test', name: '测试', ...result }])

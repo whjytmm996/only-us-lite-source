@@ -6727,6 +6727,91 @@ body::before {
 
 /* ===== v11：后台片源测速——绿光可用、黄灯偏慢、红灯不可用，一键全测 + 排序上移 ===== */
 
+.admin-bulk {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.admin-bulk textarea {
+  width: 100%;
+  min-height: 108px;
+  resize: vertical;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.35);
+  color: #f5f5f7;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.admin-bulk textarea::placeholder {
+  color: rgba(245, 245, 247, 0.35);
+}
+
+.admin-bulk-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.admin-bulk-foot button {
+  height: 34px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: #fff;
+  color: #0b0c12;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.admin-bulk-foot button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.admin-bulk-foot button.admin-ghost {
+  background: rgba(255, 255, 255, 0.1);
+  color: #f5f5f7;
+}
+
+.admin-bulk-foot span {
+  font-size: 12px;
+  color: rgba(245, 245, 247, 0.5);
+}
+
+.admin-offline-group {
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.admin-offline-group summary {
+  padding: 4px 0;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(245, 245, 247, 0.72);
+}
+
+.admin-offline-group summary:hover {
+  color: #f5f5f7;
+}
+
+.admin-offline-group .admin-sources {
+  margin-top: 12px;
+}
+
 .admin-probe-bar {
   display: flex;
   flex-wrap: wrap;

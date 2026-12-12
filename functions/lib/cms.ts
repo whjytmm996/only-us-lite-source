@@ -51,13 +51,14 @@ export async function loadSources(env: RoomEnv): Promise<CmsSourceConfig[]> {
   return CMS_SOURCES
 }
 
-/** 后台连通性测试：复用 fetchSource 探一次，返回真实耗时与条数。 */
+/** 后台连通性测试：复用 fetchSource 探一次，返回真实耗时与条数。后台可放宽超时，避免慢站被误杀。 */
 export async function probeCmsSource(
   source: CmsSourceConfig,
   query = '电影',
+  timeoutMs = SOURCE_TIMEOUT_MS,
 ): Promise<{ ok: boolean; count: number; ms: number; error?: string }> {
   const start = Date.now()
-  const { status } = await fetchSource(source, query)
+  const { status } = await fetchSource(source, query, timeoutMs)
   return { ok: status.ok, count: status.count, ms: Date.now() - start, error: status.error }
 }
 
@@ -134,6 +135,7 @@ export function parsePlayUrl(source: CmsSourceConfig, playFrom: unknown, playUrl
 async function fetchSource(
   source: CmsSourceConfig,
   query: string,
+  timeoutMs = SOURCE_TIMEOUT_MS,
 ): Promise<{ status: CmsSourceStatus; vods: RawVod[] }> {
   const api = new URL(source.api)
   api.searchParams.set('ac', 'detail')
@@ -142,7 +144,7 @@ async function fetchSource(
   try {
     const response = await fetch(api.toString(), {
       headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' },
-      signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     })
     if (!response.ok) {
       return { status: { id: source.id, name: source.name, ok: false, count: 0, error: `HTTP ${response.status}` }, vods: [] }
@@ -153,7 +155,7 @@ async function fetchSource(
   } catch (error) {
     const reason =
       error instanceof Error && error.name === 'TimeoutError'
-        ? `${SOURCE_TIMEOUT_MS / 1000} 秒超时`
+        ? `${Math.round(timeoutMs / 100) / 10} 秒超时`
         : error instanceof Error
           ? error.message
           : '请求失败'
