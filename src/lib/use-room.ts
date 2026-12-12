@@ -344,6 +344,11 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
         // 同一发送端的重放才按 seq 去重；两个发送端各有一条心跳链，seq 不能互相比。
         if (next.by && next.by === current.by && next.seq <= current.seq) return
       } else {
+        // 同一个发送端（含自己）的回放/旧快照一律按 seq 丢掉，先于下面的分叉兜底判。
+        // 单人房里 lastRemoteAt 永远是 0，stalled 恒为真，原来所有排序保护都被跳过：
+        // 轮询带回来的旧 paused=true 会把刚点下去的播放立刻按回去（电脑端点播放没反应）。
+        const sameActor = (next.by || '') === (current.by || '')
+        if (sameActor && next.seq <= current.seq) return
         // 链路的逃生阀：超过 8 秒没收到过对端任何状态，说明两边 clock 已经分叉
         // （对端没收到过我的，我也没有它的）。这时候再按 Lamport 丢弃，人就被卡死了。
         const stalled = Date.now() - lastRemoteAt > 8_000
