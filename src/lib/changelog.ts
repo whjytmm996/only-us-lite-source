@@ -11,6 +11,14 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.3.33',
+    date: '2026-12-12',
+    items: [
+      '切后台回来不再停在原地：手机切微信、来电打断后回到页面，会自动对齐到对方当前进度接着放',
+      '两边都会报进度了：以前只有上次操作的那一端在报，它被系统停住时两边就一起停摆',
+    ],
+  },
+  {
     version: '1.3.26',
     date: '2026-12-10',
     items: [

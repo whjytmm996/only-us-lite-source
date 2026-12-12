@@ -327,21 +327,32 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
       const current = stateRef.current
       // 第一次同步必须接受 tick，否则晚加入的人会停在空房间，看不到对方正在播放的片。
       const initialSync = !current.url
-      // tick 不能在“对方已经暂停”的状态上把播放恢复起来。
-      if (next.event === 'tick' && !initialSync && (current.paused || next.paused)) return
-      // 链路的逃生阀：超过 8 秒没收到过对端任何状态，说明两边 clock 已经分叉
-      // （对端没收到过我的，我也没有它的）。这时候再按 Lamport 丢弃，人就被卡死了。
-      const stalled = Date.now() - lastRemoteAt > 8_000
-      // Lamport clock + actorId 全序；clock 相同才由 actorId 字典序决定，seq 只处理同一 actor 的重放。
-      if (!stalled && next.clock !== current.clock) {
-        if (next.clock < current.clock) return
-      } else if (!stalled) {
-        const nextActor = next.by || ''
-        const currentActor = current.by || ''
-        if (nextActor !== currentActor) {
-          if (nextActor < currentActor) return
-        } else if (next.seq <= current.seq) {
-          return
+      const isTick = next.event === 'tick'
+      if (isTick && !initialSync) {
+        // tick 只是「我现在放到第几秒」的心跳，不承载播放/暂停意图，所以不参与 actor 字典序全序：
+        // 按 actor 比大小会把其中一端的整条心跳饿死（谁 id 小谁永远被丢），两端就再也对不齐。
+        if (current.paused || next.paused) return
+        // 旧心跳不能把画面往回拽：链路积压 20 秒以上、或时间戳比手上这份还旧，一律丢。
+        if (Date.now() - Number(next.ts || 0) > 20_000) return
+        if (Number(next.clock) < Number(current.clock)) return
+        if (Number(next.ts || 0) < Number(current.ts || 0) - 500) return
+        // 同一发送端的重放才按 seq 去重；两个发送端各有一条心跳链，seq 不能互相比。
+        if (next.by && next.by === current.by && next.seq <= current.seq) return
+      } else {
+        // 链路的逃生阀：超过 8 秒没收到过对端任何状态，说明两边 clock 已经分叉
+        // （对端没收到过我的，我也没有它的）。这时候再按 Lamport 丢弃，人就被卡死了。
+        const stalled = Date.now() - lastRemoteAt > 8_000
+        // Lamport clock + actorId 全序；clock 相同才由 actorId 字典序决定，seq 只处理同一 actor 的重放。
+        if (!stalled && next.clock !== current.clock) {
+          if (next.clock < current.clock) return
+        } else if (!stalled) {
+          const nextActor = next.by || ''
+          const currentActor = current.by || ''
+          if (nextActor !== currentActor) {
+            if (nextActor < currentActor) return
+          } else if (next.seq <= current.seq) {
+            return
+          }
         }
       }
       if (next.by && next.by !== clientId) lastRemoteAt = Date.now()

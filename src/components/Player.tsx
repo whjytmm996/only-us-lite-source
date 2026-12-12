@@ -350,6 +350,11 @@ export function Player({
   const lastSeqRef = useRef(0)
   const lastRemoteActorRef = useRef('')
   const lastTimeUiRef = useRef(0)
+  // 最新房间状态快照：visibilitychange 只挂一次监听，闭包里的 state 会陈旧成「进后台那一刻」。
+  const liveStateRef = useRef(state)
+  // 本机这次暂停是不是用户自己按的。切后台 / 来电 / 系统中断是被浏览器停的，不算用户意图，
+  // 只有区分开，才能做到「被动停了自己追上，主动停了别被拽起来」。
+  const userPausedRef = useRef(false)
   const loadTokenRef = useRef(0)
   const retryCountRef = useRef(0)
   const retryTimerRef = useRef<number | null>(null)
@@ -364,6 +369,10 @@ export function Player({
   const onLocalSourceChangeRef = useRef(onLocalSourceChange)
   const onPresenceRef = useRef(onPresence)
   const onReactionRef = useRef(onReaction)
+
+  useEffect(() => {
+    liveStateRef.current = state
+  })
 
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
@@ -843,17 +852,23 @@ export function Player({
   }
   loadSourceRef.current = loadSource
 
-  // 当前状态由谁发起，谁就当“时钟主”：每 4 秒发一次进度心跳；
-  // 对端只在偏差超过 0.6 秒时校准，避免频繁跳动。
+  // 只要本机在放，就每 4 秒发一次进度心跳。
+  // 早先只有「上一次状态的发起方」才许发心跳：发起方一旦被切后台停住，两边就都没人报了，
+  // 画面会永远停在原地。现在两端都可能报，靠「落后太多就不报」避免两边互相拽。
   useEffect(() => {
-    if (!state.url || state.paused || !selfPeerId || state.by !== selfPeerId) return
+    if (!state.url || state.paused || !selfPeerId) return
     const timer = window.setInterval(() => {
       const video = videoRef.current
       if (!video || video.paused || !Number.isFinite(video.duration)) return
+      // 自己落后超过 3 秒说明正在追帧，先别拿自己的位置去纠正对方（弱网端来回拉扯的根源）。
+      const live = liveStateRef.current
+      const age = Math.max(0, Date.now() - Number(live.ts || Date.now())) / 1000
+      const expected = Number(live.time || 0) + age * (Number(live.playbackRate) || 1)
+      if (Math.abs(video.currentTime - expected) > 3) return
       onEventRef.current('tick', video.currentTime, false)
     }, 4000)
     return () => window.clearInterval(timer)
-  }, [state.url, state.paused, state.by, selfPeerId])
+  }, [state.url, state.paused, selfPeerId])
 
   const emit = (event: SyncEvent, time: number, paused: boolean, force = false, playbackRate?: number) => {
     // force=true 用于用户显式操作（播放/暂停/拖进度/切源/倍速）：
@@ -868,6 +883,7 @@ export function Player({
     const video = videoRef.current
     if (!video) return
     pendingPlayRef.current = false
+    userPausedRef.current = false
     void video
       .play()
       .then(() => {
@@ -1163,8 +1179,35 @@ export function Player({
     if (playing && state.url) void requestWakeLock()
     else void releaseWakeLock()
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && playing && state.url) void requestWakeLock()
-      else void releaseWakeLock()
+      if (document.visibilityState === 'visible') {
+        if (playing && state.url) void requestWakeLock()
+        // 切回前台：浏览器在后台把视频停了，对方还在往前走。
+        // 不补这一下，画面会永远停在进后台那一秒 —— tick 只在「本机在播」时才校正进度。
+        const video = videoRef.current
+        const live = liveStateRef.current
+        if (
+          video &&
+          live.url &&
+          !live.paused &&
+          !userPausedRef.current &&
+          video.paused &&
+          video.readyState >= 1 &&
+          Number.isFinite(video.duration)
+        ) {
+          const rate = Number(live.playbackRate) || 1
+          const age = Math.max(0, Date.now() - Number(live.ts || Date.now())) / 1000
+          const drift = Math.min(Math.max(0, live.time + age * rate), video.duration)
+          if (Math.abs(video.currentTime - drift) > 0.6) {
+            video.currentTime = drift
+            setCurrentTime(drift)
+          }
+          // 刚 seek 完先压住对端在途的旧 tick，免得被拽回后台前的位置。
+          localIntentUntilRef.current = Date.now() + 800
+          void video.play().catch(() => setNeedsGesture(true))
+        }
+        return
+      }
+      void releaseWakeLock()
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
@@ -1326,9 +1369,25 @@ export function Player({
     if (state.event === 'tick') {
       // 本机刚主动操作过，别被对端在途的旧心跳拽回去；缓冲期结束后以对端时钟为准。
       if (Date.now() < localIntentUntilRef.current) return
-      if (!video.paused && Math.abs(video.currentTime - target) > 0.6) {
+      if (!video.paused) {
+        if (Math.abs(video.currentTime - target) > 0.6) {
+          video.currentTime = target
+          setCurrentTime(target)
+        }
+        return
+      }
+      // 本机被动暂停（切后台 / 来电 / 系统中断），对端还在放：直接追上去接着放。
+      // 三条护栏：用户自己按的暂停不抢；页面还在后台不抢（否则会在微信里自己响）；对端也停了不抢。
+      if (
+        !state.paused &&
+        !userPausedRef.current &&
+        document.visibilityState === 'visible' &&
+        Math.abs(video.currentTime - target) > 1.5
+      ) {
         video.currentTime = target
         setCurrentTime(target)
+        localIntentUntilRef.current = Date.now() + 800
+        void video.play().catch(() => setNeedsGesture(true))
       }
       return
     }
@@ -1346,6 +1405,8 @@ export function Player({
     }
 
     if (!state.paused) {
+      // 对端显式起播的优先级高于本机暂停意图：两人影院里对方按了播放，就该跟着走。
+      userPausedRef.current = false
       void video.play().catch(() => setNeedsGesture(true))
     } else {
       video.pause()
@@ -1454,6 +1515,7 @@ export function Player({
       clearCountdown()
       pendingPlayRef.current = false
       setCenterPending(false)
+      userPausedRef.current = true
       emit('pause', video.currentTime, true, true)
       return
     }
@@ -1464,6 +1526,7 @@ export function Player({
       pendingPlayRef.current = false
       setCenterPending(false)
       clearCountdown()
+      userPausedRef.current = true
       video.pause()
       emit('pause', video.currentTime, true, true)
     }
