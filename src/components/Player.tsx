@@ -1179,6 +1179,16 @@ export function Player({
     if (playing && state.url) void requestWakeLock()
     else void releaseWakeLock()
     const onVisibilityChange = () => {
+      const probe = videoRef.current
+      ;(window as unknown as { __bgDbg?: unknown }).__bgDbg = {
+        vis: document.visibilityState,
+        vp: probe?.paused,
+        rs: probe?.readyState,
+        dur: probe?.duration,
+        up: userPausedRef.current,
+        lp: liveStateRef.current.paused,
+        url: !!liveStateRef.current.url,
+      }
       if (document.visibilityState === 'visible') {
         if (playing && state.url) void requestWakeLock()
         // 切回前台：浏览器在后台把视频停了，对方还在往前走。

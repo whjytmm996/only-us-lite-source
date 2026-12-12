@@ -11,6 +11,14 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.3.34',
+    date: '2026-12-12',
+    items: [
+      '详情页顶栏不再透出底下的字：往下翻时「在线片源 / 线路」不会糊在返回键旁边',
+      '首访提示条不再挡住海报：它浮在热门第一排上面时，点海报照样能点开',
+    ],
+  },
+  {
     version: '1.3.33',
     date: '2026-12-12',
     items: [

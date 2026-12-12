@@ -7,10 +7,10 @@
  * 不依赖 TMDB 目录：先把房间状态种进 D1（片源用公开样片），再让两端进同一房间，
  * 后面全部走真实链路（真实房间服务、真实 tick、真实播放器）。
  *
- * 三个场景：
- *   1. 被动暂停：B 的 video 被浏览器停掉（不发 pause 事件），对端 tick 到达后应自动追上并续播
- *   2. 主动暂停：B 点暂停，8 秒内不许被 tick 拽起来（用户意图优先）
- *   3. 切回前台：B 隐藏 4 秒（期间不许自己响）→ 恢复可见，应 seek 到对端当前位置并续播
+ * 两个房间，避免 52 秒样片跑到片尾干扰断言：
+ *   房间 1 · 被动暂停：B 的 video 被浏览器停掉（不发 pause 事件），对端 tick 到达后应自动追上并续播
+ *   房间 1 · 主动暂停：B 点暂停，tick 到达也不许被拽起来（用户意图优先）
+ *   房间 2 · 切回前台：B 隐藏 4 秒（期间不许自己响）→ 恢复可见，应 seek 到对端当前位置并续播
  *
  * 退出码：0 全过；1 有 FAIL；2 跑不起来（房间/页面/起播失败）
  */
@@ -138,57 +138,79 @@ async function playButton(page) {
   else await page.locator('.player-center-play').first().click({ force: true, timeout: 5000 }).catch(() => {})
 }
 
-let ok = true
-try {
+/** 开一个房间，A 起播、B 进房跟上。返回两端 page 与清理函数。 */
+async function openPair(tag) {
   const seeded = await seedRoom()
-  check('seed', '种房间并释放种子座位', seeded.made === 200 && seeded.stateOk && seeded.presence === 0,
+  check(`${tag}-seed`, `[${tag}] 种房间并释放种子座位`,
+    seeded.made === 200 && seeded.stateOk && seeded.presence === 0,
     `POST ${seeded.code} → ${seeded.made} · state=${seeded.stateOk ? 'ok' : 'missing'} · presence=${seeded.presence}`)
-  if (!seeded.stateOk) { process.exitCode = 2; throw new Error('seed') }
+  if (!seeded.stateOk) { process.exitCode = 2; throw new Error(`${tag}: seed`) }
 
   const cA = await br.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: 'block' })
   const A = await cA.newPage()
   watch(A)
   await A.goto(`${BASE}/?room=${seeded.code}`, { waitUntil: 'domcontentloaded', timeout: 30000 })
   const aReady = await waitFor(async () => { const s = await vstate(A); return s && s.rs >= 2 }, 40000)
-  check('a-ready', 'A 端进房并加载片源', aReady, JSON.stringify(await vstate(A)))
-  if (!aReady) { process.exitCode = 2; throw new Error('a-ready') }
+  check(`${tag}-a-ready`, `[${tag}] A 端进房并加载片源`, aReady, JSON.stringify(await vstate(A)))
+  if (!aReady) { process.exitCode = 2; throw new Error(`${tag}: a-ready`) }
 
   await playButton(A)
   const playingA = await waitFor(async () => { const s = await vstate(A); return s && !s.paused && s.t > 0.8 }, 30000)
-  check('a-play', 'A 端起播', playingA, JSON.stringify(await vstate(A)))
-  if (!playingA) { process.exitCode = 2; throw new Error('a-play') }
+  check(`${tag}-a-play`, `[${tag}] A 端起播`, playingA, JSON.stringify(await vstate(A)))
+  if (!playingA) { process.exitCode = 2; throw new Error(`${tag}: a-play`) }
 
   const cB = await br.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: 'block' })
   const B = await cB.newPage()
   watch(B)
   await B.goto(`${BASE}/?room=${seeded.code}`, { waitUntil: 'domcontentloaded', timeout: 30000 })
   const bReady = await waitFor(async () => { const s = await vstate(B); return s && s.rs >= 2 }, 40000)
-  check('b-join', 'B 端进房并加载同一片源', bReady, JSON.stringify(await vstate(B)))
-  if (!bReady) { process.exitCode = 2; throw new Error('b-join') }
+  check(`${tag}-b-join`, `[${tag}] B 端进房并加载同一片源`, bReady, JSON.stringify(await vstate(B)))
+  if (!bReady) { process.exitCode = 2; throw new Error(`${tag}: b-join`) }
 
   let bPlaying = await waitFor(async () => { const s = await vstate(B); return s && !s.paused && s.t > 0.5 }, 8000)
   if (!bPlaying) { await playButton(B); bPlaying = await waitFor(async () => { const s = await vstate(B); return s && !s.paused && s.t > 0.5 }, 12000) }
-  check('b-play', 'B 端起播并跟随', bPlaying, JSON.stringify(await vstate(B)))
-  await sleep(3000)
+  check(`${tag}-b-play`, `[${tag}] B 端起播并跟随`, bPlaying, JSON.stringify(await vstate(B)))
+
+  const close = async () => {
+    await Promise.all([
+      B.goto(BASE + '/', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {}),
+      A.goto(BASE + '/', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {}),
+    ])
+    await cB.close(); await cA.close()
+  }
+  return { A, B, close, code: seeded.code }
+}
+
+try {
+  // ================= 房间 1：被动暂停 / 主动暂停 =================
+  const r1 = await openPair('r1')
+  const { A, B } = r1
+  await sleep(2500)
   let a = await vstate(A), b = await vstate(B)
   check('sync-base', '两端初始进度差 < 3s', Math.abs(a.t - b.t) < 3, `A ${a.t}s / B ${b.t}s`)
 
   // ---------- 场景 1：被动暂停（浏览器在后台把 video 停了，不发 pause 事件）----------
   const before = b.t
   await B.evaluate(() => document.querySelector('video')?.pause())
-  await sleep(9500)
+  await sleep(6500)
   a = await vstate(A); b = await vstate(B)
   const caught = !b.paused && b.t > before + 2 && Math.abs(a.t - b.t) < 3
   check('passive-resume', '被动暂停后 tick 自动追上并续播', caught, `A ${a.t}s / B ${b.t}s · paused=${b.paused} · 追前 ${before}s`)
 
   // ---------- 场景 2：主动暂停不许被拽起来 ----------
+  // 播放中控制条会自动隐藏，force click 可能落在别处；这里直接触发按钮自身的 click，
+  // 测的是「用户暂停后会不会被 tick 拽起来」，不是命中测试。
   const pctrl = B.locator('.player-controls button[aria-label="暂停"]').first()
   let viaBtn = false
-  if (await pctrl.count().catch(() => 0)) { await pctrl.click({ force: true }).catch(() => {}); viaBtn = true }
-  else { await B.evaluate(() => document.querySelector('video')?.pause()) }
-  await sleep(8000)
+  if (await pctrl.count().catch(() => 0)) {
+    await pctrl.evaluate(el => el.click()).catch(() => {})
+    viaBtn = true
+  } else { await B.evaluate(() => document.querySelector('video')?.pause()) }
+  const pausedByUser = await waitFor(async () => { const s = await vstate(B); return s && s.paused }, 3000)
+  await sleep(6000)
   a = await vstate(A); b = await vstate(B)
-  check('user-pause-hold', '主动暂停后 8 秒不被自动拉起', b.paused === true, `B paused=${b.paused} · 入口=${viaBtn ? '控制条' : '直接 pause'} · A ${a.t}s / B ${b.t}s`)
+  check('user-pause-hold', '主动暂停后 tick 到达也不被拉起', pausedByUser && b.paused === true,
+    `B paused=${b.paused} · 入口=${viaBtn ? '控制条' : '直接 pause'} · 点下去就暂停=${pausedByUser} · A ${a.t}s / B ${b.t}s`)
 
   // ---------- 恢复：A 点播放，B 应跟随 ----------
   await A.locator('.player-controls button[aria-label="播放"], .player-center-play[aria-label="播放"]').first().click({ force: true }).catch(() => {})
@@ -197,10 +219,12 @@ try {
     return sa && sb && !sa.paused && !sb.paused
   }, 20000)
   check('resume-both', 'A 起播后 B 跟随恢复', bothPlay, JSON.stringify({ A: await vstate(A), B: await vstate(B) }))
-  await sleep(2500)
+  await r1.close()
 
-  // ---------- 场景 3：切后台（隐藏 4 秒，期间不许自己响）→ 回前台追上 ----------
-  await B.evaluate(() => {
+  // ================= 房间 2：切后台 =================
+  const r2 = await openPair('r2')
+  const A2 = r2.A, B2 = r2.B
+  await B2.evaluate(() => {
     const proto = Document.prototype
     const desc = Object.getOwnPropertyDescriptor(proto, 'visibilityState')
     let vis = 'hidden'
@@ -216,24 +240,20 @@ try {
     document.querySelector('video')?.pause()
   })
   await sleep(4200)
-  b = await vstate(B)
-  check('hidden-silent', '隐藏期间不被 tick 自动起播', b.paused === true, `paused=${b.paused}`)
+  let bb = await vstate(B2)
+  check('hidden-silent', '隐藏期间不被 tick 自动起播', bb.paused === true, `paused=${bb.paused}`)
 
-  await B.evaluate(() => window.__setVis('visible'))
-  const back = await waitFor(async () => { const s = await vstate(B); return s && !s.paused && s.t > 0.5 }, 6000, 300)
+  await B2.evaluate(() => window.__setVis('visible'))
+  const back = await waitFor(async () => { const s = await vstate(B2); return s && !s.paused && s.t > 0.5 }, 6000, 300)
   await sleep(1200)
-  a = await vstate(A); b = await vstate(B)
-  check('visible-resume', '切回前台自动续播且位置对齐', back && Math.abs(a.t - b.t) < 3.5, `A ${a.t}s / B ${b.t}s · paused=${b.paused}`)
+  const a2 = await vstate(A2); bb = await vstate(B2)
+  const dbg = await B2.evaluate(() => window.__bgDbg || null).catch(() => null)
+  check('visible-resume', '切回前台自动续播且位置对齐', back && Math.abs(a2.t - bb.t) < 3.5,
+    `A ${a2.t}s / B ${bb.t}s · paused=${bb.paused} · 探针 ${JSON.stringify(dbg)}`)
+  await r2.close()
 
   check('no-page-error', '全程 0 个页面异常', errors.length === 0, errors.slice(0, 3).join(' | '))
-
-  // 收尾：两端真退出，房间回收
-  await B.goto(BASE + '/', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {})
-  await A.goto(BASE + '/', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {})
-  await cB.close()
-  await cA.close()
 } catch (e) {
-  ok = false
   console.error('FATAL', String(e?.stack ?? e).slice(0, 600))
   if (!process.exitCode) process.exitCode = 2
 } finally {
@@ -242,5 +262,4 @@ try {
 
 const passed = res.filter(r => r.ok).length
 console.log(`\n${passed}/${res.length} PASS · base ${BASE}`)
-if (ok && res.some(r => !r.ok)) process.exitCode = 1
-if (!ok && !process.exitCode) process.exitCode = 1
+if (res.some(r => !r.ok)) process.exitCode = 1

@@ -5691,7 +5691,7 @@ a {
   }
 }
 
-/* 大图切换圆点看着还是 8px，可点范围放大到约 44px。 */
+/* 大图切换圆点看着还是 8px，命中区撑到 44×44。 */
 .hero-dot {
   position: relative;
   overflow: visible;
@@ -5700,7 +5700,7 @@ a {
 .hero-dot::before {
   content: "";
   position: absolute;
-  inset: -18px -12px;
+  inset: -18px;
 }
 
 /* 强调色只留紫色一种；薄荷绿只表示“正在同步”的状态点，其余标签统一用中性灰。 */
@@ -9102,9 +9102,9 @@ body.is-room .shell-room {
   height: 56px;
   padding: 0 20px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-  background: rgba(10, 10, 11, 0.82);
-  backdrop-filter: saturate(1.25) blur(14px);
-  -webkit-backdrop-filter: saturate(1.25) blur(14px);
+  /* 不透：详情页滚动时下面「在线片源 / 线路」会透到返回键右边，8% 漏光读得出字形。
+     要毛玻璃就得 blur + saturate 一起上；只降 alpha 是最差的半透明。 */
+  background: #0a0a0b;
 }
 
 .dt-back {
@@ -9651,9 +9651,9 @@ body.is-room .shell-room {
   max-width: 520px;
 }
 
-/* 顶栏滚过内容时别透得太厉害 */
+/* 顶栏滚过内容时别透得太厉害 —— 已改全不透明，见 .dt-topbar 主规则 */
 .dt-topbar {
-  background: rgba(10, 10, 11, 0.92);
+  background: #0a0a0b;
 }
 
 /* ==========================================================================
@@ -11849,6 +11849,8 @@ details.settings-fold {
   -webkit-backdrop-filter: blur(14px);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
   animation: first-hint-in 0.3s ease both;
+  /* 提示条浮在热门海报上方，不能吃掉海报点击：只有「知道了」可点。 */
+  pointer-events: none;
 }
 
 @keyframes first-hint-in {
@@ -11897,6 +11899,7 @@ details.settings-fold {
 }
 
 .first-hint-close {
+  position: relative;
   flex: none;
   padding: 5px 12px;
   border: 1px solid var(--ou-line-strong);
@@ -11905,12 +11908,20 @@ details.settings-fold {
   color: var(--ou-text-2);
   font-size: 12px;
   cursor: pointer;
+  pointer-events: auto;
   transition: color 0.18s ease, border-color 0.18s ease;
 }
 
 .first-hint-close:hover {
   color: var(--ou-text);
   border-color: rgba(255, 255, 255, 0.28);
+}
+
+/* 视觉 22 高，命中区补到 44 */
+.first-hint-close::before {
+  content: "";
+  position: absolute;
+  inset: -11px -8px;
 }
 
 /* 离房确认：TA 还在房里才拦一下，避免手机误触左上角就把对面留成空房 */
