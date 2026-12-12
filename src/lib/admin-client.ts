@@ -63,7 +63,7 @@ export type AuditReport = {
   commit?: string
   passed?: number
   total?: number
-  failed?: number
+  failed?: number | Array<{ id?: string; name?: string; detail?: string }>
   fatal?: string | null
   results?: Array<{ id?: string; name?: string; ok?: boolean; detail?: string }>
 }

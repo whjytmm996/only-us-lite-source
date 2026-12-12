@@ -73,6 +73,14 @@ function SourceLight({ grade }: { grade: ReturnType<typeof gradeOf> }) {
   )
 }
 
+/** 体检报告的 failed 在 latest.json 里是数组；空数组不能被当成「有失败」。 */
+function auditFailCount(report: AuditReport): number {
+  const failed = report.failed as unknown
+  if (Array.isArray(failed)) return failed.length
+  if (typeof failed === 'number') return failed
+  return Math.max(0, (report.total ?? 0) - (report.passed ?? 0))
+}
+
 export function AdminPanel() {
   const [phase, setPhase] = useState<'gate' | 'console'>('gate')
   const [tokenInput, setTokenInput] = useState('')
@@ -666,7 +674,7 @@ export function AdminPanel() {
             <>
               <div className="admin-stats">
                 <div className="admin-stat">
-                  <strong className={audit.report.failed ? 'admin-bad' : 'admin-ok'}>
+                  <strong className={auditFailCount(audit.report) > 0 ? 'admin-bad' : 'admin-ok'}>
                     {audit.report.passed ?? 0}/{audit.report.total ?? 0}
                   </strong>
                   <span>通过</span>
