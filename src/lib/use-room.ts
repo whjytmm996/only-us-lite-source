@@ -12,6 +12,8 @@ const POST_TIMEOUT_MS = 10_000
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim() ?? ''
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() ?? ''
 const HEARTBEAT_MS = 5_000
+// presence 超过这个时间没更新就当没这个人：D1 侧 presence 15 秒算新鲜，这里对齐。
+const PRESENCE_FRESH_MS = 15_000
 const STATE_RETRY_MS = 900
 const JOIN_RETRY_MS = 1_500
 const SOCKET_RETRY_MS = 500
@@ -210,6 +212,7 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
   const [link, setLink] = useState<LinkState>('ok')
   const [linkSince, setLinkSince] = useState(0)
   const [partnerStale, setPartnerStale] = useState(false)
+  const [partnerBuffering, setPartnerBuffering] = useState(false)
   const linkRef = useRef<LinkState>('ok')
   const retryLinkRef = useRef<(() => void) | null>(null)
 
@@ -245,6 +248,8 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
     let joinAttempts = 0
     let polling = false
     let flushing = false
+    // 房间在服务端已被回收（404）：停止轮询与心跳，只留明确提示，等用户重新进房。
+    let roomDead = false
     let stateDirty = false
     let pollTimer: number | undefined
     let heartbeatTimer: number | undefined
@@ -420,7 +425,7 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
     }
 
     const poll = async () => {
-      if (cancelled || polling) return
+      if (cancelled || polling || roomDead) return
       polling = true
       const timeout = timeoutSignal(POLL_TIMEOUT_MS)
       try {
@@ -429,7 +434,18 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
           cache: 'no-store',
           signal: timeout.signal,
         })
-        if (!response.ok) throw new Error(`房间同步服务返回 ${response.status}`)
+        if (!response.ok) {
+          // 已经进过房却拿到 404：房间在服务端没了（空闲回收 / 后台关房）。
+          // 继续 500ms 一次地打只会刷满日志和限流额度，也永远不会自己好。
+          if (response.status === 404 && joined) {
+            roomDead = true
+            joined = false
+            setStatus('error')
+            setError('房间已失效（可能过期或被关闭），返回首页重新进一次房间')
+            return
+          }
+          throw new Error(`房间同步服务返回 ${response.status}`)
+        }
         const body = (await response.json()) as RoomGet
         if (cancelled) return
         markOk()
@@ -446,7 +462,7 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
         polling = false
         // 实时通道在线时只保留 30 秒一次 D1 看门狗，防止 WebSocket 静默假死；
         // 两路都断线才切回 500ms 高频回退。
-        if (!cancelled) {
+        if (!cancelled && !roomDead) {
           requestPoll(socketConnected || realtimeConnected ? POLL_WATCHDOG_MS : POLL_MS)
         }
       }
@@ -469,6 +485,14 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
       } catch (err) {
         stateDirty = true
         failed = true
+        const failureCode = (err as { code?: string }).code
+        if (failureCode === 'room_not_found') {
+          // 房间被回收后继续重发只会一直 404。
+          roomDead = true
+          setStatus('error')
+          setError('房间已失效（可能过期或被关闭），返回首页重新进一次房间')
+          return
+        }
         if (!cancelled) setError(err instanceof Error ? err.message : '同步状态失败')
       } finally {
         flushing = false
@@ -831,7 +855,7 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
         connectSocket()
         connectRealtime()
         heartbeatTimer = window.setInterval(() => {
-          if (cancelled || !joined) return
+          if (cancelled || !joined || roomDead) return
           // 心跳不只是“证明我还活着”：presence 必须带新的 updatedAt，
           // 否则对端的 seenAt 不刷新，TA 掉线判定会误报。
           const presence = { ...currentPresenceRef.current, updatedAt: Date.now() }
@@ -840,7 +864,10 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
           sendRealtime('presence', { clientId, presence })
           void post({ presence })
             .then(() => markOk())
-            .catch(() => undefined)
+            .catch((err: { code?: string }) => {
+              // 被封 IP 时要说明白，否则页面只是「不动」，用户会怀疑是播放器坏了。
+              if (err?.code === 'ip_blocked') setError('当前网络的访问被限制，换移动网络或等解封后再试')
+            })
         }, HEARTBEAT_MS)
         if (stateDirty) void flushState()
       } catch (err) {
@@ -857,6 +884,12 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
           }
           setError('房间已满，正在确认对方是不是真的还在…')
           joinTimer = window.setTimeout(() => void join(), 2_500)
+          return
+        }
+        if (failureCode === 'ip_blocked') {
+          // 被封时所有 /api 都是 403，继续每 1.5 秒重试只会白刷。停下来把话说清楚。
+          setStatus('error')
+          setError('当前网络的访问被限制，换移动网络或等解封后再试')
           return
         }
         if (
@@ -966,6 +999,20 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
         next !== 'lost' &&
         now - (partner?.[1].seenAt ?? 0) > 25_000
       setPartnerStale(previous => (previous === stale ? previous : stale))
+      // 对端的「正在缓冲」只在真正新鲜时才算数。坑位：她切后台/被拦/断网后，D1 里最后一条
+      // buffering=true 还能活 30 秒；换个全新浏览器上下文（clientId 变了）进来，这条旧 presence
+      // 会被当成「对端」读出来，于是本机一点播放就被自己暂停。所以两道闸：
+      //   1) 本机收到它的时间 < 15s；
+      //   2) 它自己带的 updatedAt 距今 < 15s（负数=两端时钟有偏差，按新鲜算）。
+      const fresh = (presence: PeerPresence) => {
+        if (now - (presence.seenAt ?? 0) >= PRESENCE_FRESH_MS) return false
+        const age = now - Number(presence.updatedAt ?? 0)
+        return !Number.isFinite(age) || age < PRESENCE_FRESH_MS
+      }
+      const buffering = Object.entries(presenceMapRef.current).some(
+        ([id, presence]) => id !== clientId && Boolean(presence.buffering) && fresh(presence),
+      )
+      setPartnerBuffering(previous => (previous === buffering ? previous : buffering))
     }, 1_000)
 
     retryLinkRef.current = () => {
@@ -1119,9 +1166,8 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
     peerPresence,
     partnerView,
     partnerReady: Object.entries(peerPresence).some(([userId, presence]) => userId !== selfUserId && presence.ready),
-    partnerBuffering: Object.entries(peerPresence).some(
-      ([userId, presence]) => userId !== selfUserId && Boolean(presence.buffering),
-    ),
+    // 只认 15 秒内的 presence，见上面 1 秒定时器里的收敛逻辑。
+    partnerBuffering,
     partnerReaction,
     setPresence,
     push,

@@ -44,3 +44,5 @@ onlyus-library-*.json
 # audit 截图（本机实测产物，不入库）
 shots/
 
+
+audit-reports/
