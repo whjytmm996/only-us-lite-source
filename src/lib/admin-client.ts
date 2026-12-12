@@ -45,6 +45,28 @@ export type AdminOverview = {
   config: AdminConfig
 }
 export type BlockRow = { ip: string; reason: string; created_at: number; expires_at: number }
+export type AdminRoom = {
+  code: string
+  peers: number | null
+  title: string | null
+  paused: boolean | null
+  time: number | null
+  by: string | null
+  updatedAt: number
+  ageSec: number
+}
+export type ProbeLogRow = { id: number; source_id: string; ok: number; ms: number; count: number; error: string | null; at: number }
+export type ProbeStatRow = { source_id: string; runs: number; ok_runs: number; avg_ms: number; last_at: number; last_ok: number; last_error: string | null }
+export type AuditReport = {
+  at?: string
+  base?: string
+  commit?: string
+  passed?: number
+  total?: number
+  failed?: number
+  fatal?: string | null
+  results?: Array<{ id?: string; name?: string; ok?: boolean; detail?: string }>
+}
 export type SourceTestResult = { ok: boolean; count: number; ms: number; error?: string }
 export type SourceProbeRow = SourceTestResult & { id: string; name: string }
 export type ProbeAllResult = { testedAt: number; rows: SourceProbeRow[] }
@@ -101,6 +123,11 @@ export const adminApi = {
   listBlocked: () => call<{ blocked: BlockRow[] }>('/blocklist', 'GET'),
   addBlocked: (payload: { ip: string; reason?: string; ttlMinutes?: number }) => call<BlockRow>('/blocklist', 'POST', payload),
   removeBlocked: (ip: string) => call<{ removed: string }>(`/blocklist?ip=${encodeURIComponent(ip)}`, 'DELETE'),
+  listRooms: () => call<{ rooms: AdminRoom[]; activeWindowSec: number }>('/rooms', 'GET'),
+  closeRoom: (code: string) => call<{ closed: string; existed: boolean }>(`/rooms/${code}`, 'DELETE'),
+  listProbes: (limit = 30) => call<{ rows: ProbeLogRow[]; stats: ProbeStatRow[] }>(`/probes?limit=${limit}`, 'GET'),
+  getAudit: () => call<{ report: AuditReport | null; at: number | null }>('/audit', 'GET'),
+  saveAudit: (report: AuditReport) => call<{ saved: boolean; at: number; total: number }>('/audit', 'PUT', { report }),
 }
 
 export async function fetchHealth(): Promise<HealthInfo> {

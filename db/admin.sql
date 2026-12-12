@@ -28,3 +28,17 @@ INSERT OR IGNORE INTO app_config (key, value, updated_at) VALUES
   ('maintenance_message', '系统维护中，稍后再来', strftime('%s','now')*1000),
   ('hls_proxy_enabled',   '1',                   strftime('%s','now')*1000),
   ('cms_max_query_len',   '40',                  strftime('%s','now')*1000);
+
+-- 1.3.35 运营模块：片源测速流水（只记手动测速，不在搜索链路上写）
+CREATE TABLE IF NOT EXISTS cms_probe_log (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id TEXT NOT NULL,
+  ok        INTEGER NOT NULL,
+  ms        INTEGER NOT NULL,
+  count     INTEGER NOT NULL DEFAULT 0,
+  error     TEXT,
+  at        INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cms_probe_at ON cms_probe_log (at DESC);
+CREATE INDEX IF NOT EXISTS idx_cms_probe_source ON cms_probe_log (source_id, id DESC);

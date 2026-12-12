@@ -82,19 +82,20 @@ function idleTtlMs(env: RoomEnv): number {
 }
 
 /** 问实时通道「这间房现在谁还连着」。拿不到就返回 null，调用方保持原判。 */
-async function livePeers(env: RoomEnv, code: string): Promise<Set<string> | null> {
+export async function roomLivePeers(env: RoomEnv, code: string): Promise<Set<string> | null> {
   const binding = env.ROOM_WS
   if (!binding) return null
-  try {
+  // DO 不在线/卡住时必须能放弃：否则后台房间列表会被单个房间拖死。
+  const work = (async (): Promise<Set<string> | null> => {
     const stub = binding.get(binding.idFromName(code))
-    const response = await stub.fetch(new Request('https://room-ws.internal/peers'))
+    const response = await stub.fetch(new Request('https://room-ws.internal/peers', { signal: AbortSignal.timeout(1200) }))
     if (!response.ok) return null
     const body = (await response.json()) as { peers?: unknown }
     if (!Array.isArray(body.peers)) return null
     return new Set(body.peers.filter((id): id is string => typeof id === 'string'))
-  } catch {
-    return null
-  }
+  })().catch(() => null)
+  const giveUp = new Promise<null>(resolve => setTimeout(() => resolve(null), 1500))
+  return Promise.race([work, giveUp])
 }
 
 export class RoomError extends Error {

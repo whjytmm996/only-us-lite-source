@@ -1,4 +1,5 @@
 import type { RoomDatabase, RoomEnv } from './room'
+import { roomLivePeers } from './room'
 import { probeCmsSource, type CmsSourceConfig } from './cms'
 import { addBlocked, listBlocked, removeBlocked } from './access'
 
@@ -264,6 +265,161 @@ async function overview(env: AdminEnv): Promise<Record<string, unknown>> {
   }
 }
 
+// ============================================================================
+// 运营模块（1.3.35）：房间管理 / 片源测速流水 / 体检报告
+// 全部只读为主；唯一的写是「强制关房」和「测速流水落库」，都不碰播放链路。
+// ============================================================================
+
+const ROOM_CODE_RE = /^[A-Z0-9]{6}$/
+const ROOM_ACTIVE_MS = 10 * 60_000
+const PROBE_KEEP = 500
+
+export type AdminRoomRow = {
+  code: string
+  peers: number | null
+  title: string | null
+  paused: boolean | null
+  time: number | null
+  by: string | null
+  updatedAt: number
+  ageSec: number
+}
+
+async function listRooms(env: AdminEnv): Promise<AdminRoomRow[]> {
+  const { results } = await db(env)
+    .prepare('SELECT code, state, updated_at FROM rooms WHERE updated_at > ? ORDER BY updated_at DESC LIMIT 30')
+    .bind(Date.now() - ROOM_ACTIVE_MS)
+    .all<{ code: string; state: string | null; updated_at: number }>()
+  const rows = results ?? []
+  const now = Date.now()
+  return Promise.all(
+    rows.map(async row => {
+      let state: Record<string, unknown> = {}
+      try {
+        const parsed = row.state ? JSON.parse(row.state) : null
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) state = parsed as Record<string, unknown>
+      } catch {
+        state = {}
+      }
+      const peers = await roomLivePeers(env, row.code).catch(() => null)
+      const time = Number(state.time)
+      return {
+        code: row.code,
+        peers: peers ? peers.size : null,
+        title: typeof state.title === 'string' ? state.title.slice(0, 80) : null,
+        paused: typeof state.paused === 'boolean' ? state.paused : null,
+        time: Number.isFinite(time) ? Math.round(time) : null,
+        by: typeof state.by === 'string' ? state.by.slice(0, 12) : null,
+        updatedAt: row.updated_at,
+        ageSec: Math.max(0, Math.round((now - row.updated_at) / 1000)),
+      }
+    }),
+  )
+}
+
+async function closeRoom(env: AdminEnv, code: string): Promise<{ closed: string; existed: boolean }> {
+  if (!ROOM_CODE_RE.test(code)) throw new AdminError('房码格式无效', 400, 'invalid_room_code')
+  const database = db(env)
+  const row = await database.prepare('SELECT code FROM rooms WHERE code = ?').bind(code).first<{ code: string }>()
+  await database.prepare('DELETE FROM rooms WHERE code = ?').bind(code).run()
+  return { closed: code, existed: Boolean(row) }
+}
+
+export type ProbeLogRow = {
+  id: number
+  source_id: string
+  ok: number
+  ms: number
+  count: number
+  error: string | null
+  at: number
+}
+
+type ProbeStatRow = {
+  source_id: string
+  runs: number
+  ok_runs: number
+  avg_ms: number
+  last_at: number
+  last_ok: number
+  last_error: string | null
+}
+
+/** 测速流水落库失败不能影响测速本身，所以整段吞异常。 */
+async function logProbes(env: AdminEnv, rows: SourceProbeRow[]): Promise<void> {
+  if (!rows.length) return
+  const database = env.ROOM_DB
+  if (!database) return
+  const now = Date.now()
+  try {
+    await database.batch(
+      rows.map(row =>
+        database
+          .prepare('INSERT INTO cms_probe_log (source_id, ok, ms, count, error, at) VALUES (?, ?, ?, ?, ?, ?)')
+          .bind(row.id, row.ok ? 1 : 0, Math.round(row.ms), row.count ?? 0, row.error ? String(row.error).slice(0, 160) : null, now),
+      ),
+    )
+    await database.prepare('DELETE FROM cms_probe_log WHERE id <= (SELECT MAX(id) - ? FROM cms_probe_log)').bind(PROBE_KEEP).run()
+  } catch {
+    // 表还没迁移或者 D1 抖动：忽略，不打断测速结果返回
+  }
+}
+
+async function listProbes(env: AdminEnv, limit: number): Promise<{ rows: ProbeLogRow[]; stats: ProbeStatRow[] }> {
+  const database = db(env)
+  const take = Math.min(Math.max(limit, 1), 100)
+  const rows = await database
+    .prepare('SELECT id, source_id, ok, ms, count, error, at FROM cms_probe_log ORDER BY id DESC LIMIT ?')
+    .bind(take)
+    .all<ProbeLogRow>()
+  const stats = await database
+    .prepare(
+      `SELECT source_id,
+              COUNT(*) AS runs,
+              SUM(ok) AS ok_runs,
+              ROUND(AVG(ms)) AS avg_ms,
+              MAX(at) AS last_at,
+              (SELECT ok FROM cms_probe_log b WHERE b.source_id = a.source_id ORDER BY b.id DESC LIMIT 1) AS last_ok,
+              (SELECT error FROM cms_probe_log c WHERE c.source_id = a.source_id ORDER BY c.id DESC LIMIT 1) AS last_error
+         FROM cms_probe_log a
+        GROUP BY source_id
+        ORDER BY last_at DESC`,
+    )
+    .all<ProbeStatRow>()
+  return { rows: rows.results ?? [], stats: stats.results ?? [] }
+}
+
+const AUDIT_KEY = 'last_audit'
+const AUDIT_MAX_CHARS = 96 * 1024
+
+/** 体检报告由外部脚本（云主机 prod-audit）POST 进来，后台只读展示。 */
+async function saveAudit(env: AdminEnv, body: Record<string, unknown>): Promise<{ saved: boolean; at: number; total: number }> {
+  const report = body.report
+  if (!isRecord(report)) throw new AdminError('report 必须是对象', 400, 'invalid_report')
+  const serialized = JSON.stringify(report)
+  if (serialized.length > AUDIT_MAX_CHARS) throw new AdminError('报告过大', 413, 'report_too_large')
+  const now = Date.now()
+  await db(env)
+    .prepare('INSERT INTO app_config (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')
+    .bind(AUDIT_KEY, serialized, now)
+    .run()
+  const total = Array.isArray(report.results) ? report.results.length : 0
+  return { saved: true, at: now, total }
+}
+
+async function getAudit(env: AdminEnv): Promise<{ report: unknown; at: number | null }> {
+  const row = await db(env)
+    .prepare('SELECT value, updated_at FROM app_config WHERE key = ?')
+    .bind(AUDIT_KEY)
+    .first<{ value: string; updated_at: number }>()
+  if (!row) return { report: null, at: null }
+  try {
+    return { report: JSON.parse(row.value) as unknown, at: row.updated_at }
+  } catch {
+    return { report: null, at: row.updated_at }
+  }
+}
+
 /** /api/admin/* 子路由。调用前必须已通过 assertAdmin。 */
 export async function handleAdmin(request: Request, env: AdminEnv, path: string): Promise<{ status: number; body: unknown }> {
   const sub = path.slice('/admin'.length) || '/'
@@ -272,8 +428,16 @@ export async function handleAdmin(request: Request, env: AdminEnv, path: string)
   if (sub === '/overview' && method === 'GET') return { status: 200, body: await overview(env) }
   if (sub === '/sources' && method === 'GET') return { status: 200, body: { sources: await listSources(env) } }
   if (sub === '/sources' && method === 'POST') return { status: 201, body: await addSource(env, await readBody(request)) }
-  if (sub === '/sources/test' && method === 'POST') return { status: 200, body: await testSource(env, await readBody(request)) }
-  if (sub === '/sources/test-all' && method === 'POST') return { status: 200, body: await testAllSources(env) }
+  if (sub === '/sources/test' && method === 'POST') {
+    const result = await testSource(env, await readBody(request))
+    void logProbes(env, [{ id: 'test', name: '测试', ...result }])
+    return { status: 200, body: result }
+  }
+  if (sub === '/sources/test-all' && method === 'POST') {
+    const result = await testAllSources(env)
+    void logProbes(env, result.rows)
+    return { status: 200, body: result }
+  }
 
   const item = sub.match(/^\/sources\/([A-Za-z0-9_-]+)$/)
   if (item && method === 'PUT') return { status: 200, body: await updateSource(env, item[1], await readBody(request)) }
@@ -305,6 +469,19 @@ export async function handleAdmin(request: Request, env: AdminEnv, path: string)
       throw new AdminError(error instanceof Error ? error.message : '解封失败', 400, 'invalid_block')
     }
   }
+
+  if (sub === '/rooms' && method === 'GET') return { status: 200, body: { rooms: await listRooms(env), activeWindowSec: ROOM_ACTIVE_MS / 1000 } }
+
+  const roomItem = sub.match(/^\/rooms\/([A-Z0-9]{6})$/)
+  if (roomItem && method === 'DELETE') return { status: 200, body: await closeRoom(env, roomItem[1]) }
+
+  if (sub === '/probes' && method === 'GET') {
+    const limit = Number(new URL(request.url).searchParams.get('limit') ?? '30') || 30
+    return { status: 200, body: await listProbes(env, limit) }
+  }
+
+  if (sub === '/audit' && method === 'GET') return { status: 200, body: await getAudit(env) }
+  if (sub === '/audit' && method === 'PUT') return { status: 200, body: await saveAudit(env, await readBody(request)) }
 
   throw new AdminError('接口不存在', 404, 'not_found')
 }

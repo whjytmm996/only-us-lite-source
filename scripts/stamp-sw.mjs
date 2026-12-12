@@ -2,6 +2,7 @@
 // 只对 dist 生效，public/sw.js 保持 __REV__ 占位，dev 模式不注册 SW。
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -41,3 +42,24 @@ if (!sw.includes('__REV__')) {
 const stamped = sw.replace(/only-us-shell-__REV__/g, rev)
 writeFileSync(swPath, stamped)
 console.log(`SW 缓存代际 → ${rev}（${files.length} 个产物）`)
+
+// 发布指纹：后台「发布」页拿它核对「线上版本 / 构建提交 / 构建时间」三处是否一致。
+// 取不到 git 就写 unknown，不阻断构建。
+let commit = 'unknown'
+try {
+  commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
+} catch {
+  // 无 git 环境（比如纯产物目录）忽略
+}
+let version = 'unknown'
+try {
+  version = JSON.parse(readFileSync(join(dist, 'version.json'), 'utf8')).version ?? 'unknown'
+} catch {
+  // version.json 缺失时保持 unknown
+}
+writeFileSync(
+  join(dist, 'build.json'),
+  `${JSON.stringify({ version, commit, sw: rev, builtAt: new Date().toISOString() }, null, 2)}\n`,
+)
+console.log(`构建指纹 → ${commit.slice(0, 7)} · ${version}`)
+

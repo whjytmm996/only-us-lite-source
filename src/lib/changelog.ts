@@ -11,6 +11,15 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.3.35',
+    date: '2026-12-12',
+    items: [
+      '后台加了房间管理：能看到谁在房里、在放什么、多久没心跳，必要时一键关房',
+      '后台能看到版本对不对：线上版本、构建提交、SW 代际并排核对，不用再翻 Cloudflare',
+      '后台能看体检和测速历史：每日 18 项结果可导入，片源每次测速都留一行成功率',
+    ],
+  },
+  {
     version: '1.3.34',
     date: '2026-12-12',
     items: [

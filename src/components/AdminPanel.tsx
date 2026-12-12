@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
 import { DiagnosticsPanel } from './DiagnosticsPanel'
+import { APP_VERSION } from '../version'
 import {
   adminApi,
   clearAdminToken,
@@ -7,14 +8,25 @@ import {
   getAdminToken,
   setAdminToken,
   type AdminOverview,
+  type AdminRoom,
   type AdminSource,
+  type AuditReport,
   type BlockRow,
   type HealthInfo,
+  type ProbeLogRow,
+  type ProbeStatRow,
   type SourceTestResult,
 } from '../lib/admin-client'
 
-type Tab = 'sources' | 'security' | 'access' | 'overview' | 'diagnostics'
+type Tab = 'sources' | 'rooms' | 'release' | 'audit' | 'security' | 'access' | 'overview' | 'diagnostics'
 type TestState = SourceTestResult | 'loading'
+type ReleaseInfo = {
+  json: { version?: string; app?: string } | null
+  build: { version?: string; commit?: string; builtAt?: string } | null
+  sw: string | null
+  cached: string[]
+  checkedAt: number
+}
 
 /** 测速分级：1.5s 内绿光（可用且快）、3s 内黄（偏慢）、更慢琥珀（仍可用）、失败红灯。 */
 function gradeOf(result: TestState | undefined): 'idle' | 'loading' | 'good' | 'warn' | 'slow' | 'bad' {
@@ -26,8 +38,17 @@ function gradeOf(result: TestState | undefined): 'idle' | 'loading' | 'good' | '
   return 'slow'
 }
 
+/** 秒 → m:ss */
+function fmtClock(sec: number): string {
+  const total = Math.max(0, Math.round(sec))
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
+}
+
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'sources', label: '片源' },
+  { id: 'rooms', label: '房间' },
+  { id: 'release', label: '发布' },
+  { id: 'audit', label: '体检' },
   { id: 'security', label: '安全与限制' },
   { id: 'access', label: '访问控制' },
   { id: 'overview', label: '总览' },
@@ -72,6 +93,118 @@ export function AdminPanel() {
   const [rlContent, setRlContent] = useState('60')
   const [rlHls, setRlHls] = useState('600')
   const [rlRoom, setRlRoom] = useState('120')
+  const [rooms, setRooms] = useState<AdminRoom[]>([])
+  const [roomsAt, setRoomsAt] = useState(0)
+  const [roomsLoading, setRoomsLoading] = useState(false)
+  const [probeLog, setProbeLog] = useState<{ rows: ProbeLogRow[]; stats: ProbeStatRow[] }>({ rows: [], stats: [] })
+  const [audit, setAudit] = useState<{ report: AuditReport | null; at: number | null }>({ report: null, at: null })
+  const [release, setRelease] = useState<ReleaseInfo | null>(null)
+  const [quick, setQuick] = useState<Array<{ name: string; ok: boolean; ms: number; note: string }>>([])
+  const [quickBusy, setQuickBusy] = useState(false)
+
+  const loadRooms = useCallback(async () => {
+    setRoomsLoading(true)
+    try {
+      const result = await adminApi.listRooms()
+      setRooms(result.rooms)
+      setRoomsAt(Date.now())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '读取房间失败')
+    } finally {
+      setRoomsLoading(false)
+    }
+  }, [])
+
+  const loadProbes = useCallback(async () => {
+    try {
+      setProbeLog(await adminApi.listProbes(30))
+    } catch {
+      setProbeLog({ rows: [], stats: [] })
+    }
+  }, [])
+
+  const loadAudit = useCallback(async () => {
+    try {
+      setAudit(await adminApi.getAudit())
+    } catch {
+      setAudit({ report: null, at: null })
+    }
+  }, [])
+
+  const loadRelease = useCallback(async () => {
+    const grab = async (url: string) => {
+      const res = await fetch(url, { cache: 'no-store' })
+      if (!res.ok) throw new Error(String(res.status))
+      return res
+    }
+    const [json, build, swText] = await Promise.all([
+      grab('/version.json').then(res => res.json() as Promise<{ version?: string; app?: string }>).catch(() => null),
+      grab('/build.json').then(res => res.json() as Promise<{ version?: string; commit?: string; builtAt?: string }>).catch(() => null),
+      grab('/sw.js').then(res => res.text()).catch(() => ''),
+    ])
+    const sw = /only-us-shell-[a-f0-9]+/.exec(swText)?.[0] ?? null
+    const cached = await caches.keys().catch(() => [] as string[])
+    setRelease({
+      json,
+      build,
+      sw,
+      cached: cached.filter(key => key.startsWith('only-us-shell-')),
+      checkedAt: Date.now(),
+    })
+  }, [])
+
+  const runQuick = async () => {
+    setQuickBusy(true)
+    setQuick([])
+    const items: Array<{ name: string; ok: boolean; ms: number; note: string }> = []
+    const probe = async (name: string, url: string, noteOf?: (res: Response) => Promise<string>) => {
+      const started = performance.now()
+      try {
+        const res = await fetch(url, { cache: 'no-store' })
+        const ms = Math.round(performance.now() - started)
+        let note = `HTTP ${res.status}`
+        if (noteOf) note = await noteOf(res).catch(() => note)
+        items.push({ name, ok: res.ok, ms, note })
+      } catch (err) {
+        items.push({ name, ok: false, ms: Math.round(performance.now() - started), note: err instanceof Error ? err.message : '失败' })
+      }
+      setQuick([...items])
+    }
+    await probe('首页可打开', '/')
+    await probe('健康检查', '/api/health', async res => {
+      const body = (await res.json()) as { ok?: boolean }
+      return body.ok ? 'ok' : 'health 返回 not ok'
+    })
+    await probe('目录接口', '/api/catalog?type=movie', async res => {
+      const body = (await res.json()) as { items?: unknown[] }
+      return `${Array.isArray(body.items) ? body.items.length : 0} 部`
+    })
+    setQuickBusy(false)
+  }
+
+  const closeRoom = (code: string) => {
+    if (!window.confirm(`强制关闭房间 ${code}？两端会立刻断开，房间状态清空。`)) return
+    void run(async () => {
+      await adminApi.closeRoom(code)
+      await loadRooms()
+    }, `已关闭 ${code}`)
+  }
+
+  /** 云主机跑完体检后把 latest.json 拖进来即可，token 不出本机。 */
+  const importAudit = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    try {
+      const report = JSON.parse(await file.text()) as AuditReport
+      await run(async () => {
+        await adminApi.saveAudit(report)
+        await loadAudit()
+      }, `已导入体检报告（${report.passed ?? 0}/${report.total ?? 0}）`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '报告不是合法 JSON')
+    }
+  }
 
   const refresh = useCallback(async () => {
     const overview = await adminApi.overview()
@@ -89,6 +222,14 @@ export function AdminPanel() {
     if (!getAdminToken()) return
     refresh().then(() => setPhase('console')).catch(() => clearAdminToken())
   }, [refresh])
+
+  useEffect(() => {
+    if (phase !== 'console') return
+    if (tab === 'rooms') void loadRooms()
+    if (tab === 'sources') void loadProbes()
+    if (tab === 'audit') void loadAudit()
+    if (tab === 'release') void loadRelease()
+  }, [phase, tab, loadRooms, loadProbes, loadAudit, loadRelease])
 
   const run = useCallback(
     async (action: () => Promise<unknown>, okNotice?: string) => {
@@ -397,6 +538,162 @@ export function AdminPanel() {
             })}
             {(data?.sources.length ?? 0) === 0 && <li className="admin-empty">暂无源站，搜索会回退到内置种子。</li>}
           </ul>
+
+          <div className="admin-subhead">
+            <h3>测速历史</h3>
+            <span>只记手动测速（单测 + 全部测速），不写搜索链路，最多留 500 条</span>
+          </div>
+          <table className="admin-table">
+            <thead>
+              <tr><th>源站</th><th>次数</th><th>成功率</th><th>平均耗时</th><th>最近</th></tr>
+            </thead>
+            <tbody>
+              {probeLog.stats.map(row => {
+                const source = data?.sources.find(item => item.id === row.source_id)
+                const rate = row.runs ? Math.round((row.ok_runs / row.runs) * 100) : 0
+                return (
+                  <tr key={row.source_id}>
+                    <td>{source?.name ?? row.source_id}</td>
+                    <td>{row.runs}</td>
+                    <td className={rate >= 90 ? 'admin-ok' : rate >= 60 ? 'admin-warn' : 'admin-bad'}>{rate}%</td>
+                    <td>{row.avg_ms}ms</td>
+                    <td>{new Date(row.last_at).toLocaleString()} {row.last_ok ? '' : `· ${row.last_error ?? '失败'}`}</td>
+                  </tr>
+                )
+              })}
+              {probeLog.stats.length === 0 && <tr><td colSpan={5} className="admin-empty">还没有测速记录，点一次「全部测速」就会留下第一行。</td></tr>}
+            </tbody>
+          </table>
+        </section>
+      )}
+
+      {tab === 'rooms' && (
+        <section className="admin-panel">
+          <div className="admin-panel-head">
+            <h2>活跃房间</h2>
+            <span>最近 10 分钟有更新 · 人数来自实时通道 · {roomsLoading ? '刷新中…' : roomsAt ? `上次刷新 ${new Date(roomsAt).toLocaleTimeString()}` : '未刷新'}</span>
+          </div>
+          <div className="admin-probe-bar">
+            <button type="button" className="admin-probe-all" onClick={() => void loadRooms()} disabled={roomsLoading}>刷新</button>
+            <span className="admin-probe-hint">人数显示「—」= 实时通道没答上来，不代表房间空着 · 关房会立刻清空房间状态，两端当场断开</span>
+          </div>
+          <table className="admin-table">
+            <thead>
+              <tr><th>房码</th><th>人数</th><th>在放</th><th>状态</th><th>最后心跳</th><th /></tr>
+            </thead>
+            <tbody>
+              {rooms.map(room => (
+                <tr key={room.code}>
+                  <td><code>{room.code}</code></td>
+                  <td>{room.peers ?? '—'}</td>
+                  <td className="admin-ellipsis" title={room.title ?? ''}>{room.title ?? '未选片'}</td>
+                  <td>
+                    {room.paused === null ? '—' : room.paused ? '暂停' : '播放中'}
+                    {room.time !== null ? ` · ${fmtClock(room.time)}` : ''}
+                  </td>
+                  <td>{room.ageSec}s 前</td>
+                  <td><button type="button" className="admin-danger" disabled={busy} onClick={() => closeRoom(room.code)}>关房</button></td>
+                </tr>
+              ))}
+              {rooms.length === 0 && <tr><td colSpan={6} className="admin-empty">当前没有活跃房间。</td></tr>}
+            </tbody>
+          </table>
+        </section>
+      )}
+
+      {tab === 'release' && (
+        <section className="admin-panel">
+          <div className="admin-panel-head">
+            <h2>版本与发布</h2>
+            <span>三处必须一致：version.json / 前端包 / 构建指纹 · 产物一变 SW 代际就得换</span>
+          </div>
+          <div className="admin-probe-bar">
+            <button type="button" className="admin-probe-all" onClick={() => void loadRelease()} disabled={busy}>重新核对</button>
+            <span className="admin-probe-hint">{release ? `核对于 ${new Date(release.checkedAt).toLocaleTimeString()}` : '读取中…'}</span>
+          </div>
+          <div className="admin-kv">
+            <div><span>线上 version.json</span><b>{release?.json?.version ?? '读取失败'}</b></div>
+            <div><span>当前页面版本</span><b>{APP_VERSION}</b></div>
+            <div><span>构建版本</span><b>{release?.build?.version ?? '无 build.json'}</b></div>
+            <div><span>构建提交</span><b><code>{release?.build?.commit ? release.build.commit.slice(0, 7) : '—'}</code></b></div>
+            <div><span>构建时间</span><b>{release?.build?.builtAt ? new Date(release.build.builtAt).toLocaleString() : '—'}</b></div>
+            <div><span>线上 SW 代际</span><b><code>{release?.sw ?? '—'}</code></b></div>
+            <div><span>本机已缓存代际</span><b><code>{release?.cached.length ? release.cached.join(' / ') : '—'}</code></b></div>
+          </div>
+          <div className="admin-lights">
+            <Light ok={Boolean(release?.json?.version && release.json.version === APP_VERSION)} label="页面与线上一致" />
+            <Light ok={Boolean(release?.build?.version && release.build.version === release.json?.version)} label="构建与线上一致" />
+            <Light ok={Boolean(release?.sw && release.cached.length > 0 && release.cached.every(item => item === release.sw))} label="本机 SW 已换代" />
+          </div>
+          <p className="admin-muted">部署历史在 Cloudflare 控制台；后台没有 CF API token，只看版本，不拉部署列表。</p>
+        </section>
+      )}
+
+      {tab === 'audit' && (
+        <section className="admin-panel">
+          <div className="admin-panel-head">
+            <h2>生产体检</h2>
+            <span>{audit.at ? `报告写入 ${new Date(audit.at).toLocaleString()}` : '还没有导入过完整报告'}</span>
+          </div>
+          <div className="admin-probe-bar">
+            <button type="button" className="admin-probe-all" onClick={() => void runQuick()} disabled={quickBusy}>
+              {quickBusy ? '快检中…' : '浏览器快检'}
+            </button>
+            <span className="admin-probe-hint">快检只验首页 / 健康 / 目录；完整 18 项在云主机跑 <code>node scripts/audit/prod-audit.mjs</code>，跑完把 latest.json 拖进来</span>
+            <label className="admin-import">
+              导入报告
+              <input type="file" accept="application/json,.json" onChange={event => void importAudit(event)} />
+            </label>
+          </div>
+
+          {quick.length > 0 && (
+            <table className="admin-table">
+              <thead><tr><th>项目</th><th>结果</th><th>耗时</th><th>说明</th></tr></thead>
+              <tbody>
+                {quick.map(row => (
+                  <tr key={row.name}>
+                    <td>{row.name}</td>
+                    <td className={row.ok ? 'admin-ok' : 'admin-bad'}>{row.ok ? 'PASS' : 'FAIL'}</td>
+                    <td>{row.ms}ms</td>
+                    <td>{row.note}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          {audit.report ? (
+            <>
+              <div className="admin-stats">
+                <div className="admin-stat">
+                  <strong className={audit.report.failed ? 'admin-bad' : 'admin-ok'}>
+                    {audit.report.passed ?? 0}/{audit.report.total ?? 0}
+                  </strong>
+                  <span>通过</span>
+                </div>
+                <div className="admin-stat"><strong>{audit.report.commit ?? '—'}</strong><span>提交</span></div>
+                <div className="admin-stat">
+                  <strong>{audit.report.at ? new Date(audit.report.at).toLocaleTimeString() : '—'}</strong>
+                  <span>跑测时间</span>
+                </div>
+              </div>
+              <ul className="admin-sources">
+                {(audit.report.results ?? []).map((row, index) => (
+                  <li key={`${row.name ?? 'row'}-${index}`} className={row.ok ? '' : 'disabled'}>
+                    <div className="admin-source-main">
+                      <div className="admin-source-title">
+                        <strong className={row.ok ? 'admin-ok' : 'admin-bad'}>{row.ok ? 'PASS' : 'FAIL'}</strong>
+                        <span>{row.name}</span>
+                      </div>
+                      <div className="admin-source-meta"><span>{row.detail}</span></div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="admin-empty">暂无完整报告。云主机跑一次体检，脚本会把 latest.json 回传到 /api/admin/audit。</p>
+          )}
         </section>
       )}
 
