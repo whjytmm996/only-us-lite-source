@@ -32,6 +32,15 @@ async function get(path) {
   return { status: r.status, text: await r.text() }
 }
 
+function episodeId(name) {
+  const digits = name.match(/\d+/g)
+  if (digits?.length) return digits.map(item => String(Number(item))).join('-')
+  const text = name.replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）[\]【】_/|]+/g, '').toLowerCase()
+  let hash = 5381
+  for (let i = 0; i < text.length; i++) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0
+  return `x${hash.toString(36)}`
+}
+
 async function pickFilm() {
   const query = process.env.FILM || '流浪地球'
   const data = JSON.parse((await get(`/api/cms/search?wd=${encodeURIComponent(query)}`)).text)
@@ -54,7 +63,7 @@ async function main() {
   const seedId = `probe-seed-${Date.now().toString(36)}`
   const state = {
     url: sourceList[0].url,
-    filmId: `cms-${film.key}-${episodeName.replace(/\s+/g, '')}`,
+    filmId: `cms-${film.key}-${episodeId(episodeName)}`,
     title: film.name,
     sourceId: sourceList[0].id,
     sourceList,
@@ -152,12 +161,14 @@ async function main() {
   step(`DOM ${JSON.stringify(dom)}`)
   result.ok = Boolean(toast && toast.button && toast.button.includes('换'))
   await race(page.screenshot({ path: 'shots/daily/stall-toast.png' }).catch(() => {}), 10000, 'shot')
-  await browser.close()
+  await race(page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {}), 5000, 'unroute')
+  await race(browser.close().catch(() => {}), 8000, 'close')
 }
 
 main()
   .catch(e => { result.error = String(e?.message ?? e); process.exitCode = 2 })
   .finally(() => {
     console.log(JSON.stringify(result, null, 1))
-    if (!result.ok && !process.exitCode) process.exitCode = 1
+    process.exit(result.ok ? 0 : result.error ? 2 : 1)
   })
+setTimeout(() => { console.log(JSON.stringify({ ok: false, steps: result.steps, error: 'watchdog' })); process.exit(4) }, 150000).unref()
