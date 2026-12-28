@@ -43,7 +43,7 @@ export function guestTakeoverDecision(input: {
 }
 
 export function takeoverNoticeText(reason: GuestTakeoverReason): string {
-  if (reason === 'grace-expired') return '房主离线已超过 30 秒，本端接管换线并已写入房间；房主回来后会跟随房间状态'
-  if (reason === 'host-never-seen') return '房主不在场，本端换线并已同步到房间（已写入接管审计）'
+  if (reason === 'grace-expired') return '房主离线已超过 30 秒，已自动换线并同步到房间；房主回来后会跟随房间状态（已写入接管审计）'
+  if (reason === 'host-never-seen') return '房主不在场，已自动换线并同步到房间（已写入接管审计）'
   return '本端接管换线并已同步到房间'
 }
