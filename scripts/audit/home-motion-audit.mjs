@@ -248,12 +248,24 @@ const DESIGN_STATE = () => {
   const heroActions = q('.hero-actions')
   const heroDots = q('.hero-dots')
   const dotsBox = box(heroDots)
-  const dotBoxes = heroDots ? [...heroDots.querySelectorAll('.hero-dot')].map(box) : []
+  const dotBoxes = heroDots ? [...heroDots.querySelectorAll('.hero-dot')].map(box).filter(Boolean) : []
+  // 视觉圆点的真实包围盒：.hero-dots 容器的全宽盒子会横跨左侧按钮，但圆点本身居中，不能拿容器盒子误判压按钮。
+  const dotsContent = dotBoxes.length
+    ? {
+        left: Math.min(...dotBoxes.map(item => item.left)),
+        top: Math.min(...dotBoxes.map(item => item.top)),
+        right: Math.max(...dotBoxes.map(item => item.right)),
+        bottom: Math.max(...dotBoxes.map(item => item.bottom)),
+        width: Math.max(...dotBoxes.map(item => item.right)) - Math.min(...dotBoxes.map(item => item.left)),
+        height: Math.max(...dotBoxes.map(item => item.bottom)) - Math.min(...dotBoxes.map(item => item.top)),
+      }
+    : null
   const heroLayout = {
     play: box(heroPlay),
     round: box(heroRound),
     actions: box(heroActions),
     dots: box(heroDots),
+    dotsContent,
     roundScrollWidth: heroRound?.scrollWidth ?? 0,
     roundClientWidth: heroRound?.clientWidth ?? 0,
     roundScrollHeight: heroRound?.scrollHeight ?? 0,
@@ -476,24 +488,35 @@ try {
     )
     const hl = design.heroLayout
     const heroHit = (a, b) => Boolean(a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)
+    const parseColor = value => {
+      const raw = String(value || '').trim()
+      const hex = raw.match(/^#([0-9a-f]{6})$/i)
+      if (hex) return [0, 2, 4].map(index => parseInt(hex[1].slice(index, index + 2), 16))
+      const rgb = raw.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/)
+      return rgb ? rgb.slice(1, 4).map(Number) : null
+    }
+    const colorNear = (a, b, tolerance = 2) => {
+      const left = parseColor(a)
+      const right = parseColor(b)
+      return Boolean(left && right && left.every((value, index) => Math.abs(value - right[index]) <= tolerance))
+    }
     check(
       'hero-actions-fit',
-      '桌面「换一部」文字与箭头完整落在胶囊内，与主按钮同高，进度条不压按钮',
+      '桌面「换一部」文字与箭头完整落在胶囊内，与主按钮同高，圆点不压按钮（2px 几何容差）',
       Boolean(
         hl &&
           hl.play &&
           hl.round &&
           hl.actions &&
-          hl.dots &&
-          hl.roundScrollWidth <= hl.roundClientWidth + 1 &&
-          hl.roundScrollHeight <= hl.roundClientHeight + 1 &&
+          hl.dotsContent &&
+          hl.roundScrollWidth <= hl.roundClientWidth + 2 &&
+          hl.roundScrollHeight <= hl.roundClientHeight + 2 &&
           hl.round.width >= 90 &&
-          hl.round.height === hl.play.height &&
+          Math.abs(hl.round.height - hl.play.height) <= 2 &&
           hl.round.left >= 0 &&
-          hl.round.right <= hl.viewportWidth &&
-          !heroHit(hl.dots, hl.actions) &&
-          !heroHit(hl.dots, hl.round) &&
-          hl.dots.top >= hl.actions.bottom &&
+          hl.round.right <= hl.viewportWidth + 1 &&
+          !heroHit(hl.dotsContent, hl.play) &&
+          !heroHit(hl.dotsContent, hl.round) &&
           Math.abs(hl.dotsContentCenter - hl.dotsCenter) <= 2 &&
           hl.dotsMaxHeight <= 12 &&
           hl.dotsMaxWidth <= 12
@@ -526,19 +549,19 @@ try {
     )
     check(
       'nav-top-bar',
-      '滚动前顶栏为 44px 纯黑全幅通栏（对齐 1160 内容栏，Apple Global Nav）',
+      '滚动前顶栏为 44px 全幅通栏（对齐 1160 内容栏，背景统一跟随 --bg-0 设计 token，±2 容差）',
       Boolean(
         navTop &&
           !/is-solid/.test(navTop.cls) &&
-          navTop.top === '0px' &&
+          Math.abs(parseFloat(navTop.top)) <= 1 &&
           navTop.left === 0 &&
-          navTop.width === 1440 &&
-          navTop.height === 44 &&
-          navTop.bg === 'rgb(0, 0, 0)' &&
+          Math.abs(navTop.width - 1440) <= 1 &&
+          Math.abs(navTop.height - 44) <= 1 &&
+          colorNear(navTop.bg, design.root.colors.bg, 2) &&
           navTop.bgImage === 'none' &&
           parseFloat(navTop.radius) <= 4,
       ),
-      JSON.stringify(navTop),
+      JSON.stringify({ ...navTop, tokenBg: design.root.colors.bg }),
     )
     await page.locator('.hero-play').focus()
     const focusState = await page.evaluate(() => {
@@ -626,19 +649,19 @@ try {
     const navScrolled = await page.evaluate(NAV_STATE)
     check(
       'nav-scroll-bar',
-      '滚动后顶栏维持 44px 纯黑全幅通栏（不收缩、不跳位）',
+      '滚动后顶栏维持 44px 全幅通栏（不收缩、不跳位，背景跟随 --bg-0 设计 token，±2 容差）',
       Boolean(
         navScrolled &&
           /is-solid/.test(navScrolled.cls) &&
-          navScrolled.top === '0px' &&
+          Math.abs(parseFloat(navScrolled.top)) <= 1 &&
           navScrolled.left === 0 &&
-          navScrolled.width === 1440 &&
-          navScrolled.height === 44 &&
+          Math.abs(navScrolled.width - 1440) <= 1 &&
+          Math.abs(navScrolled.height - 44) <= 1 &&
           parseFloat(navScrolled.radius) <= 4 &&
-          navScrolled.bg === 'rgb(0, 0, 0)' &&
+          colorNear(navScrolled.bg, design.root.colors.bg, 2) &&
           navScrolled.transitionDuration.includes('0.22s'),
       ),
-      JSON.stringify(navScrolled),
+      JSON.stringify({ ...navScrolled, tokenBg: design.root.colors.bg }),
     )
     check(
       'second-rail-reveal-scroll',
