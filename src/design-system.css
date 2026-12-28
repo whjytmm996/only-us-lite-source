@@ -6543,7 +6543,7 @@ html:has(.shell-wide) body {
   padding-top: 88px;
 }
 
-/* 顶部全局导航：44px 纯黑条，内容对齐 1160 栏 */
+/* 顶部全局导航：44px 全幅通栏，底色统一跟随 --bg-0（#0c0c0f），内容对齐 1160 栏 */
 .shell-wide .nav,
 .shell-wide .nav.is-solid {
   top: 0;
