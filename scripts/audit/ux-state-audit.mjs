@@ -295,15 +295,24 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     hero ? `text="${hero.roundText}" · h=${hero.roundH}` : '未找到 .hero-round',
   )
 
-  /* ---------- 展开全部去重 ---------- */
+  /* ---------- 展开全部去重：三段式首页每段最多一个，不允许同一轨道重复 ---------- */
   const expandButtons = await page.evaluate(() =>
     [...document.querySelectorAll('button')].filter(el => {
       const r = el.getBoundingClientRect()
       const cs = getComputedStyle(el)
       return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden' && el.innerText.trim() === '展开全部'
-    }).map(el => ({ cls: el.className, h: Math.round(el.getBoundingClientRect().height) })),
+    }).map(el => ({
+      cls: el.className,
+      h: Math.round(el.getBoundingClientRect().height),
+      rail: el.closest('.home-rail')?.querySelector('h3')?.innerText?.trim() || 'page',
+    })),
   )
-  check(`${label} 收起态只有一个「展开全部」`, expandButtons.length === 1, JSON.stringify(expandButtons))
+  const expandRails = expandButtons.map(item => item.rail)
+  check(
+    `${label} 收起态每条轨道最多一个「展开全部」`,
+    expandButtons.length > 0 && expandButtons.every(item => item.h >= 44) && new Set(expandRails).size === expandRails.length,
+    JSON.stringify(expandButtons),
+  )
   if (viewport.width <= 640) {
     await page.locator('.catalog-more-btn').first().click()
     await page.waitForTimeout(350)

@@ -32,6 +32,12 @@ function posterUrl(path: string): string {
   return `${API_BASE}/poster?u=${encodeURIComponent(path)}`
 }
 
+/** 豆瓣图床带本站 Referer 会被 403，统一包成站内代理的特殊路径。 */
+function doubanImagePath(value: string): string | null {
+  const match = value.match(/^https?:\/\/(img\d+\.doubanio\.com)\/(view\/photo\/[a-z0-9_]+\/public\/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp))(?:[?#].*)?$/i)
+  return match ? `douban:${match[1]}/${match[2]}` : null
+}
+
 /**
  * 浏览器端用：TMDB 图片改走站内代理。国内直连 image.tmdb.org 一张要 3.5 秒，
  * 还占着连接数；站内代理在边缘缓存一份，浏览器再缓存 7 天。其它地址原样返回。
@@ -39,6 +45,8 @@ function posterUrl(path: string): string {
  */
 export function posterSrc(value: string | null | undefined, size?: string): string | undefined {
   if (!value) return undefined
+  const doubanPath = doubanImagePath(value)
+  if (doubanPath) return posterUrl(doubanPath)
   let path = tmdbImagePath(value)
   if (!path) return value
   if (size) path = path.replace(/^(\/t\/p\/)[^/]+/, `$1${size}`)
