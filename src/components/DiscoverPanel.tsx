@@ -41,6 +41,7 @@ import { isCmsApi, parseHttpUrl } from '../lib/sources'
 import { lastLineOf } from '../lib/last-line'
 import { warmSourceHosts } from '../lib/preconnect'
 import { CmsSources } from './CmsSources'
+import { useNativeDialog } from '../lib/use-native-dialog'
 import { browseCms, browseCmsHome, readCachedCmsHome, type CmsBrowseFilm } from '../lib/cms'
 import { isCmsTrailerName } from '../lib/cms-availability'
 import { DEMO_FILMS } from '../lib/library'
@@ -190,7 +191,7 @@ function sourceRank(source: PlaybackSource): number {
 }
 
 function sortedSources(list: PlaybackSource[]): PlaybackSource[] {
-  return [...list].sort((a, b) => sourceRank(b) - sourceRank(a) || a.priority - b.priority)
+  return list.toSorted((a, b) => sourceRank(b) - sourceRank(a) || a.priority - b.priority)
 }
 
 /**
@@ -393,6 +394,7 @@ function HeroCarousel({
   const count = items.length
   // cursor.prev 只留一张做淡出，下一张等当前这张加载完再取——首屏只下载一张剧照。
   const [cursor, setCursor] = useState({ index: 0, prev: -1 })
+  const [slideStatus, setSlideStatus] = useState('')
   const [nextReady, setNextReady] = useState(false)
   const primedRef = useRef(false)
   const [hovered, setHovered] = useState(false)
@@ -453,7 +455,7 @@ function HeroCarousel({
   }
   // 图题绑定同一个数据对象：先把目标片的横版 backdrop + 海报预加载完，再一起切标题和海报；
   // 图片还没到位时保持旧标题并显示微光骨架，绝不出现「标题已换、图还是上一张」的错位。
-  const commitJump = (target: number) => {
+  const commitJump = (target: number, announce = true) => {
     if (swapTimerRef.current !== null) {
       window.clearTimeout(swapTimerRef.current)
       swapTimerRef.current = null
@@ -461,14 +463,18 @@ function HeroCarousel({
     setPendingIndex(null)
     setSwapTick(tick => tick + 1)
     setCursor(prev => ({ index: target, prev: prev.index }))
+    if (announce) {
+      const nextItem = items[target]
+      if (nextItem) setSlideStatus(`第 ${target + 1} 部，共 ${count} 部：${nextItem.title}`)
+    }
   }
-  const jump = (next: number) => {
+  const jump = (next: number, announce = true) => {
     if (count < 2) return
     const target = ((next % count) + count) % count
     if (target === index && pendingIndex === null) return
     const item = items[target]
     if (!item || typeof Image === 'undefined') {
-      commitJump(target)
+      commitJump(target, announce)
       return
     }
     const token = ++swapTokenRef.current
@@ -478,7 +484,7 @@ function HeroCarousel({
     const finish = () => {
       if (token !== swapTokenRef.current) return
       settled += 1
-      if (settled >= urls.length) commitJump(target)
+      if (settled >= urls.length) commitJump(target, announce)
     }
     for (const url of urls) {
       const img = new Image()
@@ -486,11 +492,11 @@ function HeroCarousel({
       img.onerror = finish
       img.src = url
     }
-    if (urls.length === 0) commitJump(target)
+    if (urls.length === 0) commitJump(target, announce)
     // 弱网兜底：最多等 2.2 秒，避免一直停在骨架上看不了下一部。
     if (swapTimerRef.current !== null) window.clearTimeout(swapTimerRef.current)
     swapTimerRef.current = window.setTimeout(() => {
-      if (token === swapTokenRef.current) commitJump(target)
+      if (token === swapTokenRef.current) commitJump(target, announce)
     }, 2200)
   }
   const autoplay = !reduceMotion && count > 1
@@ -508,7 +514,8 @@ function HeroCarousel({
   }
   const advance = () => {
     if (!autoplay) return
-    jump(index + 1)
+    // 自动轮播不打断读屏播报；用户主动切换才更新状态区。
+    jump(index + 1, false)
   }
   const onTouchStart = (event: ReactTouchEvent<HTMLElement>) => {
     const touch = event.touches[0]
@@ -629,8 +636,8 @@ function HeroCarousel({
                   key={item.id}
                   type="button"
                   className={`hero-dot${active ? ' is-active' : ''}${active && autoplay ? ' is-progress' : ''}`}
-                  aria-label={`第 ${position + 1} 部：${item.title}`}
-                  aria-current={active || undefined}
+                  aria-label={`第 ${position + 1} 部，共 ${count} 部：${item.title}`}
+                  aria-current={active ? 'true' : undefined}
                   onClick={() => jump(position)}
                 >
                   {active && autoplay && (
@@ -648,6 +655,7 @@ function HeroCarousel({
           </div>
         )}
       </div>
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{slideStatus}</p>
     </section>
   )
 }
@@ -707,7 +715,7 @@ function CatalogResultCard({
             height={750}
             alt=""
             loading={priority && index < 3 ? 'eager' : 'lazy'}
-            fetchPriority={priority ? (index < 2 ? 'high' : 'low') : 'auto'}
+            fetchPriority={priority && index < 2 ? 'high' : undefined}
             decoding="async"
             onLoad={() => setPosterLoaded(true)}
             onError={() => setPosterBroken(true)}
@@ -1643,76 +1651,26 @@ function CatalogDetailModal({
   detailError: string
   onRetry: () => void
 }) {
-  const dialogRef = useRef<HTMLDivElement>(null)
-  const onCloseRef = useRef(onClose)
+  const dialogRef = useNativeDialog<HTMLDialogElement>()
   const [topbarSolid, setTopbarSolid] = useState(false)
-  onCloseRef.current = onClose
 
   useEffect(() => {
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
     const rootEl = dialogRef.current
     const syncTopbar = () => setTopbarSolid((rootEl?.scrollTop ?? 0) > 120)
     rootEl?.addEventListener('scroll', syncTopbar, { passive: true })
     syncTopbar()
-    const focusableSelector = [
-      'a[href]',
-      'button:not([disabled])',
-      'input:not([disabled])',
-      'select:not([disabled])',
-      'textarea:not([disabled])',
-      '[tabindex]:not([tabindex="-1"])',
-    ].join(',')
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onCloseRef.current()
-        return
-      }
-      if (event.key !== 'Tab') return
-      const dialog = dialogRef.current
-      if (!dialog) return
-      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector)).filter(
-        element => element.getClientRects().length > 0,
-      )
-      if (focusable.length === 0) {
-        event.preventDefault()
-        dialog.focus()
-        return
-      }
-      const first = focusable[0]
-      const last = focusable[focusable.length - 1]
-      const current = document.activeElement as HTMLElement | null
-      if (!current || !dialog.contains(current)) {
-        event.preventDefault()
-        first.focus()
-        return
-      }
-      if (event.shiftKey && current === first) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && current === last) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-    document.addEventListener('keydown', handleKeyDown)
-    const focusTimer = window.setTimeout(() => dialogRef.current?.focus(), 0)
-    return () => {
-      document.body.style.overflow = previousOverflow
-      rootEl?.removeEventListener('scroll', syncTopbar)
-      document.removeEventListener('keydown', handleKeyDown)
-      window.clearTimeout(focusTimer)
-    }
-  }, [])
+    return () => rootEl?.removeEventListener('scroll', syncTopbar)
+  }, [dialogRef])
 
   return createPortal(
-    <div
+    <dialog
       className={`dt-page${closing ? ' is-closing' : ''}`}
-      role="dialog"
-      aria-modal="true"
       aria-label={`${detail.title} 详情`}
       ref={dialogRef}
-      tabIndex={-1}
+      onCancel={event => {
+        event.preventDefault()
+        onClose()
+      }}
     >
       <header className={`dt-topbar${topbarSolid ? ' is-scrolled' : ''}`}>
         <button className="dt-back" type="button" onClick={onClose} aria-label="返回首页">
@@ -1751,8 +1709,56 @@ function CatalogDetailModal({
         )}
         <CatalogDetailPanel detail={detail} films={films} douban={douban} onPlay={onPlay} onPlaySolo={onPlaySolo} onSaveFilm={onSaveFilm} onOpenFilm={onOpenFilm} />
       </div>
-    </div>,
+    </dialog>,
     document.body,
+  )
+}
+
+function DetailStateDialog({
+  kind,
+  error,
+  onClose,
+}: {
+  kind: 'loading' | 'error'
+  error?: string
+  onClose: () => void
+}) {
+  const dialogRef = useNativeDialog<HTMLDialogElement>()
+  const loading = kind === 'loading'
+  return (
+    <dialog
+      ref={dialogRef}
+      className="dt-page dt-page-state"
+      aria-label={loading ? '正在打开影片详情' : '影片详情打不开'}
+      onCancel={event => {
+        event.preventDefault()
+        onClose()
+      }}
+    >
+      <header className="dt-topbar">
+        <button className="dt-back" type="button" onClick={onClose} aria-label="返回首页">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          返回
+        </button>
+      </header>
+      <div className="dt-page-body">
+        {loading ? (
+          <div className="dt-deep-state" role="status">
+            <i className="catalog-spinner" aria-hidden="true" />
+            <strong>正在打开这部片…</strong>
+            <span>第一次打开要拉一次资料，之后秒开。</span>
+          </div>
+        ) : (
+          <div className="dt-deep-state is-error" role="alert">
+            <strong>这条链接打不开</strong>
+            <span>{error}</span>
+            <button type="button" className="dt-deep-home" onClick={onClose}>回首页挑片</button>
+          </div>
+        )}
+      </div>
+    </dialog>
   )
 }
 
@@ -2847,7 +2853,7 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
         const main = normalFilms.filter(film => !isCmsTrailerName(film.name))
         const deduped: CmsBrowseFilm[] = []
         const seenNames = new Set<string>()
-        for (const film of [...main].sort((a, b) => (b.siteCount ?? 0) - (a.siteCount ?? 0))) {
+        for (const film of main.toSorted((a, b) => (b.siteCount ?? 0) - (a.siteCount ?? 0))) {
           const nameKey = film.name.toLowerCase().replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）[\]【】_/|]+/g, '')
           if (seenNames.has(nameKey)) continue
           seenNames.add(nameKey)
@@ -3951,43 +3957,11 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
       )}
 
       {!detail && deepLoading && (
-        <div className="dt-page dt-page-state" role="dialog" aria-modal="true" aria-label="正在打开影片详情">
-          <header className="dt-topbar">
-            <button className="dt-back" type="button" onClick={closeDetail} aria-label="返回首页">
-              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-                <path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              返回
-            </button>
-          </header>
-          <div className="dt-page-body">
-            <div className="dt-deep-state" role="status">
-              <i className="catalog-spinner" aria-hidden="true" />
-              <strong>正在打开这部片…</strong>
-              <span>第一次打开要拉一次资料，之后秒开。</span>
-            </div>
-          </div>
-        </div>
+        <DetailStateDialog kind="loading" onClose={closeDetail} />
       )}
 
       {!detail && !deepLoading && deepError && (
-        <div className="dt-page dt-page-state" role="dialog" aria-modal="true" aria-label="影片详情打不开">
-          <header className="dt-topbar">
-            <button className="dt-back" type="button" onClick={closeDetail} aria-label="返回首页">
-              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-                <path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              返回
-            </button>
-          </header>
-          <div className="dt-page-body">
-            <div className="dt-deep-state is-error" role="alert">
-              <strong>这条链接打不开</strong>
-              <span>{deepError}</span>
-              <button type="button" className="dt-deep-home" onClick={closeDetail}>回首页挑片</button>
-            </div>
-          </div>
-        </div>
+        <DetailStateDialog kind="error" error={deepError} onClose={closeDetail} />
       )}
 
       {mode === 'local' && localResults.length === 0 && (

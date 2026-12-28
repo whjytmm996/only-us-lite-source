@@ -225,7 +225,7 @@ export const DEMO_FILMS: Film[] = DEMO_BASE.map(film => ({
 }))
 
 export function sourcesOf(film: Film): FilmSource[] {
-  if (film.sources?.length) return [...film.sources].sort((a, b) => a.priority - b.priority)
+  if (film.sources?.length) return film.sources.toSorted((a, b) => a.priority - b.priority)
   const now = film.createdAt ?? Date.now()
   return [
     {

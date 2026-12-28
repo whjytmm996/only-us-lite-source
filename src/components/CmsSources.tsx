@@ -216,7 +216,7 @@ export function CmsSources({ title, year, allowAdult = false, onPlay, onPlaySolo
     if (!film) return []
     const available = film.lines.filter(item => !isLineBlocked(item.id))
     const position = new Map(available.map((item, index) => [item.id, index]))
-    return [...available].sort((a, b) => {
+    return available.toSorted((a, b) => {
       const sa = speeds[a.id]
       const sb = speeds[b.id]
       // 干净度 > 可播 > 测速速度：脏线无论快慢都排到干净线后面。
@@ -253,7 +253,7 @@ export function CmsSources({ title, year, allowAdult = false, onPlay, onPlaySolo
     if (pool.length === 0) return undefined
     const playable = pool.filter(item => speeds[item.id]?.ok && !isLineBad(item.id) && !isLineLocked(item.id))
     if (playable.length > 0) {
-      return [...playable].sort((a, b) => {
+      return playable.toSorted((a, b) => {
         const sa = speeds[a.id]?.ms ?? Number.POSITIVE_INFINITY
         const sb = speeds[b.id]?.ms ?? Number.POSITIVE_INFINITY
         return sa - sb
