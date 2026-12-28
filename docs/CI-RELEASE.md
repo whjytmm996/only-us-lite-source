@@ -12,7 +12,7 @@
 ### 同一产物（只构建一次）
 
 - `npm run build` 只在 `deploy-verified.mjs` 内执行一次；workflow 不再在 deploy 前重复 `npm run build`。
-- `scripts/stamp-sw.mjs` 在给 `sw.js` 打代际后，用 `scripts/dist-hash.mjs` 对整棵 `dist`（排除 `build.json` 自身）计算确定性 `distSha256`，写入 `dist/build.json`：
+- `scripts/stamp-sw.mjs` 在给 `sw.js` 打代际后，用 `scripts/dist-hash.mjs` 对整棵 `dist`（排除 `build.json` 自身）计算本次构建的 `distSha256`（含 wrangler 编译的 `_worker.js`；跨次重新构建可能因 `_worker.js` 内部随机临时路径不同而变化，只用于锁定同一次 CI 构建产物），写入 `dist/build.json`：
   `{ version, commit, sw, builtAt, dirty:false, distSha256 }`。
 - `scripts/deploy-verified.mjs` 部署前校验 `commit === HEAD`、`dirty === false`、实测 dist hash === `build.json.distSha256`，再跑发布前 lint；部署后要求生产 `/build.json` 的 `version + commit + builtAt + distSha256` 四项与本地完全一致。
 - 部署成功后写 `ONLY_US_DEPLOY_MARKER` 标记；只有存在该标记时失败才会触发回滚，避免 lint/构建失败时误回滚。

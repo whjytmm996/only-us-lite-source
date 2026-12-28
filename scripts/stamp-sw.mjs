@@ -71,8 +71,8 @@ if (!version || version === 'unknown') {
   console.error('[build] dist/version.json 缺失或没有 version 字段，拒绝生成发布指纹。')
   process.exit(1)
 }
-// distSha256 覆盖除 build.json 外的整棵 dist 树（含 _worker.js 与 stamp 后的 sw.js），
-// 部署、生产 /build.json 对齐和回滚包都以它证明“线上就是这一次构建的同一份产物”。
+// distSha256 覆盖除 build.json 外的整棵 dist 树（含 _worker.js 与 stamp 后的 sw.js）；
+// 部署、生产 /build.json 对齐和回滚包都以它锁定同一次构建的同一份产物（跨次构建含 _worker.js 时可能不同，属预期）。
 const distSha256 = computeDistHash(dist)
 writeFileSync(
   join(dist, 'build.json'),

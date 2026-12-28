@@ -1,5 +1,6 @@
-// 对 dist 整棵产物树取确定性 SHA-256（排除 build.json 本身，因为它要写入这个 hash）。
-// 用途：发布前记录 distSha256；部署与生产 /build.json 对齐检查都用同一个值，证明线上就是这一次构建的同一份产物。
+// 对 dist 整棵产物树按路径排序取 SHA-256（排除 build.json 本身，因为它要写入这个 hash）。
+// 用途：记录「本次构建」的 distSha256 并贯穿部署与生产 /build.json 对齐检查，证明线上就是这一次构建的同一份产物。
+// 注意：包含 wrangler 编译的 _worker.js；wrangler 可能写入随机的临时路径，因此跨次重新构建 hash 可能变化，这是预期的——它锁定的是同一次构建产物，而不是可复现构建。
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
