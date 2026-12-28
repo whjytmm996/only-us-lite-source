@@ -1252,39 +1252,67 @@ function App() {
   // 带 rooms.version CAS + takeover 审计标记接管换线，避免房主 10 秒内重连回来出现双头决策。
   const performGuestRoomTakeover = (failedLineId: string, reason: string, takeoverReason: GuestTakeoverReason) => {
     if (solo || isHost || !active) return
-    const nextLineId = pickNextRoomLineId([failedLineId])
-    if (!nextLineId) {
+    const guard = roomGuardRef.current
+    const takeover = buildTakeover(room.selfPeerId, guard.version, `${takeoverReason}: ${reason || '线路加载失败'}`)
+    const failAll = () => {
       showRoomFailoverNotice('所有线路都不可播，请换一部可播的片', 6000)
       playFailureReasonRef.current = reason || '线路都不可用'
       setPlayFailureOpen(true)
-      return
     }
-    const failedOption = cmsOptions.find(option => option.line.id === failedLineId)
-    const nextOption = cmsOptions.find(option => option.line.id === nextLineId)
-    if (
-      failedOption && nextOption &&
-      lineCleanlinessOf(failedLineId, failedOption.line.sourceName) === 'clean' &&
-      lineCleanlinessOf(nextLineId, nextOption.line.sourceName) !== 'clean' &&
-      failoverPref !== 'fast'
-    ) {
-      if (failoverPref === 'clean') {
-        showRoomFailoverNotice('按你的偏好留在干净线路，等它恢复或手动切换线路', 7000)
+
+    // 本机有采集站索引：沿用 cmsOptions 的干净度/健康度排序。
+    if (cmsIndex && cmsEpisodeInfo && cmsReference) {
+      const nextLineId = pickNextRoomLineId([failedLineId])
+      if (!nextLineId) {
+        failAll()
         return
       }
-      setCleanChoice({
-        fromId: failedLineId,
-        fromName: (failedOption.line.sourceName || '干净线路').split(' · ')[0],
-        toId: nextLineId,
-        toName: (nextOption.line.sourceName || '未抽检线路').split(' · ')[0],
-        takeoverReason,
-      })
+      const failedOption = cmsOptions.find(option => option.line.id === failedLineId)
+      const nextOption = cmsOptions.find(option => option.line.id === nextLineId)
+      if (
+        failedOption && nextOption &&
+        lineCleanlinessOf(failedLineId, failedOption.line.sourceName) === 'clean' &&
+        lineCleanlinessOf(nextLineId, nextOption.line.sourceName) !== 'clean' &&
+        failoverPref !== 'fast'
+      ) {
+        if (failoverPref === 'clean') {
+          showRoomFailoverNotice('按你的偏好留在干净线路，等它恢复或手动切换线路', 7000)
+          return
+        }
+        setCleanChoice({
+          fromId: failedLineId,
+          fromName: (failedOption.line.sourceName || '干净线路').split(' · ')[0],
+          toId: nextLineId,
+          toName: (nextOption.line.sourceName || '未抽检线路').split(' · ')[0],
+          takeoverReason,
+        })
+        return
+      }
+      announceRoomLineSwitch(nextLineId)
+      showRoomFailoverNotice(takeoverNoticeText(takeoverReason), 8000)
+      switchCmsLine(nextLineId, undefined, { takeover, expectedVersion: guard.version })
       return
     }
-    const guard = roomGuardRef.current
-    const takeover = buildTakeover(room.selfPeerId, guard.version, `${takeoverReason}: ${reason || '线路加载失败'}`)
-    announceRoomLineSwitch(nextLineId)
+
+    // 加入者只拿到房间 sourceList（没有本机 CMS 索引）：从 activeSources 直接挑下一条未锁/未坏/未脏线路。
+    const failedSourceId = activeSource?.id || roomStateRef.current.sourceId
+    const candidates = activeSources
+      .filter(source => {
+        if (source.id === failedSourceId) return false
+        const lineId = fallbackLineIdOf(source)
+        return lineId !== failedLineId && !isLineLocked(lineId) && !isLineBad(lineId) && !isRoomLineDirty(lineId)
+      })
+      .sort((a, b) => linePreferenceScore(fallbackLineIdOf(b)) - linePreferenceScore(fallbackLineIdOf(a)))
+    const nextSource =
+      candidates[0] ??
+      activeSources.find(source => source.id !== failedSourceId && fallbackLineIdOf(source) !== failedLineId)
+    if (!nextSource) {
+      failAll()
+      return
+    }
+    announceRoomLineSwitch(fallbackLineIdOf(nextSource))
     showRoomFailoverNotice(takeoverNoticeText(takeoverReason), 8000)
-    switchCmsLine(nextLineId, undefined, { takeover, expectedVersion: guard.version })
+    void switchSource(active, nextSource, undefined, { takeover, expectedVersion: guard.version })
   }
 
   const reportRoomLineIssue = (reason: string, sourceId?: string) => {
