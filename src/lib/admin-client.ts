@@ -289,7 +289,6 @@ export const adminApi = {
     call<{ id: number; lineId: string; titleId: string; state: string; clean_line_count: number }>('/cleanliness/check', 'POST', payload),
   listTickets: (status = 'open') => call<{ tickets: AdminTicket[]; openCount: number }>(`/tickets?status=${status}`, 'GET'),
   resolveTicket: (id: number, action: string) => call<{ id: number; status: string; action: string }>(`/tickets/${id}/resolve`, 'POST', { action }),
-  seedTitles: () => call<{ total: number; inserted: number; updated: number; unmatched: number }>('/titles/seed', 'POST', {}),
   updateTitle: (id: string, payload: Partial<Record<string, unknown>>) => call<AdminTitle>(`/titles/${id}`, 'PUT', payload),
   insights: (days = 7) => call<AdminInsights>(`/insights?days=${days}`, 'GET'),
   listSources: () => call<{ sources: AdminSource[] }>('/sources', 'GET'),

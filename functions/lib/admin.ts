@@ -14,7 +14,6 @@ import {
   securityKindCounts,
 } from './access'
 import { getPlaybackStats } from './playback'
-import homeCurated from './home-curated.json'
 
 /**
  * 后台控制台 V1（owner 控制面）。
@@ -1140,137 +1139,6 @@ type TitleRow = {
   updated_at: number
 }
 
-type CuratedSeed = {
-  name: string
-  year?: string | number
-  type?: string
-  episodeCount?: number
-  lineCount?: number
-  siteCount?: number
-  poster?: string
-  tmdb?: {
-    tmdbId?: number
-    tmdbMediaType?: string
-    title?: string
-    poster?: string
-    backdrop?: string
-    overview?: string
-    voteAverage?: number
-    genres?: string[]
-  }
-}
-
-function titleSeedId(seed: CuratedSeed): string {
-  if (seed.tmdb?.tmdbId) return `t-${seed.tmdb.tmdbId}`
-  let hash = 0
-  for (const ch of `${seed.name}-${seed.year ?? ''}`) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
-  return `t-cms-${hash.toString(36)}`
-}
-
-function seedMediaType(seed: CuratedSeed): string {
-  if (seed.tmdb?.tmdbMediaType === 'movie') return 'movie'
-  const type = `${seed.type ?? ''}${seed.name}`
-  if (type.includes('动漫') || type.includes('动画')) return 'anime'
-  if (type.includes('综艺') || type.includes('真人秀')) return 'variety'
-  if (seed.tmdb?.tmdbMediaType === 'tv' || (seed.episodeCount ?? 1) > 1) return 'series'
-  return 'movie'
-}
-
-function seedMoods(genres: string[]): string[] {
-  const moods: string[] = []
-  if (genres.some(name => ['家庭', '音乐', '动画', '爱情', '奇幻'].includes(name)) && !genres.includes('恐怖')) moods.push('治愈')
-  if (genres.includes('喜剧')) moods.push('好笑')
-  if (genres.some(name => ['动作', '惊悚', '犯罪', '悬疑', '战争', '冒险', '恐怖'].includes(name))) moods.push('刺激')
-  if (genres.some(name => ['剧情', '爱情', '家庭', '战争', '历史', '纪录片'].includes(name))) moods.push('催泪')
-  return moods
-}
-
-async function seedTitles(env: AdminEnv, actor: string): Promise<{ total: number; inserted: number; updated: number; unmatched: number }> {
-  const seeds = homeCurated as CuratedSeed[]
-  const database = db(env)
-  const now = Date.now()
-  const existing = await database.prepare('SELECT id FROM titles').all<{ id: string }>()
-  const existingIds = new Set((existing.results ?? []).map(row => row.id))
-  let inserted = 0
-  let updated = 0
-  const statements: D1PreparedStatement[] = []
-  for (const seed of seeds) {
-    const id = titleSeedId(seed)
-    const tmdb = seed.tmdb
-    const genres = Array.isArray(tmdb?.genres) ? tmdb.genres : []
-    const posterUrl = tmdb?.poster ?? seed.poster ?? null
-    const backdropUrl = tmdb?.backdrop ?? null
-    const vote = typeof tmdb?.voteAverage === 'number' && tmdb.voteAverage > 0 ? tmdb.voteAverage : null
-    const overview = tmdb?.overview ?? null
-    const mediaType = seedMediaType(seed)
-    const matchStatus = tmdb?.tmdbId ? 'matched' : 'unmatched'
-    const confidence = tmdb?.tmdbId ? 1 : 0
-    const lineCount = Math.max(0, Number(seed.lineCount) || 0)
-    const heroEligible = Boolean(tmdb?.tmdbId && posterUrl && backdropUrl && overview && vote && lineCount > 0)
-    const params = [
-      id,
-      tmdb?.title ?? seed.name,
-      null,
-      seed.year ? Number(seed.year) || null : null,
-      mediaType,
-      tmdb?.tmdbId ?? null,
-      tmdb?.tmdbMediaType ?? null,
-      matchStatus,
-      confidence,
-      posterUrl,
-      posterUrl ? (tmdb?.poster ? 'tmdb' : 'source_site') : 'none',
-      posterUrl ? 500 : null,
-      posterUrl ? 750 : null,
-      backdropUrl,
-      vote,
-      vote ? 'tmdb' : 'none',
-      null,
-      overview,
-      null,
-      JSON.stringify(genres),
-      JSON.stringify(seedMoods(genres)),
-      'active',
-      heroEligible ? 1 : 0,
-      lineCount,
-      0,
-      now,
-      now,
-    ]
-    if (existingIds.has(id)) {
-      updated += 1
-      statements.push(
-        database.prepare(`UPDATE titles SET canonical_title = ?, original_title = COALESCE(original_title, ?), year = COALESCE(year, ?),
-          media_type = ?, tmdb_id = COALESCE(tmdb_id, ?), tmdb_media_type = COALESCE(tmdb_media_type, ?),
-          tmdb_match_status = CASE WHEN tmdb_match_status = 'manual' THEN 'manual' ELSE ? END,
-          tmdb_match_confidence = COALESCE(tmdb_match_confidence, ?),
-          poster_url = COALESCE(poster_url, ?), poster_source = CASE WHEN poster_source = 'none' THEN ? ELSE poster_source END,
-          poster_width = COALESCE(poster_width, ?), poster_height = COALESCE(poster_height, ?),
-          backdrop_url = COALESCE(backdrop_url, ?), rating_value = COALESCE(rating_value, ?),
-          rating_source = CASE WHEN rating_source = 'none' THEN ? ELSE rating_source END,
-          synopsis = COALESCE(synopsis, ?),
-          genres_standard = CASE WHEN genres_standard = '[]' THEN ? ELSE genres_standard END,
-          moods = CASE WHEN moods = '[]' THEN ? ELSE moods END,
-          hero_eligible = CASE WHEN status = 'active' THEN ? ELSE 0 END,
-          playable_line_count = MAX(playable_line_count, ?), updated_at = ? WHERE id = ?`).bind(
-          params[1], params[2], params[3], params[4], params[5], params[5 + 1], params[7], params[8], params[9], params[10], params[11], params[12], params[13], params[14], params[15], params[17], params[19], params[20], params[22], params[23], now, id,
-        ),
-      )
-    } else {
-      inserted += 1
-      statements.push(
-        database.prepare(`INSERT INTO titles (id, canonical_title, original_title, year, media_type, tmdb_id, tmdb_media_type,
-          tmdb_match_status, tmdb_match_confidence, poster_url, poster_source, poster_width, poster_height, backdrop_url,
-          rating_value, rating_source, rating_votes, synopsis, duration_min, genres_standard, moods, status, hero_eligible,
-          playable_line_count, clean_line_count, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(...params),
-      )
-    }
-  }
-  for (let i = 0; i < statements.length; i += 40) await database.batch(statements.slice(i, i + 40))
-  await writeAudit(env, actor, 'titles_seed', 'title', 'seed', null, { total: seeds.length, inserted, updated }, '从离线精选片库回填片目')
-  return { total: seeds.length, inserted, updated, unmatched: seeds.filter(seed => !seed.tmdb?.tmdbId).length }
-}
-
 function safeJsonArray(raw: unknown): string {
   if (Array.isArray(raw)) return JSON.stringify(raw.map(item => String(item).trim()).filter(Boolean).slice(0, 30))
   if (typeof raw === 'string') {
@@ -1458,7 +1326,6 @@ export async function handleAdmin(request: Request, env: AdminEnv, path: string)
   if (sub === '/cleanliness/checks' && method === 'GET') return { status: 200, body: await listLineChecks(env, new URL(request.url).searchParams) }
   if (sub === '/cleanliness/check' && method === 'POST') return { status: 200, body: await recordLineCheck(env, await readBody(request), clientIp(request)) }
   if (sub === '/titles/stats' && method === 'GET') return { status: 200, body: await titleStats(env) }
-  if (sub === '/titles/seed' && method === 'POST') return { status: 200, body: await seedTitles(env, clientIp(request)) }
   const titleItem = sub.match(/^\/titles\/([A-Za-z0-9_-]+)$/)
   if (titleItem && method === 'PUT') return { status: 200, body: await updateTitle(env, titleItem[1], await readBody(request), clientIp(request)) }
   if (sub === '/insights' && method === 'GET') return { status: 200, body: await getAdminInsights(env, new URL(request.url).searchParams.get('days') ?? '7') }

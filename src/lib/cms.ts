@@ -66,7 +66,7 @@ export type CmsBrowseResponse = {
   query: string
   sources: CmsSourceStatus[]
   films: CmsBrowseFilm[]
-  /** 兼容旧结构保留；18+ 已不再分区，正常返回为空数组。 */
+  /** @deprecated since 1.9.2 — 兼容旧结构保留，服务端固定返回 []；新代码不要再消费。 */
   adultFilms?: CmsBrowseFilm[]
 }
 
@@ -75,7 +75,7 @@ export type CmsHomeResponse = {
   updatedAt: number
   sources: CmsSourceStatus[]
   films: CmsBrowseFilm[]
-  /** 兼容旧结构保留；18+ 已不再分区，正常返回为空数组。 */
+  /** @deprecated since 1.9.2 — 兼容旧结构保留，服务端固定返回 []；新代码不要再消费。 */
   adultFilms?: CmsBrowseFilm[]
 }
 

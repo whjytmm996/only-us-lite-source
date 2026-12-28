@@ -54,20 +54,6 @@ export function AdminTitlesPanel() {
     return () => window.clearTimeout(timer)
   }, [load])
 
-  const seed = async () => {
-    setBusy(true)
-    setError('')
-    try {
-      const result = await adminApi.seedTitles()
-      setMessage(`已从离线片库回填：共 ${result.total}，新增 ${result.inserted}，更新 ${result.updated}`)
-      await load()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '回填失败')
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const openEdit = (title: AdminTitle) => {
     setEditing(title)
     setEditGenres((title.genres ?? []).join('、'))
@@ -159,7 +145,6 @@ export function AdminTitlesPanel() {
           <option value="badRating">评分异常</option>
           <option value="hidden">已隐藏</option>
         </select>
-        <button type="button" disabled={busy} onClick={() => void seed()}>从离线片库回填</button>
       </div>
 
       {message && <div className="admin-ok admin-titles-msg">{message}</div>}
@@ -168,7 +153,7 @@ export function AdminTitlesPanel() {
       {loading ? (
         <p className="admin-empty">正在读取片目库…</p>
       ) : titles.length === 0 ? (
-        <p className="admin-empty">{stats?.total === 0 ? '片目库为空，点「从离线片库回填」导入 75 部精选片目。' : '没有符合筛选条件的片目。'}</p>
+        <p className="admin-empty">{stats?.total === 0 ? '片目库为空，暂无片目。' : '没有符合筛选条件的片目。'}</p>
       ) : (
         <table className="admin-table admin-titles-table">
           <thead>

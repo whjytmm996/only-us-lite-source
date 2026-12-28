@@ -507,7 +507,13 @@ export async function browseCms(rawQuery: string, env: RoomEnv): Promise<CmsBrow
   const collected = await collectCms(rawQuery, env, true)
   // 18+ 不再单独过滤：普通与成人条目一起按相关度/来源顺序返回，只保留 18+ 标记供界面提示。
   const films = collected.films.slice(0, MAX_BROWSE_FILMS).map(toBrowseFilm)
-  return { query: collected.query, sources: collected.sources, films, adultFilms: [] }
+  return {
+    query: collected.query,
+    sources: collected.sources,
+    films,
+    // @deprecated since 1.9.2 — 兼容旧客户端字段，固定为空；新逻辑不要消费。
+    adultFilms: [],
+  }
 }
 
 const HOME_FILM_LIMIT = 60
@@ -601,6 +607,7 @@ export async function browseCmsHome(env: RoomEnv): Promise<CmsHomeResponse> {
     updatedAt: Date.now(),
     sources: results.map(result => result.status),
     films,
+    /** @deprecated since 1.9.2 — 兼容旧客户端字段，固定为空；新逻辑不要消费。 */
     adultFilms: [],
   }
 }
