@@ -37,6 +37,13 @@
   - 方式 A（推荐）：Cloudflare Dashboard → Workers & Pages → `only-us-lite` → Deployments → Production → 选择上一个成功部署 → **Rollback to this deployment**；或调用上面的 rollback API；随后轮询 `/build.json` 并跑 `node scripts/deploy-verified.mjs --verify-only`。
   - 方式 B：校验 SHA256 后解包，用 CI 最小权限 API Token 执行 `wrangler pages deploy dist --project-name only-us-lite --branch main`；禁止个人 wrangler 登录态发布。
 
+## 2026-12-28 首次 CI 发布实测记录
+
+- `release-production` run `52241312567`（head `55f7ce6`）验证了「同一产物」链路：单次构建 → 部署 → 线上 `/build.json` 四项一致 → 才跑 300 项门禁。
+- 该次 `生产主链路体检` 19/20，唯一失败为审计脚本 `hard-fail-failover.mjs` 写死截图目录 `/home/user/shots/daily`，GitHub runner 上不存在导致 ENOENT；不是换线逻辑失败。
+- 失败后 `Auto rollback` 通过 Cloudflare Pages rollback API 真实回滚到上一成功部署，并验证线上 `/build.json` 回到 `7206465`，随后 job 保持失败并告警。
+- 修复：`prod-audit.mjs` 将 `SHOTS` 传给子进程，`hard-fail-failover.mjs` 使用 `process.env.SHOTS` 且截图失败不影响判定。
+
 ## 配置清单
 
 1. GitHub 仓库 `Settings → Environments → production` 添加 Secrets：
