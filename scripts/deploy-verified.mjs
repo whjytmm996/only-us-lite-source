@@ -4,7 +4,7 @@
  * 默认流程：
  *   1) 校验工作区干净，并校验 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID（CI 最小权限 API Token；禁止个人 wrangler 登录）
  *   2) 只构建一次：npm run build（check-version + tsc -b + vite build + worker + stamp:sw；dirty 直接失败），
- *      记录并校验 distSha256（整棵 dist 除 build.json 外的确定性 hash）
+ *      记录并校验 distSha256（整棵 dist 除 build.json 外的内容 hash，锁定本次构建）
  *   3) 发布前 lint（0 errors 才能部署）
  *   4) wrangler pages deploy dist --project-name only-us-lite --branch main（部署这份 dist，不再二次构建）
  *   5) 等生产 /build.json 与本地 version + commit + builtAt + distSha256 四项一致
