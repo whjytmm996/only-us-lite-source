@@ -1,0 +1,545 @@
+﻿import type {
+  CmsBrowseFilm,
+  CmsBrowseResponse,
+  CmsHomeResponse,
+  CmsEpisode,
+  CmsFilm,
+  CmsLine,
+  CmsSearchResponse,
+  CmsSourceStatus,
+} from '../../src/lib/cms'
+import { createSigner, type HlsEnv, type HlsSigner } from './hls'
+import type { RoomEnv } from './room'
+import cmsSources from './cms-sources.json'
+
+/**
+ * 苹果CMS 采集站聚合（Pages Functions 侧）。
+ *
+ * 只请求各站 `ac=detail` 的 JSON 接口，取 vod_name / vod_year / vod_pic /
+ * vod_play_from / vod_play_url；多源并行、单源超时隔离、保留来源标识、同名去重。
+ */
+
+export type CmsSourceConfig = {
+  id: string
+  name: string
+  api: string
+  /** 对应 D1 cms_sources.is_adult；种子 JSON 没有该字段时按普通片源处理。 */
+  isAdult?: boolean
+}
+
+type SourceDbRow = {
+  id: string
+  name: string
+  api: string
+  is_adult?: number | string | null
+}
+
+function sourceIsAdult(source: CmsSourceConfig): boolean {
+  return source.isAdult === true
+}
+
+/** 采集站清单兜底种子：D1 不可用或为空时回退到打包的 cms-sources.json，绝不因后台挂而搜不了片。 */
+export const CMS_SOURCES: CmsSourceConfig[] = cmsSources as CmsSourceConfig[]
+
+const SOURCES_TTL_MS = 10_000
+let sourcesCache: { at: number; rows: CmsSourceConfig[] } | null = null
+
+/**
+ * 运行时源站清单：优先读 D1（后台增删改启停即时生效），~10s isolate 内缓存省每次搜索一次读。
+ * D1 异常 / 表为空 → 回退打包 JSON。只取 enabled=1，按 sort 排序。
+ */
+export async function loadSources(env: RoomEnv): Promise<CmsSourceConfig[]> {
+  const now = Date.now()
+  if (sourcesCache && now - sourcesCache.at < SOURCES_TTL_MS) return sourcesCache.rows
+  try {
+    if (env.ROOM_DB) {
+      let rawRows: SourceDbRow[] = []
+      try {
+        const { results } = await env.ROOM_DB
+          .prepare('SELECT id, name, api, is_adult FROM cms_sources WHERE enabled = 1 ORDER BY sort, id')
+          .all<SourceDbRow>()
+        rawRows = results ?? []
+      } catch {
+        // 老库还没加 is_adult 列时退回基础列：不因缺列把整个片源表退回种子。
+        const { results } = await env.ROOM_DB
+          .prepare('SELECT id, name, api FROM cms_sources WHERE enabled = 1 ORDER BY sort, id')
+          .all<SourceDbRow>()
+        rawRows = results ?? []
+      }
+      if (rawRows.length > 0) {
+        const rows: CmsSourceConfig[] = rawRows.map(row => ({
+          id: row.id,
+          name: row.name,
+          api: row.api,
+          isAdult: Number(row.is_adult) === 1,
+        }))
+        sourcesCache = { at: now, rows }
+        return rows
+      }
+    }
+  } catch {
+    // 落到兜底种子
+  }
+  return CMS_SOURCES
+}
+
+/** 后台连通性测试：复用 fetchSource 探一次，返回真实耗时与条数。后台可放宽超时，避免慢站被误杀。 */
+export async function probeCmsSource(
+  source: CmsSourceConfig,
+  query = '电影',
+  timeoutMs = SOURCE_TIMEOUT_MS,
+): Promise<{ ok: boolean; count: number; ms: number; error?: string }> {
+  const start = Date.now()
+  const { status } = await fetchSource(source, query, timeoutMs)
+  return { ok: status.ok, count: status.count, ms: Date.now() - start, error: status.error }
+}
+
+const SOURCE_TIMEOUT_MS = 3500
+const MAX_FILMS = 12
+const MAX_BROWSE_FILMS = 30
+const M3U8_RE = /\.m3u8(?:[?#]|$)/i
+
+type RawVod = {
+  vod_name?: unknown
+  vod_year?: unknown
+  type_name?: unknown
+  vod_remarks?: unknown
+  vod_pic?: unknown
+  vod_play_from?: unknown
+  vod_play_url?: unknown
+  vod_score?: unknown
+  vod_time?: unknown
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : value === undefined || value === null ? '' : String(value).trim()
+}
+
+/** 匹配用的标题归一化：忽略空格、标点与全半角差异。 */
+function normalizeName(name: string): string {
+  return name.toLowerCase().replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）[\]【】_/|]+/g, '')
+}
+
+/**
+ * 合并用的主标题：去掉季/部后缀和常见版本前缀，让「庆余年 / 庆余年 第一季」
+ * 「后宫·甄嬛传 / 甄嬛传」这类同一年份的别名归到同一部片；年份仍参与判定，第二季不会并进第一季。
+ */
+/**
+ * 长片名查询压缩：采集站对超过 40 字的简体长标题几乎不命中原条，
+ * 但标题里的强资源编码（FC2PPV3024763 / SSIS-123）命中稳定。
+ * 只在超过 40 字时提取编码，短查询保持原样；没有可靠编码就退回原查询。
+ */
+export function cmsSearchQuery(rawQuery: string): string {
+  const query = rawQuery.trim()
+  if (query.length <= 40) return query
+  const tokens = query.match(/[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/g) ?? []
+  const code = tokens
+    .map(token => token.replace(/^-+|-+$/g, ''))
+    .filter(token => {
+      if (token.length < 6 || token.length > 40) return false
+      if (/^(?:web|dl|webdl|web-dl|hdtv|bluray|bdrip|remux|hdr|hdr10|hevc|avc|x264|x265|h264|h265|aac|ac3|dts|1080p|720p|2160p|4k)/i.test(token)) return false
+      const letters = token.match(/[A-Za-z]/g)?.length ?? 0
+      const digits = token.match(/\d/g)?.length ?? 0
+      if (letters < 3 || digits < 2) return false
+      return /^[A-Za-z]{2,8}-?\d{2,8}$/.test(token) || /\d{4,}/.test(token)
+    })
+    .sort((a, b) => b.length - a.length)[0]
+  return code || query
+}
+
+export function baseTitleName(name: string): string {
+  return normalizeName(name)
+    .replace(/(?:第[0-9一二三四五六七八九十百]+(?:季|部)|season[0-9]+|s[0-9]{1,2})$/i, '')
+    .replace(/^(?:电视剧|电影|大电影|动画|剧场版|后宫|新)(?=.)/, '')
+}
+
+/** 年份归一：部分采集站写「2019–」「2019年」，统一取前四位年份，避免同一部剧被拆成两部。 */
+function normalizeYear(year: string): string {
+  const match = year.match(/\d{4}/)
+  return match ? match[0] : year.trim()
+}
+
+/**
+ * 条目级成人识别：除了片源的 is_adult=1，还给类型/标题兜底。
+ * 混合采集站会把成人条目混在普通分类里，单靠片源标记会漏进首页与搜索。
+ */
+const ADULT_TYPE_RE =
+  /(情色|色情|伦理|福利|写真|萝莉|少女|国产视频|国产传媒|传媒|探花|素人|自拍|偷拍|主播|麻豆|91|成人|三级|理论|微拍|直播|网红|黑料|av|人妻|制服|诱惑|cosplay|换脸|国产专区|抖音视频|抖音|网曝|泄密|流出|无码|有码|女优|中文字幕|精品|御姐|女同|同性|熟女|少妇|学生|空姐|护士|丝袜|美腿|巨乳|大奶|爆乳|童颜|嫩模|激情|偷情|出轨|约会|里番|辣妹|古装扮演|瑜伽裤|欧美系列|网爆黑料|绿帽|国产大制作|淫妻|自拍偷拍|主播女网红|深夜视频)/i
+const ADULT_TITLE_RE =
+  /(探花|麻豆|无码|有码|无套|内射|中出|颜射|口交|自慰|潮吹|约炮|嫖娼|爆操|猛插|性交|乱伦|迷奸|嫩妹|少萝|淫妻|淫水|调教|女优|成人|流出|里番|人妻|制服|诱惑|cosplay|换脸|自拍|偷拍|网曝|泄密)/i
+
+function isAdultMeta(name: string, type: string): boolean {
+  return ADULT_TYPE_RE.test(type) || ADULT_TITLE_RE.test(name)
+}
+
+/** 同一部片的判定键：合并主标题 + 年份。 */
+export function filmKey(name: string, year: string): string {
+  const raw = `${baseTitleName(name)}|${normalizeYear(year)}`
+  let hash = 5381
+  for (let index = 0; index < raw.length; index += 1) {
+    hash = ((hash * 33) ^ raw.charCodeAt(index)) >>> 0
+  }
+  return hash.toString(36)
+}
+
+function m3u8Url(raw: string): string | null {
+  const value = raw.trim()
+  return /^https?:\/\//i.test(value) && M3U8_RE.test(value) ? value : null
+}
+
+/**
+ * 解析 vod_play_from + vod_play_url。
+ * $$$ 分线路、# 分剧集、$ 分集名和地址；只保留 http(s) 的 .m3u8，线路内按 URL 去重。
+ */
+export function parsePlayUrl(source: CmsSourceConfig, playFrom: unknown, playUrl: unknown): CmsLine[] {
+  const groups = text(playUrl).split('$$$')
+  const froms = text(playFrom).split('$$$')
+  const lines: CmsLine[] = []
+
+  groups.forEach((group, index) => {
+    const seen = new Set<string>()
+    const episodes: CmsEpisode[] = []
+
+    for (const item of group.split('#')) {
+      const entry = item.trim()
+      if (!entry) continue
+      const splitAt = entry.indexOf('$')
+      const name = splitAt >= 0 ? entry.slice(0, splitAt).trim() : ''
+      const url = m3u8Url(splitAt >= 0 ? entry.slice(splitAt + 1) : entry)
+      if (!url || seen.has(url)) continue
+      seen.add(url)
+      episodes.push({ name: name || `第${episodes.length + 1}集`, url })
+    }
+
+    if (episodes.length === 0) return
+    const from = froms[index]?.trim() || `line${index + 1}`
+    lines.push({
+      id: `${source.id}:${index}:${from}`,
+      sourceId: source.id,
+      sourceName: source.name,
+      from,
+      ...(sourceIsAdult(source) ? { isAdult: true } : {}),
+      episodes,
+    })
+  })
+
+  return lines
+}
+
+async function fetchSource(
+  source: CmsSourceConfig,
+  query: string,
+  timeoutMs = SOURCE_TIMEOUT_MS,
+  page?: number,
+): Promise<{ status: CmsSourceStatus; vods: RawVod[] }> {
+  const api = new URL(source.api)
+  api.searchParams.set('ac', 'detail')
+  api.searchParams.set('wd', query)
+  if (page) api.searchParams.set('pg', String(page))
+
+  try {
+    const response = await fetch(api.toString(), {
+      headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' },
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!response.ok) {
+      return { status: { id: source.id, name: source.name, ok: false, count: 0, error: `HTTP ${response.status}` }, vods: [] }
+    }
+    const body = (await response.json()) as { list?: unknown }
+    const vods = Array.isArray(body?.list) ? (body.list as RawVod[]) : []
+    return { status: { id: source.id, name: source.name, ok: true, count: vods.length }, vods }
+  } catch (error) {
+    const reason =
+      error instanceof Error && error.name === 'TimeoutError'
+        ? `${Math.round(timeoutMs / 100) / 10} 秒超时`
+        : error instanceof Error
+          ? error.message
+          : '请求失败'
+    return { status: { id: source.id, name: source.name, ok: false, count: 0, error: reason }, vods: [] }
+  }
+}
+
+/**
+ * 决定每一集怎么播。搜索时不再探测播放主机：一次探测最长 3.2 秒，占整次搜索的大半，
+ * 而且探测结果只影响“直连还是走代理”这一个选择。
+ * - http 流：页面是 https，必须走站内代理；
+ * - https 流：先按直连给，直连被源站拒（403 / 无 CORS）时播放器会自动改走代理重试一次。
+ * 代理地址在这里先签好备用，播放器切换时不用再请求接口。
+ */
+async function attachRoutes(lines: CmsLine[], signer: HlsSigner): Promise<CmsLine[]> {
+  return Promise.all(
+    lines.map(async line => ({
+      ...line,
+      episodes: await Promise.all(
+        line.episodes.map(async (episode: CmsEpisode) => {
+          const proxy = await signer.path(episode.url)
+          if (episode.url.startsWith('http://')) return { ...episode, proxy, proxyOnly: true }
+          return { ...episode, proxy, direct: true }
+        }),
+      ),
+    })),
+  )
+}
+
+type CollectedFilm = {
+  key: string
+  name: string
+  year: string
+  type: string
+  remarks: string
+  poster: string
+  lines: CmsLine[]
+  /** 所有贡献线路的源站都标记了 is_adult=1，才归入 18+ 专区。 */
+  adultOnly: boolean
+  /** 条目自身的类型或标题命中成人特征（混合源里漏标的条目靠它兜底）。 */
+  adultMeta: boolean
+  /** 采集站评分（0-10），首页可播片单用。 */
+  score?: number
+}
+
+type CollectedCms = {
+  query: string
+  sources: CmsSourceStatus[]
+  films: CollectedFilm[]
+}
+
+/** 标题相关性：搜索页只保留片名命中查询词的条目，挡掉采集站模糊搜索塞进来的无关/垃圾结果。 */
+function isRelevantTitle(name: string, normalizedQuery: string): boolean {
+  if (!normalizedQuery) return true
+  const title = normalizeName(name)
+  if (!title) return false
+  if (title.includes(normalizedQuery)) return true
+  return title.length >= 2 && normalizedQuery.includes(title)
+}
+
+/** 拉全站、解析并合并（不签代理）；完整搜索与首页摘要共用这一层。 */
+async function collectCms(rawQuery: string, env: RoomEnv, relevantOnly = false): Promise<CollectedCms> {
+  const query = rawQuery.trim()
+  const sources = await loadSources(env)
+  const results = await Promise.all(sources.map(source => fetchSource(source, query)))
+  const byKey = new Map<string, CollectedFilm>()
+  const ranks = new Map<string, number>()
+  const normalizedQuery = normalizeName(query)
+
+  for (let index = 0; index < results.length; index += 1) {
+    const source = sources[index]
+    const sourceAdult = sourceIsAdult(source)
+    for (const vod of results[index].vods) {
+      const name = text(vod.vod_name)
+      if (!name) continue
+      if (relevantOnly && !isRelevantTitle(name, normalizedQuery)) continue
+      const lines = parsePlayUrl(source, vod.vod_play_from, vod.vod_play_url)
+      if (lines.length === 0) continue
+      const year = normalizeYear(text(vod.vod_year))
+      const type = text(vod.type_name)
+      const adultMeta = isAdultMeta(name, type)
+      const key = filmKey(name, year)
+      const existing = byKey.get(key)
+      if (!existing) {
+        ranks.set(key, index)
+        byKey.set(key, {
+          key,
+          name,
+          year,
+          type,
+          remarks: text(vod.vod_remarks),
+          poster: text(vod.vod_pic),
+          lines,
+          adultOnly: sourceAdult,
+          adultMeta,
+        })
+        continue
+      }
+
+      // 普通源也收录同名条目时，整部片留在普通区，并丢掉成人源线路，避免两边混在一起。
+      existing.adultOnly = existing.adultOnly && sourceAdult
+      existing.adultMeta = existing.adultMeta || adultMeta
+      for (const line of lines) {
+        const head = line.episodes[0]?.url
+        const tail = line.episodes[line.episodes.length - 1]?.url
+        const duplicated = existing.lines.some(
+          item => item.episodes[0]?.url === head && item.episodes[item.episodes.length - 1]?.url === tail && item.episodes.length === line.episodes.length,
+        )
+        if (!duplicated) existing.lines.push(line)
+      }
+      if (!existing.poster && text(vod.vod_pic)) existing.poster = text(vod.vod_pic)
+      if (!existing.year && year) existing.year = year
+      if (!existing.type && text(vod.type_name)) existing.type = text(vod.type_name)
+      if (!existing.remarks && text(vod.vod_remarks)) existing.remarks = text(vod.vod_remarks)
+      // 用户搜的就是这个精确片名时，把展示名换回精确写法（季名别名仍共用同一份线路）。
+      if (normalizeName(name) === normalizedQuery && normalizeName(existing.name) !== normalizedQuery) {
+        existing.name = name
+        existing.year = year || existing.year
+        existing.type = text(vod.type_name) || existing.type
+        existing.remarks = text(vod.vod_remarks) || existing.remarks
+        // 改名不换海报：先到的源排序更靠前、海报通常更稳；只在原本没海报时补。
+        if (!existing.poster && text(vod.vod_pic)) existing.poster = text(vod.vod_pic)
+      }
+    }
+  }
+
+  const queryBase = baseTitleName(query)
+  const films = [...byKey.values()]
+    .map(film =>
+      // 普通区只保留普通源线路；成人区保留全部。
+      film.adultOnly || film.adultMeta ? film : { ...film, lines: film.lines.filter(line => !line.isAdult) },
+    )
+    .sort((a, b) => {
+    // 精确同名 > 去掉季名后的同名（如「庆余年 第一季」） > 其他结果。
+    const aNameExact = normalizeName(a.name) === normalizedQuery
+    const bNameExact = normalizeName(b.name) === normalizedQuery
+    const aBaseExact = baseTitleName(a.name) === queryBase
+    const bBaseExact = baseTitleName(b.name) === queryBase
+    const exact = Number(bNameExact) - Number(aNameExact) || Number(bBaseExact) - Number(aBaseExact)
+    // 同等匹配下，后台排在前面的源优先露出；只有同源时才比线路多少。
+    return exact || (ranks.get(a.key) ?? 99) - (ranks.get(b.key) ?? 99) || b.lines.length - a.lines.length
+  })
+
+  return { query, sources: results.map(result => result.status), films }
+}
+
+export async function searchCms(rawQuery: string, env: HlsEnv & RoomEnv, origin?: string): Promise<CmsSearchResponse> {
+  void origin
+  const collected = await collectCms(rawQuery, env)
+  const top = collected.films.slice(0, MAX_FILMS)
+  if (top.length === 0) return { query: collected.query, sources: collected.sources, films: [] }
+  // 只给最终保留的 12 部片签代理，不再为被截掉的条目和每一集白做签名。
+  const signer = await createSigner(env)
+  const films: CmsFilm[] = await Promise.all(
+    top.map(async ({ adultOnly, adultMeta, ...film }) => ({
+      ...film,
+      ...(adultOnly || adultMeta ? { isAdult: true } : {}),
+      lines: await attachRoutes(film.lines, signer),
+    })),
+  )
+  return { query: collected.query, sources: collected.sources, films }
+}
+
+function toBrowseFilm(film: CollectedFilm): CmsBrowseFilm {
+  return {
+    key: film.key,
+    name: film.name,
+    year: film.year,
+    type: film.type,
+    remarks: film.remarks,
+    poster: film.poster,
+    lineCount: film.lines.length,
+    siteCount: new Set(film.lines.map(line => normalizeName(line.sourceName))).size,
+    episodeCount: film.lines.reduce((max, line) => Math.max(max, line.episodes.length), 0),
+    ...(film.adultOnly || film.adultMeta ? { isAdult: true } : {}),
+    ...(film.score ? { score: film.score } : {}),
+  }
+}
+
+/** 首页搜索用摘要：只保留海报/年份/类型/线路与站点数，不带任何剧集地址或签名，体积只有几 KB。 */
+export async function browseCms(rawQuery: string, env: RoomEnv): Promise<CmsBrowseResponse> {
+  const collected = await collectCms(rawQuery, env, true)
+  const normal: CmsBrowseFilm[] = []
+  const adult: CmsBrowseFilm[] = []
+  // 普通区与 18+ 区各自最多 30 部：避免成人源排得靠前时把普通在线片源的名额挤掉。
+  for (const film of collected.films) {
+    const bucket = film.adultOnly || film.adultMeta ? adult : normal
+    if (bucket.length >= MAX_BROWSE_FILMS) continue
+    bucket.push(toBrowseFilm(film))
+  }
+  return { query: collected.query, sources: collected.sources, films: normal, adultFilms: adult }
+}
+
+const HOME_FILM_LIMIT = 60
+const HOME_ADULT_LIMIT = 30
+const HOME_TRAILER_RE = /(预告|花絮|特辑|彩蛋|解说|片段|抢先看|幕后)/
+
+/**
+ * 首页片单：所有启用采集站的最新列表各取第一页，合并同名后保留至少一条 .m3u8 线路的条目。
+ * 不按 TMDB 热播榜推未上映片：这里每条都来自正在更新的采集站，点进详情就能选源开播。
+ * 普通条目进 films，成人条目（成人源或类型/标题命中）单列 adultFilms；
+ * 前端默认只渲染 films，用户在页面上主动点开后才渲染 adultFilms。
+ */
+export async function browseCmsHome(env: RoomEnv): Promise<CmsHomeResponse> {
+  const sources = await loadSources(env)
+  const results = await Promise.all(sources.map(source => fetchSource(source, '', SOURCE_TIMEOUT_MS, 1)))
+  const byKey = new Map<string, CollectedFilm & { sites: Set<string>; latest: string }>()
+
+  for (let index = 0; index < results.length; index += 1) {
+    const source = sources[index]
+    const sourceAdult = sourceIsAdult(source)
+    for (const vod of results[index].vods) {
+      const name = text(vod.vod_name)
+      if (!name || HOME_TRAILER_RE.test(name)) continue
+      const lines = parsePlayUrl(source, vod.vod_play_from, vod.vod_play_url)
+      if (lines.length === 0) continue
+      const year = normalizeYear(text(vod.vod_year))
+      const type = text(vod.type_name)
+      const adultMeta = isAdultMeta(name, type)
+      const key = filmKey(name, year)
+      const score = Math.max(0, Math.min(10, Number.parseFloat(text(vod.vod_score)) || 0))
+      const latest = text(vod.vod_time)
+      const existing = byKey.get(key)
+      if (!existing) {
+        byKey.set(key, {
+          key,
+          name,
+          year,
+          type,
+          remarks: text(vod.vod_remarks),
+          poster: text(vod.vod_pic),
+          lines,
+          adultOnly: sourceAdult,
+          adultMeta,
+          score,
+          sites: new Set([source.id]),
+          latest,
+        })
+        continue
+      }
+      existing.sites.add(source.id)
+      existing.adultOnly = existing.adultOnly && sourceAdult
+      existing.adultMeta = existing.adultMeta || adultMeta
+      existing.score = Math.max(existing.score ?? 0, score)
+      if (latest > existing.latest) existing.latest = latest
+      for (const line of lines) {
+        const head = line.episodes[0]?.url
+        const tail = line.episodes[line.episodes.length - 1]?.url
+        const duplicated = existing.lines.some(
+          item => item.episodes[0]?.url === head && item.episodes[item.episodes.length - 1]?.url === tail && item.episodes.length === line.episodes.length,
+        )
+        if (!duplicated) existing.lines.push(line)
+      }
+      if (!existing.poster && text(vod.vod_pic)) existing.poster = text(vod.vod_pic)
+      if (!existing.year && year) existing.year = year
+      if (!existing.type && type) existing.type = type
+      if (!existing.remarks && text(vod.vod_remarks)) existing.remarks = text(vod.vod_remarks)
+    }
+  }
+
+  // 普通条目只保留普通线路；成人条目的线路全部保留。
+  const all = [...byKey.values()].map(film =>
+    film.adultOnly || film.adultMeta ? film : { ...film, lines: film.lines.filter(line => !line.isAdult) },
+  )
+  const rankOf = (film: CollectedFilm & { sites: Set<string> }) => {
+    const episodes = film.lines.reduce((max, line) => Math.max(max, line.episodes.length), 0)
+    return (
+      film.sites.size * 100 +
+      Math.min(film.lines.length, 12) * 8 +
+      (episodes === 1 ? 260 : 0) +
+      (film.score ?? 0) * 3
+    )
+  }
+  const pick = (list: (CollectedFilm & { sites: Set<string>; latest: string })[], limit: number) =>
+    [...list]
+      .sort((a, b) => rankOf(b) - rankOf(a))
+      .slice(0, limit)
+      .map(item => toBrowseFilm(item))
+  // 满分/接近满分但没海报或没年份的条目数据不可信，不进首页推荐池（搜索仍可按名命中）。
+  const reliableForHome = (film: CollectedFilm) => !((film.score ?? 0) >= 9.9 && (!film.poster || !film.year))
+  const normal = pick(
+    all.filter(film => !(film.adultOnly || film.adultMeta) && reliableForHome(film)),
+    HOME_FILM_LIMIT,
+  )
+  const adult = pick(
+    all.filter(film => (film.adultOnly || film.adultMeta) && reliableForHome(film)),
+    HOME_ADULT_LIMIT,
+  )
+
+  return { updatedAt: Date.now(), sources: results.map(result => result.status), films: normal, adultFilms: adult }
+}
