@@ -1,4 +1,6 @@
 {
+  // 警告：Pages 项目的 D1 绑定由所有分支共享（含生产 only-us-rooms-apac）。
+  // PR / preview 门禁禁止部署 Pages 或运行写 D1 的门禁；只在 CI preview-gate 本地构建与静态检查。
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "only-us-lite",
   "compatibility_date": "2026-11-27",

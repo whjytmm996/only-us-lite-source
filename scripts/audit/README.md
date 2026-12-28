@@ -42,7 +42,7 @@ node scripts/audit/prod-audit.mjs --deep               # 仅主链路深度：�
 
 ## 关联门禁脚本
 
-- `scripts/deploy-verified.mjs`（`npm run deploy:verify`）：每次部署后的硬门禁；构建 → `wrangler pages deploy` → 等生产 `/build.json` 与本地 `version + builtAt` 对齐 → 依次跑 `prod-audit`（20 项）→ `push-report` → `ux-state-audit`（45 项）→ `room-mobile-ui`（19 项）→ `player-immersion-audit`（28 项）→ `room-join-sync-audit`（7 项）→ `room-entry-cast-audit`（22 项）→ `room-line-collapse-audit`（24 项）→ `home-motion-audit`（56 项）→ `admin-prod-smoke`（26 项）→ `copy-prod-smoke`（10 项）→ `solo-viewing-audit`（43 项，共 300 项）→ 输出汇总退出码；任一失败退出码非 0。`--verify-only` 可跳过构建与部署，按同一链路只测生产（每日定时任务入口）。
+- `scripts/deploy-verified.mjs`（`npm run deploy:verify`，**仅 CI 的 `release-production` job 作为正式发布入口**；要求 clean worktree + `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID`，禁止个人 wrangler 登录发布）：构建 → `wrangler pages deploy`（不带 `--commit-dirty`）→ 等生产 `/build.json` 与本地 `version + commit + builtAt` 对齐 → 依次跑 `prod-audit`（20 项）→ `push-report` → `ux-state-audit`（45 项）→ `room-mobile-ui`（19 项）→ `player-immersion-audit`（28 项）→ `room-join-sync-audit`（7 项）→ `room-entry-cast-audit`（22 项）→ `room-line-collapse-audit`（24 项）→ `home-motion-audit`（56 项）→ `admin-prod-smoke`（26 项）→ `copy-prod-smoke`（10 项）→ `solo-viewing-audit`（43 项，共 300 项）→ 输出汇总退出码；任一失败退出码非 0。`--verify-only` 可跳过构建与部署，按同一链路只测生产（每日定时任务入口）。
 - `scripts/audit/admin-prod-smoke.mjs`（`npm run audit:admin`）：生产后台上线冒烟，桌面 1440×1000 + 手机 390×844 全 7 个 tab 只读走查，26 项；覆盖总览数据、房间、片源、线路、安全页 IP 地区、发布页版本/体检报告/文案、浏览器快检 3/3、日志页服务端事件与刷新、空态跳转、全页无 JS/console 报错、无 4xx/5xx、无横向溢出。
 - `scripts/audit/player-immersion-audit.mjs`：播放器沉浸式回归 28 项，覆盖桌面控制条 4500ms 自动隐藏/鼠标与快捷键唤起/悬停驻留/暂停常驻/表情避字幕/投屏状态条、手机竖屏与横屏单击唤醒不误触暂停与全屏安全区、双端 TA 进度点同帧淡出与暂停态；用内置 WebM 测试片（支持 Range seek）走真实房间接口，结束后自动解散临时房。
 - `scripts/audit/room-join-sync-audit.mjs`：双端「播放中后加入」同步回归 7 项，A 先播到 3.8s 后 B 才进房；断言 A 不被回拽（回跳 ≤0.75s）、B 2.5s 内对齐且稳态差 ≤1.5s、B 未广播落后 `play` 覆盖共享进度、房间快照与双端一致、暂停后由 A 恢复仍能带动 B、无报错；内置 WebM 支持 Range，自动解散临时房。
@@ -59,3 +59,5 @@ node scripts/audit/prod-audit.mjs --deep               # 仅主链路深度：�
 - 新增检查项就加 `check(id, name, ok, detail)`，id 简短稳定，别改老 id（历史 JSON 要能对齐）。
 - 改阈值必须同时改本表，说明理由。
 - 生产探测经代理，`open()` 已带 4 次重试抗 `ERR_TUNNEL_CONNECTION_FAILED`；仍失败说明代理挂了，先查环境再怀疑站点。
+
+- 旧契约测试（18+ 默认隐藏、adultFilms 独立分桶）已归档到 `scripts/audit/archive/`，原因与复核到期日见该目录 README；不要再把它们加回日常门禁。

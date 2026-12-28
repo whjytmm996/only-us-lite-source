@@ -149,39 +149,26 @@ releases/       最近三次可回滚的 dist 包
 
 ## 部署
 
-**每次发布必须走带实测的门禁入口**，构建 → 部署 → 等生产版本对齐 → 生产主链路 20 项 + 正常界面 UX 45 项 + 后台全 tab 26 项等 300 项全部跑完；任一步失败退出码非 0，不得宣称发布成功。
+**唯一自动发布入口是 GitHub Actions（`.github/workflows/release.yml`）**，必须按“构建 → 门禁 → 部署 → 生产实测 → 回滚包”跑完整链路：
+
+- `pull_request`：只跑 `preview-gate`（干净工作区检查 + `npm run build` + `npm run lint`），**不部署、不携带 Cloudflare / 后台密钥、不触碰生产 D1**。`wrangler.jsonc` 的 `ROOM_DB` 是项目级绑定，PR 严禁创建 Pages 预览部署或跑写库门禁。
+- `push main` / 手动触发：`release-production` 使用最小权限 `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` 部署 Pages，再跑 `npm run deploy:verify` 的 300 项生产实测；任一步失败退出码非 0，不得宣称发布成功。成功后自动把 `dist` 打成回滚包发布到 GitHub Release（tag 对应真实 commit，只保留最近 3 个 `rollback-*`）。
+
+CI Secrets（配置在 GitHub `production` environment）：`CLOUDFLARE_API_TOKEN`（仅需 Cloudflare Pages 部署权限）、`CLOUDFLARE_ACCOUNT_ID`、`ADMIN_TOKEN`。令牌只从环境变量读取，不写进仓库、日志、报告或聊天。
+
+本地只做验证：
 
 ```bash
-cd /home/user/TVtogether-lite-Last
-npm run deploy:verify            # 发布 + 自动实测（需要后台管理员令牌，见下）
-npm run deploy:verify -- --deep  # 含深度轮换体检
+npm ci
+npm run build                    # 工作区必须干净；dirty 时 stamp:sw 直接失败
+npm run lint                     # 0 errors
+node scripts/deploy-verified.mjs --verify-only  # 只测生产，不部署
+node scripts/deploy-verified.mjs --verify-only --deep
 ```
+
+本地要复现完整发布，必须显式提供 CI 同款最小权限环境变量 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、`ADMIN_TOKEN` 后运行 `npm run deploy:verify`；脚本会拒绝缺少凭据、拒绝 dirty 工作区，且要求线上 `build.json` 的 `version + commit + builtAt` 与本地产物完全一致。**禁止个人 wrangler 登录态发布，禁止把 dist 传到个人电脑发布。**
 
 管理员令牌只从环境变量或本机密钥文件读取，不写进仓库和日志：`ADMIN_TOKEN=...`，或放 `~/.config/only-us/admin-token`（Windows 为 `%USERPROFILE%\.only-us\admin-token`）。
-
-只重跑实测、不重新部署：
-
-```bash
-node scripts/deploy-verified.mjs --verify-only
-```
-
-手动部署 / 回滚（仅排障或回滚时用，部署后仍要跑 `--verify-only`）：
-
-```powershell
-# 先清代理，否则 wrangler 会走本地代理超时
-Remove-Item Env:HTTPS_PROXY, Env:HTTP_PROXY -ErrorAction SilentlyContinue
-
-# Pages（preview 与 production 同一个项目，branch main = 生产）
-node --dns-result-order=ipv4first node_modules\wrangler\bin\wrangler.js pages deploy dist --project-name only-us-lite --branch main --commit-dirty=true
-
-# 房间 WebSocket Worker（改动 workers/room-ws 时必须单独部署）
-npx wrangler deploy -c workers/room-ws/wrangler.jsonc
-
-# D1（新环境首次建库）
-npx wrangler d1 execute only-us-rooms-apac --remote --file db/rooms.sql
-# D1（已有环境的增量迁移，按 db/migrations 序号来）
-npx wrangler d1 execute only-us-rooms-apac --remote --file db/migrations/0001_room_lease.sql
-```
 
 生产：<https://only-us-lite.pages.dev>
 

@@ -2,9 +2,10 @@
  * 发布后自动实测门禁（每次部署必须走这个入口）
  *
  * 默认流程：
- *   1) npm run build（check-version + tsc -b + vite build + worker + stamp:sw）
- *   2) wrangler pages deploy dist --project-name only-us-lite --branch main --commit-dirty=true
- *   3) 等生产 /build.json 与本地 dist/build.json 的 version + builtAt 完全一致
+ *   1) 校验工作区干净，并校验 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID（CI 最小权限 API Token；禁止个人 wrangler 登录）
+ *   2) npm run build（check-version + tsc -b + vite build + worker + stamp:sw；dirty 构建直接失败）
+ *   3) wrangler pages deploy dist --project-name only-us-lite --branch main
+ *   4) 等生产 /build.json 与本地 dist/build.json 的 version + commit + builtAt 完全一致
  *   4) node scripts/audit/prod-audit.mjs      （主链路 + 房间 + 播放 + 换线 + 搜索缓存，20 项）
  *   5) node scripts/audit/push-report.mjs     （把 latest.json 回传生产后台「发布与体检」）
  *   6) node scripts/audit/ux-state-audit.mjs  （正常界面首页状态，45 项）
@@ -26,7 +27,7 @@
  * 令牌读取：ADMIN_TOKEN 环境变量 → ONLY_US_ADMIN_TOKEN_FILE → ~/.config/only-us/admin-token
  * （Windows：%USERPROFILE%\.only-us\admin-token）。令牌不写入日志、报告或命令行参数。
  */
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -91,6 +92,26 @@ function runStep(name, command, args, options = {}) {
 let syncOk = true
 
 if (!VERIFY_ONLY) {
+  const cfToken = (process.env.CLOUDFLARE_API_TOKEN ?? '').trim()
+  const cfAccount = (process.env.CLOUDFLARE_ACCOUNT_ID ?? '').trim()
+  if (!cfToken || !cfAccount) {
+    console.error('缺少 CI 部署凭据：请设置 CLOUDFLARE_API_TOKEN 与 CLOUDFLARE_ACCOUNT_ID（最小权限 API Token）。禁止使用个人 wrangler 登录态发布。')
+    process.exit(2)
+  }
+  let headCommit = ''
+  try {
+    headCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO, encoding: 'utf8' }).trim()
+    const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: REPO, encoding: 'utf8' }).trim()
+    if (!headCommit || dirty) {
+      console.error(`工作区不干净，拒绝构建与部署：${headCommit ? dirty.split('\n').slice(0, 10).join('；') : '读不到 HEAD'}`)
+      process.exit(1)
+    }
+  } catch (error) {
+    console.error(`无法确认干净 git 提交：${error instanceof Error ? error.message : String(error)}`)
+    process.exit(1)
+  }
+  console.log(`▶ 发布基线：${headCommit.slice(0, 7)} · 工作区干净 · Cloudflare API Token 已配置`)
+
   const build = runStep('构建（check-version + tsc + vite + worker + SW）', npmBin, ['run', 'build'], { timeout: 240000 })
   if (!build.ok) {
     console.error('\n构建失败，未部署。')
@@ -103,7 +124,7 @@ if (!VERIFY_ONLY) {
   const deploy = runStep(
     `部署 Pages（${PROJECT} / main）`,
     process.execPath,
-    ['--dns-result-order=ipv4first', wranglerBin, 'pages', 'deploy', 'dist', '--project-name', PROJECT, '--branch', 'main', '--commit-dirty=true'],
+    ['--dns-result-order=ipv4first', wranglerBin, 'pages', 'deploy', 'dist', '--project-name', PROJECT, '--branch', 'main'],
     { env: deployEnv, timeout: 240000 },
   )
   if (!deploy.ok) {
@@ -118,7 +139,7 @@ if (!VERIFY_ONLY) {
     console.error(`读不了 dist/build.json：${error instanceof Error ? error.message : error}`)
     process.exit(2)
   }
-  console.log(`\n▶ 核对生产版本 + 构建时间（${localBuild.version} · ${localBuild.builtAt}）`)
+  console.log(`\n▶ 核对生产版本 + 提交 + 构建时间（${localBuild.version} · ${localBuild.commit?.slice(0, 7) ?? '?'} · ${localBuild.builtAt}）`)
   let matched = null
   let lastSeen = '无响应'
   const deadline = Date.now() + 90000
@@ -128,7 +149,11 @@ if (!VERIFY_ONLY) {
       if (response.ok) {
         const remote = await response.json()
         lastSeen = JSON.stringify({ version: remote.version, commit: remote.commit, builtAt: remote.builtAt })
-        if (remote.version === localBuild.version && remote.builtAt === localBuild.builtAt) {
+        if (
+          remote.version === localBuild.version &&
+          remote.commit === localBuild.commit &&
+          remote.builtAt === localBuild.builtAt
+        ) {
           matched = remote
           break
         }
@@ -141,7 +166,7 @@ if (!VERIFY_ONLY) {
     await sleep(3000)
   }
   if (!matched) {
-    console.error(`❌ 生产 /build.json 90 秒内未与本地构建对齐：本地 ${localBuild.version}/${localBuild.builtAt} · 线上 ${lastSeen}`)
+    console.error(`❌ 生产 /build.json 90 秒内未与本地构建对齐（version + commit + builtAt）：本地 ${localBuild.version}/${localBuild.commit}/${localBuild.builtAt} · 线上 ${lastSeen}`)
     syncOk = false
   } else {
     console.log(`✅ 生产已切到新构建 · ${matched.version} · ${matched.commit?.slice(0, 7) ?? '?'} · ${matched.builtAt}`)
