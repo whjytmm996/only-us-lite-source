@@ -56,10 +56,49 @@ export type CmsBrowseFilm = {
   overview?: string
   runtime?: number
   voteAverage?: number
-  voteSource?: 'tmdb' | 'cms' | 'none'
+  voteSource?: 'tmdb' | 'douban' | 'cms' | 'none'
+  /** 已通过 TMDB 或豆瓣档案核对（首页推荐位只消费有这个标记的条目）。 */
+  verifiedBy?: 'tmdb' | 'douban'
   tmdbId?: number
   tmdbMediaType?: 'movie' | 'tv'
+  doubanId?: string
+  /** 地区（由 TMDB 原语言推断，用于影牛式卡片副标题）。 */
+  region?: string
+  /** 识别前采集站原始片名：详情页查线路仍按它搜。 */
+  sourceTitle?: string
   posterHd?: boolean
+}
+
+/** 首页识别接口的入参：只传片名/年份/集数，不传线路。 */
+export type CmsRecognitionInput = {
+  key: string
+  name: string
+  year: string
+  episodeCount: number
+}
+
+export type CmsRecognition = {
+  source: 'tmdb' | 'douban'
+  tmdbId?: number
+  tmdbMediaType?: 'movie' | 'tv'
+  doubanId?: string
+  poster?: string
+  backdrop?: string
+  overview?: string
+  year?: number
+  voteAverage?: number
+  voteCount?: number
+  genres?: string[]
+  runtime?: number
+  title?: string
+  originalTitle?: string
+  region?: string
+}
+
+export type CmsRecognizeResponse = {
+  matches: Record<string, CmsRecognition>
+  /** 本轮因上游配额/超时还没结论的 key；客户端再发一轮，不能当未收录。 */
+  pending: string[]
 }
 
 export type CmsBrowseResponse = {
@@ -70,11 +109,14 @@ export type CmsBrowseResponse = {
   adultFilms?: CmsBrowseFilm[]
 }
 
-/** 首页「今晚可看」：所有采集站最新条目合并返回，18+ 与普通条目都放在 films。 */
+/** 首页片单：films 是待 TMDB/豆瓣核对的候选，fallbackFilms 是未收录模板的原始池。 */
 export type CmsHomeResponse = {
   updatedAt: number
   sources: CmsSourceStatus[]
   films: CmsBrowseFilm[]
+  fallbackFilms?: CmsBrowseFilm[]
+  /** 前端完成识别后写入缓存的时间戳；服务端不返回，仅用于判断本地缓存可直接展示。 */
+  recognizedAt?: number
   /** @deprecated since 1.9.2 — 兼容旧结构保留，服务端固定返回 []；新代码不要再消费。 */
   adultFilms?: CmsBrowseFilm[]
 }
@@ -164,8 +206,8 @@ export async function browseCms(query: string, signal?: AbortSignal): Promise<Cm
   return requestCms<CmsBrowseResponse>(new URLSearchParams({ wd, compact: '1' }), signal)
 }
 
-/** 首页可播片单缓存：服务端已缓存 10 分钟，前端再兜一层，刷新页面先秒出上次片单。 */
-const HOME_CACHE_KEY = 'only-us-cms-home-v3'
+/** 首页可播片单缓存：服务端已缓存 10 分钟，前端只缓存完成 TMDB/豆瓣识别后的最终结果。 */
+const HOME_CACHE_KEY = 'only-us-cms-home-v4'
 const HOME_CACHE_TTL = 10 * 60 * 1000
 let homeMemoryCache: { at: number; value: CmsHomeResponse } | null = null
 
@@ -175,7 +217,7 @@ export function readCachedCmsHome(): CmsHomeResponse | null {
     const raw = window.localStorage.getItem(HOME_CACHE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as { at?: number; value?: CmsHomeResponse }
-    if (!parsed?.at || !parsed.value || !Array.isArray(parsed.value.films)) return null
+    if (!parsed?.at || !parsed.value || !Array.isArray(parsed.value.films) || typeof parsed.value.recognizedAt !== 'number') return null
     if (Date.now() - parsed.at > HOME_CACHE_TTL) return null
     homeMemoryCache = { at: parsed.at, value: parsed.value }
     return parsed.value
@@ -193,11 +235,92 @@ export function writeCachedCmsHome(value: CmsHomeResponse): void {
   }
 }
 
-/** 首页片单：服务端把所有采集站最新列表合并成有线路的条目，18+ 与普通条目一起返回。 */
+/** 首页候选片单：服务端返回待识别的影视剧候选和未收录兜底池，不写缓存（等识别完再写最终结果）。 */
 export async function browseCmsHome(signal?: AbortSignal): Promise<CmsHomeResponse> {
-  const value = await requestCms<CmsHomeResponse>(new URLSearchParams(), signal, '/cms/home')
-  writeCachedCmsHome(value)
-  return value
+  return requestCms<CmsHomeResponse>(new URLSearchParams(), signal, '/cms/home')
+}
+
+/** 批量用 TMDB / 豆瓣核对候选片身份；单次最多 48 部，返回命中与未查完的 pending。 */
+export async function recognizeCmsFilms(items: CmsRecognitionInput[], signal?: AbortSignal): Promise<CmsRecognizeResponse> {
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), 30000)
+  const abort = () => controller.abort()
+  signal?.addEventListener('abort', abort, { once: true })
+  try {
+    const response = await fetch(apiUrl('/cms/recognize'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ items }),
+      signal: controller.signal,
+    })
+    const text = await response.text()
+    let body: unknown = null
+    try {
+      body = text ? JSON.parse(text) : null
+    } catch {
+      throw new Error('识别接口返回了非 JSON 内容')
+    }
+    if (!response.ok) {
+      const message = (body as { error?: string } | null)?.error
+      throw new Error(message || `识别接口请求失败（HTTP ${response.status}）`)
+    }
+    const parsed = body as CmsRecognizeResponse | null
+    return {
+      matches: parsed?.matches && typeof parsed.matches === 'object' ? parsed.matches : {},
+      pending: Array.isArray(parsed?.pending) ? parsed.pending : [],
+    }
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw new Error('识别接口超时')
+    throw error instanceof Error ? error : new Error('识别接口请求失败')
+  } finally {
+    window.clearTimeout(timeout)
+    signal?.removeEventListener('abort', abort)
+  }
+}
+
+const STANDARD_CMS_GENRES = new Set(['动作', '喜剧', '科幻', '剧情', '爱情', '悬疑', '动画', '奇幻', '冒险', '犯罪', '惊悚', '恐怖', '战争', '家庭', '历史', '音乐', '纪录片'])
+
+function splitGenre(raw: string): string[] {
+  if (raw === '动作冒险') return ['动作', '冒险']
+  if (raw === '科幻奇幻') return ['科幻', '奇幻']
+  return STANDARD_CMS_GENRES.has(raw) ? [raw] : []
+}
+
+/** 把 `/api/cms/recognize` 的命中资料合进采集条目；只信 TMDB/豆瓣评分，不保留采集站 score。 */
+export function applyCmsRecognition(film: CmsBrowseFilm, match: CmsRecognition): CmsBrowseFilm {
+  const genres = Array.from(new Set([...(match.genres ?? []).flatMap(splitGenre), ...(match.genres ?? []).filter(name => STANDARD_CMS_GENRES.has(name))]))
+  const mediaType = match.tmdbMediaType ?? (film.episodeCount > 1 ? 'tv' : 'movie')
+  const category: CmsBrowseFilm['category'] =
+    genres.some(name => ['真人秀', '脱口秀', '新闻'].includes(name))
+      ? '综艺'
+      : genres.includes('动画') || /动漫|动画|番剧|漫剧/.test(film.type)
+        ? '动漫'
+        : mediaType === 'movie'
+          ? '电影'
+          : '剧集'
+  const { score: _rawScore, ...rest } = film
+  void _rawScore
+  return {
+    ...rest,
+    sourceTitle: film.sourceTitle || film.name,
+    name: match.title || film.name,
+    year: match.year ? String(match.year) : film.year,
+    poster: match.poster || film.poster,
+    ...(match.backdrop ? { backdrop: match.backdrop } : {}),
+    ...(match.overview ? { overview: match.overview } : {}),
+    genres: genres.length > 0 ? genres : film.genres,
+    category,
+    ...(match.runtime ? { runtime: match.runtime } : {}),
+    ...(typeof match.voteAverage === 'number' && match.voteAverage > 0
+      ? { voteAverage: match.voteAverage, voteSource: match.source }
+      : { voteSource: 'none' as const }),
+    verifiedBy: match.source,
+    ...(match.tmdbId ? { tmdbId: match.tmdbId } : {}),
+    ...(match.tmdbMediaType ? { tmdbMediaType: match.tmdbMediaType } : {}),
+    ...(match.doubanId ? { doubanId: match.doubanId } : {}),
+    ...(match.region ? { region: match.region } : {}),
+    posterHd: Boolean(match.poster),
+  }
 }
 
 /** 集名归一化：第01集 / 第1集 / 01 视为同一集；「第1-20集」不参与单集匹配。 */

@@ -97,15 +97,15 @@ async function getJson<T>(url: string, referer: string): Promise<T | null> {
   }
 }
 
-/** 搜索建议。只保留影视条目（豆瓣会混进人物/书籍）。 */
-export async function suggestDouban(query: string): Promise<DoubanSuggestion[]> {
+/** 搜索建议（严格版）：上游失败返回 null，空结果返回 []；供首页识别区分“没收录”和“没查成”。 */
+export async function suggestDoubanStrict(query: string): Promise<DoubanSuggestion[] | null> {
   const q = query.trim()
   if (!q) return []
   const raw = await getJson<RawSuggestion[]>(
     `https://movie.douban.com/j/subject_suggest?q=${encodeURIComponent(q)}`,
     'https://movie.douban.com/',
   )
-  if (!Array.isArray(raw)) return []
+  if (!Array.isArray(raw)) return null
   return raw
     .filter(item => item && item.id && item.title && item.type !== 'celebrity' && item.type !== 'person')
     .slice(0, 6)
@@ -116,6 +116,11 @@ export async function suggestDouban(query: string): Promise<DoubanSuggestion[]> 
       poster: item.img || undefined,
       episode: item.episode || undefined,
     }))
+}
+
+/** 搜索建议。只保留影视条目（豆瓣会混进人物/书籍）。 */
+export async function suggestDouban(query: string): Promise<DoubanSuggestion[]> {
+  return (await suggestDoubanStrict(query)) ?? []
 }
 
 /** 条目资料 + 热门短评。任意一半失败都返回能拿到的那部分。 */

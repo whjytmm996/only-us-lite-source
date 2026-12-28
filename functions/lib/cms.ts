@@ -9,6 +9,7 @@ import type {
   CmsSourceStatus,
 } from '../../src/lib/cms'
 import { createSigner, type HlsEnv, type HlsSigner } from './hls'
+import type { CmsEnrichment } from './cms-enrich'
 import type { RoomEnv } from './room'
 import cmsSources from './cms-sources.json'
 
@@ -466,12 +467,13 @@ function moodsOf(genres: string[]): string[] {
   return moods
 }
 
-function toBrowseFilm(film: CollectedFilm): CmsBrowseFilm {
+function toBrowseFilm(film: CollectedFilm, options: { includeRawScore?: boolean } = {}): CmsBrowseFilm {
   const episodes = film.lines.reduce((max, line) => Math.max(max, line.episodes.length), 0)
   const enrich = film.enrich
   const genres = enrich ? standardGenres(film) : genreKeywordInCmsType(film.type)
   const category = enrich || genres.length > 0 ? categoryOf(film, genres, episodes) : undefined
   const runtime = enrich?.runtime
+  const voteSource = enrich?.voteAverage ? enrich.source : 'none'
   return {
     key: film.key,
     name: film.name,
@@ -492,13 +494,16 @@ function toBrowseFilm(film: CollectedFilm): CmsBrowseFilm {
           ...(enrich.overview ? { overview: enrich.overview } : {}),
           ...(runtime ? { runtime } : {}),
           ...(enrich.voteAverage ? { voteAverage: enrich.voteAverage } : {}),
-          voteSource: enrich.voteAverage ? ('tmdb' as const) : ('none' as const),
-          tmdbId: enrich.tmdbId,
-          tmdbMediaType: enrich.tmdbMediaType,
-          posterHd: true,
+          voteSource,
+          ...(enrich.tmdbId ? { tmdbId: enrich.tmdbId } : {}),
+          ...(enrich.tmdbMediaType ? { tmdbMediaType: enrich.tmdbMediaType } : {}),
+          ...(enrich.doubanId ? { doubanId: enrich.doubanId } : {}),
+          ...(enrich.region ? { region: enrich.region } : {}),
+          verifiedBy: enrich.source,
+          posterHd: Boolean(enrich.poster),
         }
       : { posterHd: false, voteSource: 'none' as const }),
-    ...(film.score && !enrich?.voteAverage ? { score: film.score } : {}),
+    ...(options.includeRawScore !== false && film.score && !enrich?.voteAverage ? { score: film.score } : {}),
   }
 }
 
@@ -516,12 +521,46 @@ export async function browseCms(rawQuery: string, env: RoomEnv): Promise<CmsBrow
   }
 }
 
-const HOME_FILM_LIMIT = 60
+const HOME_CANDIDATE_LIMIT = 48
+const HOME_FALLBACK_LIMIT = 60
 const HOME_TRAILER_RE = /(预告|花絮|特辑|彩蛋|解说|片段|抢先看|幕后)/
+
+/** 体育比赛/直播录像不是影视剧，不能占用 TMDB/豆瓣识别候选位。 */
+const LIVE_TYPE_RE = /(足球|篮球|体育|赛事|直播|录像|集锦|回放|NBA|CBA|英超|西甲|意甲|德甲|法甲|欧冠|中超|世界杯|奥运|网球|羽毛球|乒乓球|排球|斯诺克|台球|赛车|F1|电竞|LPL|KPL)/i
+const LIVE_TITLE_RE = /(?:vs\.?|V\.?S|对阵|赛季|联赛|总决赛|决赛|半决赛|1\/?4决赛|常规赛|季后赛|小组赛|第\d+轮|锦标赛|公开赛|大奖赛|冠军赛)/i
+const STRONG_MOVIE_TYPE_RE = /(动作片|喜剧片|爱情片|科幻片|恐怖片|剧情片|战争片|纪录片|动画片|悬疑片|惊悚片|犯罪片|奇幻片|冒险片|音乐片|家庭片|历史片|灾难片|西部片|歌舞片|武侠片|古装片|传记片|短片)/
+const STRONG_SERIES_TYPE_RE = /(大陆剧|国产剧|香港剧|台湾剧|港台剧|欧美剧|韩国剧|日本剧|海外剧|泰国剧|马泰剧|日剧|韩剧|美剧|英剧|电视剧|连续剧)/
+const STRONG_ANIME_TYPE_RE = /(国产动漫|日本动漫|日韩动漫|欧美动漫|海外动漫|港台动漫|动漫|动画|番剧)/
+const STRONG_VARIETY_TYPE_RE = /(大陆综艺|港台综艺|日韩综艺|欧美综艺|海外综艺|综艺|真人秀|脱口秀)/
+
+function isLiveEventFilm(film: CollectedFilm): boolean {
+  if (LIVE_TYPE_RE.test(film.type || '')) return true
+  return /(月\d+日|\d{2}-\d{2}赛季|足球|篮球)/.test(film.name) && LIVE_TITLE_RE.test(film.name)
+}
+
+/** 2 = 明确的电影/剧集/动漫/综艺类型；1 = 其他非直播条目；0 = 直播、体育或成人条目。 */
+function catalogCandidateTier(film: CollectedFilm): 0 | 1 | 2 {
+  if (isLiveEventFilm(film) || film.adultOnly || film.adultMeta) return 0
+  const type = film.type || ''
+  if (
+    STRONG_MOVIE_TYPE_RE.test(type) ||
+    STRONG_SERIES_TYPE_RE.test(type) ||
+    STRONG_ANIME_TYPE_RE.test(type) ||
+    STRONG_VARIETY_TYPE_RE.test(type)
+  ) {
+    return 2
+  }
+  return 1
+}
 
 /**
  * 首页片单：所有启用采集站的最新列表各取第一页，合并同名后保留至少一条 .m3u8 线路的条目。
- * 18+ 不再隐藏/分区，与普通条目一起按更新时间倒序进入首页，保留 isAdult 标记供界面提示。
+ *
+ * 分成两桶返回：
+ * - films：优先挑明确的电影/剧集/动漫/综艺类型（最多 48 部），交给前端 /api/cms/recognize
+ *   用 TMDB + 豆瓣核对身份；只有核对命中的才进「今晚可看」「高分推荐」。
+ * - fallbackFilms：其余条目（体育录像、成人、短剧等）最多 60 部，前端把它与未命中的候选合并，
+ *   放进下方独立模板展示，不再冒充高分片。
  */
 export async function browseCmsHome(env: RoomEnv): Promise<CmsHomeResponse> {
   const sources = await loadSources(env)
@@ -593,20 +632,30 @@ export async function browseCmsHome(env: RoomEnv): Promise<CmsHomeResponse> {
       (film.score ?? 0) * 3
     )
   }
-  // 满分/接近满分但没海报或没年份的条目数据不可信，不进首页推荐池（搜索仍可按名命中）。
+  // 满分/接近满分但没海报或没年份的条目数据不可信，不进首页候选池（搜索仍可按名命中）。
   const reliableForHome = (film: CollectedFilm) => !((film.score ?? 0) >= 9.9 && (!film.poster || !film.year))
-  // 沿用旧版综合权重：多站收录、线路多、单集电影优先、评分高，再以更新时间兜底；
-  // 不直接按 vod_time 字符串排，避免把某站刚改过时间的老综艺顶到首屏。
-  const films = all
-    .filter(reliableForHome)
-    .sort((a, b) => rankOf(b) - rankOf(a) || (b.latest || '').localeCompare(a.latest || ''))
-    .slice(0, HOME_FILM_LIMIT)
-    .map(item => toBrowseFilm(item))
+  const reliable = all.filter(reliableForHome)
+  const orderByRank = (
+    a: CollectedFilm & { sites: Set<string> },
+    b: CollectedFilm & { sites: Set<string> },
+  ) => rankOf(b) - rankOf(a) || (b.latest || '').localeCompare(a.latest || '')
+
+  // 候选池先看类型是否像正经电影/剧集，再按原综合权重排；保证短剧/体育不挤掉真正的影视剧。
+  const candidates = reliable
+    .filter(film => catalogCandidateTier(film) > 0)
+    .sort((a, b) => catalogCandidateTier(b) - catalogCandidateTier(a) || orderByRank(a, b))
+    .slice(0, HOME_CANDIDATE_LIMIT)
+  const candidateKeys = new Set(candidates.map(film => film.key))
+  const fallback = reliable
+    .filter(film => !candidateKeys.has(film.key))
+    .sort(orderByRank)
+    .slice(0, HOME_FALLBACK_LIMIT)
 
   return {
     updatedAt: Date.now(),
     sources: results.map(result => result.status),
-    films,
+    films: candidates.map(item => toBrowseFilm(item, { includeRawScore: false })),
+    fallbackFilms: fallback.map(item => toBrowseFilm(item, { includeRawScore: false })),
     /** @deprecated since 1.9.2 — 兼容旧客户端字段，固定为空；新逻辑不要消费。 */
     adultFilms: [],
   }

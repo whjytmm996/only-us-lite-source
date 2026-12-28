@@ -44,11 +44,67 @@ const makeFilms = (prefix, count, ratingStart, step) =>
   }))
 const trendingFilms = makeFilms('热播片', 20, 7.2, 0.05)
 const topRatedFilms = [
-  { ...makeFilms('高分片', 12, 9.8, 0.1)[0], title: '高分片0' },
+  { ...makeFilms('高分片', 12, 9.8, 0.1)[0], id: 'tmdb-movie-highrated-0', title: '高分片0' },
   ...makeFilms('高分片', 12, 9.6, 0.1).map((f, i) => ({ ...f, title: `高分片${i + 1}` })),
 ]
 const topRatedPayload = { provider: 'tmdb', page: 1, totalPages: 1, results: topRatedFilms }
 const trendingPayload = { provider: 'tmdb', page: 1, totalPages: 10, results: trendingFilms }
+
+/* 2026-12 首页改版：CMS 候选必须经 TMDB/豆瓣识别后才进「今晚可看」「高分推荐」，未收录进下方模板。 */
+const cmsFilm = (key, name, type, extra = {}) => ({
+  key,
+  name,
+  year: '2024',
+  type,
+  remarks: '更新至01集',
+  poster: '/icon-512.png',
+  lineCount: 2,
+  siteCount: 2,
+  episodeCount: 1,
+  ...extra,
+})
+const cmsMockUnrated = Array.from({ length: 12 }, (_, i) => cmsFilm(`ok${i + 1}`, `已核对剧集${i + 1}`, '国产剧', { episodeCount: 24, remarks: '更新至24集' }))
+const cmsMockRated = [
+  cmsFilm('hi1', '高分剧A', '欧美剧', { episodeCount: 8 }),
+  cmsFilm('hi2', '高分剧B', '欧美剧', { episodeCount: 8 }),
+  cmsFilm('hi3', '高分剧C', '欧美剧', { episodeCount: 8 }),
+  cmsFilm('hi4', '高分剧D', '欧美剧', { episodeCount: 8 }),
+]
+const cmsMockLive = [
+  cmsFilm('live1', '足球录像 12月27日', '足球'),
+  cmsFilm('live2', 'NBA 常规赛 湖人vs勇士', '篮球'),
+]
+const cmsMockFallback = Array.from({ length: 4 }, (_, i) => cmsFilm(`fb${i + 1}`, `短剧未收录${i + 1}`, '短剧'))
+const cmsMockHomePayload = {
+  updatedAt: Date.now(),
+  sources: [],
+  films: [...cmsMockUnrated, ...cmsMockRated, ...cmsMockLive],
+  fallbackFilms: cmsMockFallback,
+  adultFilms: [],
+}
+const cmsMockRatings = { 高分剧A: 9.2, 高分剧B: 8.9, 高分剧C: 8.5, 高分剧D: 8.1 }
+function cmsMockRecognize(items) {
+  const matches = {}
+  for (const item of items) {
+    const name = String(item?.name ?? '')
+    if (name.startsWith('已核对剧集')) {
+      matches[item.key] = { source: 'tmdb', tmdbId: 9000 + Number(name.replace(/\D/g, '') || 0), tmdbMediaType: 'tv', title: name, year: 2024, poster: '/icon-512.png', genres: ['剧情'] }
+    } else if (name in cmsMockRatings) {
+      matches[item.key] = { source: 'tmdb', tmdbId: 9500 + Object.keys(cmsMockRatings).indexOf(name), tmdbMediaType: 'tv', title: name, year: 2024, poster: '/icon-512.png', genres: ['剧情'], region: '欧美', voteAverage: cmsMockRatings[name], voteCount: 2000 }
+    }
+  }
+  return { matches, pending: [] }
+}
+const mockCmsApi = async route => {
+  const path = new URL(route.request().url()).pathname
+  const ok = body => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+  if (path === '/api/cms/home') return ok(cmsMockHomePayload)
+  if (path === '/api/cms/recognize') {
+    const body = route.request().postDataJSON?.() ?? {}
+    return ok(cmsMockRecognize(Array.isArray(body.items) ? body.items : []))
+  }
+  return false
+}
 
 function rgbLuminance(color) {
   const m = color.match(/rgba?\(([^)]+)\)/)
@@ -96,6 +152,7 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
       if (path === '/api/catalog/discover') return ok({ provider: 'tmdb', page: 1, totalPages: 0, results: [] })
       if (path === '/api/catalog/search') return ok({ provider: 'tmdb', query: '', page: 1, totalPages: 0, totalResults: 0, results: [] })
       if (path === '/api/douban/suggest') return ok({ items: [] })
+      if (path === '/api/cms/home' || path === '/api/cms/recognize') return await mockCmsApi(route)
       if (path === '/api/cms/search') return ok({ query: '', sources: [], films: [] })
       return ok({ provider: 'tmdb', page: 1, totalPages: 0, results: [], items: [] })
     })
@@ -111,10 +168,8 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
   await page.waitForSelector('.catalog-card', { timeout: 30000 })
   const topRatedResponse = await topRatedResponsePromise
   const cmsHomeResponse = await cmsHomeResponsePromise
-  const cmsHomeData = cmsHomeResponse ? await cmsHomeResponse.json().catch(() => null) : null
-  const expectCmsHome = Array.isArray(cmsHomeData?.films) && cmsHomeData.films.length > 0
-  await page.waitForSelector(`.home-rail h3:has-text("${expectCmsHome ? '今晚可看' : '高分精选'}")`, { timeout: 12000 }).catch(() => {})
-  await page.waitForTimeout(1200)
+  await page.waitForSelector('.home-cms-grid', { timeout: 25000 }).catch(() => {})
+  await page.waitForTimeout(800)
 
   console.log(`\n=== ${label} ${viewport.width}×${viewport.height} ===`)
   const overflow = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }))
@@ -132,23 +187,33 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     })),
   )
   const expectedCount = viewport.width <= 640 ? 8 : 10
+  const expectCmsHome = rails.some(r => r.heading === '今晚可看')
   if (expectCmsHome) {
-    const cmsFilms = cmsHomeData.films
-      .map(f => ({ title: String(f.name ?? '').trim(), score: Number(f.score) }))
-      .filter(f => f.title)
     const running = rails.find(r => r.heading === '今晚可看')
-    const highRated = rails.find(r => r.heading === '高分可看')
+    const highRated = rails.find(r => r.heading === '高分推荐')
+    const unknown = rails.find(r => r.heading.includes('未收录'))
     const runningTitles = new Set(running?.titles ?? [])
-    const expected = cmsFilms
-      .filter(f => !runningTitles.has(f.title) && f.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, expectedCount)
-      .map(f => f.title)
+    const liveRe = /(足球|篮球|NBA|CBA|英超|西甲|意甲|德甲|欧冠|中超|世界杯|联赛|赛事|录像)/i
+    const cached = await page.evaluate(() => {
+      try { return JSON.parse(window.localStorage.getItem('only-us-cms-home-v4') || 'null')?.value ?? null } catch { return null }
+    })
+    const recognized = Array.isArray(cached?.films) ? cached.films : []
+    const ratedNames = recognized
+      .filter(f => typeof f.voteAverage === 'number' && f.voteAverage > 0)
+      .sort((a, b) => (Number(b.voteAverage) || 0) - (Number(a.voteAverage) || 0))
+      .map(f => String(f.name ?? '').trim())
+      .filter(Boolean)
+    const runningNames = recognized.slice(0, 12).map(f => String(f.name ?? '').trim()).filter(Boolean)
+    const uniqueNames = ratedNames.filter(name => !runningNames.includes(name))
+    const expected = uniqueNames.length >= 4 ? uniqueNames.slice(0, expectedCount) : ratedNames.slice(0, expectedCount)
     if (highRated) snapshot[`${label}-topRated`] = { expected, actual: highRated.titles }
-    const railsOk = Boolean(running && highRated && expected.length > 0)
-    check(`${label} 高分可看来自今晚可看可播池且数量正确`, railsOk && JSON.stringify(highRated.titles) === JSON.stringify(expected), railsOk ? `期望 ${expected.length} 部（${expected.slice(0, 3).join('/')}…），实际 ${highRated.titles.length} 部（${highRated.titles.slice(0, 3).join('/')}…）` : `rails=${rails.map(r => r.heading).join(',')}`)
-    check(`${label} 高分可看按评分降序`, Boolean(highRated) && highRated.ratings.every((v, i, arr) => i === 0 || arr[i - 1] >= v), highRated?.ratings.join(',') ?? '无高分可看轨道')
-    check(`${label} 高分可看不与今晚可看首屏重复`, Boolean(highRated) && highRated.titles.every(t => !runningTitles.has(t)), `${running?.titles.length ?? 0} vs ${highRated?.titles.length ?? 0}`)
+    check(`${label} 今晚可看只展示 TMDB/豆瓣已核对影视剧`, Boolean(running && running.titles.length > 0 && running.titles.every(title => !liveRe.test(title))), running ? `${running.titles.length} 部 · ${running.titles.slice(0, 3).join('/')}` : `rails=${rails.map(r => r.heading).join(',')}`)
+    check(`${label} 未收录条目分流到下方模板且无评分`, Boolean(unknown && unknown.titles.length > 0 && unknown.titles.every(title => !runningTitles.has(title)) && unknown.ratings.every(v => !v)), unknown ? `${unknown.titles.length} 部 · 评分 ${unknown.ratings.length}` : '无未收录分区')
+    const ratedOk = expected.length === 0
+      ? !highRated
+      : Boolean(highRated && JSON.stringify(highRated.titles) === JSON.stringify(expected) && highRated.ratings.every((v, i, arr) => v > 0 && (i === 0 || arr[i - 1] >= v)))
+    check(`${label} 高分推荐按 TMDB/豆瓣评分降序且顺序正确`, ratedOk, highRated ? `期望 ${expected.length} 部（${expected.slice(0, 3).join('/')}…），实际 ${highRated.titles.length} 部（${highRated.titles.slice(0, 3).join('/')}…）· ${highRated.ratings.join(',')}` : `无高分推荐轨道 · expected=${expected.length}`)
+    check(`${label} 高分推荐不混入未收录条目`, !highRated || highRated.titles.every(title => !unknown?.titles.includes(title)), highRated ? highRated.titles.slice(0, 4).join('/') : '无轨道')
   } else if (topRatedData?.results?.length) {
     const running = rails.find(r => r.heading === '正在热播')
     const highRated = rails.find(r => r.heading === '高分精选')
@@ -172,7 +237,7 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
 
   /* ---------- 副标题可读性 ---------- */
   const subtitle = await page.evaluate(() => {
-    const el = document.querySelector('.rail-track .catalog-card .catalog-sub')
+    const el = document.querySelector('.home-rail .catalog-card .catalog-sub')
     const cs = getComputedStyle(el)
     const bodyBg = getComputedStyle(document.body).backgroundColor
     return { color: cs.color, fontSize: parseFloat(cs.fontSize), bodyBg }
@@ -352,7 +417,7 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
 if (snapshot['desktop-topRated'] && snapshot['mobile-topRated']) {
   const d8 = snapshot['desktop-topRated'].actual.slice(0, 8)
   const m8 = snapshot['mobile-topRated'].actual.slice(0, 8)
-  check('桌面与手机高分精选前 8 一致', JSON.stringify(d8) === JSON.stringify(m8), `桌面 ${d8.join(',')} / 手机 ${m8.join(',')}`)
+  check('桌面与手机高分推荐前 8 一致', JSON.stringify(d8) === JSON.stringify(m8), `桌面 ${d8.join(',')} / 手机 ${m8.join(',')}`)
 }
 
 /* 矮屏手机：iPhone SE 一档，1.8.6 起卖点不再被隐藏 */
@@ -369,6 +434,7 @@ if (snapshot['desktop-topRated'] && snapshot['mobile-topRated']) {
       if (path === '/api/catalog/discover') return ok({ provider: 'tmdb', page: 1, totalPages: 0, results: [] })
       if (path === '/api/catalog/search') return ok({ provider: 'tmdb', query: '', page: 1, totalPages: 0, totalResults: 0, results: [] })
       if (path === '/api/douban/suggest') return ok({ items: [] })
+      if (path === '/api/cms/home' || path === '/api/cms/recognize') return await mockCmsApi(route)
       if (path === '/api/cms/search') return ok({ query: '', sources: [], films: [] })
       return ok({ provider: 'tmdb', page: 1, totalPages: 0, results: [], items: [] })
     })

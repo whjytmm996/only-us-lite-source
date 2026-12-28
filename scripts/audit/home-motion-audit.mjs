@@ -67,10 +67,11 @@ async function openHome(context) {
   await page.waitForSelector('.hero-copy', { timeout: 30000 })
   await page.waitForSelector('.catalog-card', { timeout: 30000 })
   await page.waitForSelector('.home-rail h3', { timeout: 15000 })
-  // 第二个轨道（高分精选）晚于主片单返回，等它出现再断言，避免拿半加载页面误判。
+  // CMS 首页先等 TMDB/豆瓣识别完成；第二个轨道无论新旧文案都等它出现再断言，避免拿半加载页面误判。
+  await page.waitForSelector('.home-cms-grid', { timeout: 25000 }).catch(() => {})
   await page
     .waitForFunction(
-      () => [...document.querySelectorAll('.home-rail h3')].some(el => (el.textContent || '').includes('高分精选')),
+      () => [...document.querySelectorAll('.home-rail h3')].some(el => /高分(精选|推荐)/.test(el.textContent || '')),
       null,
       { timeout: 15000 },
     )
@@ -133,7 +134,7 @@ const RAIL_STATE = () => {
   const describe = rail => {
     if (!rail) return null
     const head = rail.querySelector('.rail-head')
-    const cards = [...rail.querySelectorAll('.rail-track .catalog-card')]
+    const cards = [...rail.querySelectorAll('.rail-track .catalog-card, .home-cms-grid .catalog-card')]
     const first = cards[0]
     const rect = rail.getBoundingClientRect()
     const cs = el => (el ? getComputedStyle(el) : null)
@@ -303,7 +304,7 @@ const DESIGN_STATE = () => {
       heroActionsMt: prop('.hero-actions', 'marginTop'),
       heroActionsGap: prop('.hero-actions', 'gap'),
       formGap: prop('.discover-form', 'gap'),
-      railTrackGap: prop('.rail-track', 'gap'),
+      railTrackGap: prop('.rail-track', 'gap') || prop('.home-cms-grid', 'gap'),
       homeRailsMt: prop('.home-rails', 'marginTop'),
       railBetweenMt: prop('.home-rail + .home-rail', 'marginTop'),
       railBetweenPadTop: prop('.home-rail + .home-rail', 'paddingTop'),
@@ -472,8 +473,8 @@ try {
     const rd = design.radii
     check(
       'radius-system',
-      '搜索控件与进房入口统一胶囊，影片封面 8px 圆角（18px 瓷砖卡由 token 定义）',
-      [rd.searchField, rd.searchInput, rd.searchButton, rd.joinEntry].every(v => v === '9999px') && rd.cover === '8px',
+      '搜索控件与进房入口统一胶囊，影片封面 8px 或影牛网格 12px 圆角（18px 瓷砖卡由 token 定义）',
+      [rd.searchField, rd.searchInput, rd.searchButton, rd.joinEntry].every(v => v === '9999px') && ['8px', '12px'].includes(rd.cover),
       JSON.stringify(rd),
     )
     const hd = design.hero
@@ -643,7 +644,7 @@ try {
       JSON.stringify(rails.second),
     )
 
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+    await page.evaluate(() => document.querySelectorAll('.home-rail')[1]?.scrollIntoView({ block: 'center' }))
     await sleep(1300)
     const afterScroll = await page.evaluate(RAIL_STATE)
     const navScrolled = await page.evaluate(NAV_STATE)
@@ -678,7 +679,7 @@ try {
 
     await page.evaluate(() => window.scrollTo(0, 0))
     await sleep(250)
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+    await page.evaluate(() => document.querySelectorAll('.home-rail')[1]?.scrollIntoView({ block: 'center' }))
     await sleep(300)
     const replays = await page.evaluate(RAIL_STATE)
     check(
@@ -794,7 +795,7 @@ try {
         cls: rail.className,
         revealed: rail.classList.contains('is-revealed'),
         headOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-head')).opacity),
-        firstOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-track .catalog-card')).opacity),
+        firstOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-track .catalog-card, .home-cms-grid .catalog-card')).opacity),
         top: Math.round(rail.getBoundingClientRect().top),
       }))
       const typeOf = sel => {
@@ -859,11 +860,23 @@ try {
       mobile.heroSettled && mobile.actions.width > 0 && mobile.actions.height > 0,
       `heroSettled=${mobile.heroSettled}`,
     )
+    await page.locator('.home-rail').first().scrollIntoViewIfNeeded()
+    await sleep(900)
+    const firstRailMobile = await page.evaluate(() => {
+      const rail = document.querySelectorAll('.home-rail')[0]
+      return rail
+        ? {
+            revealed: rail.classList.contains('is-revealed'),
+            headOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-head')).opacity),
+            firstOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-track .catalog-card, .home-cms-grid .catalog-card')).opacity),
+          }
+        : null
+    })
     check(
       'mobile-first-rail-revealed',
-      '手机首屏「正在热播」已揭示',
-      Boolean(mobile.rails[0]?.revealed && mobile.rails[0].headOpacity === 1 && mobile.rails[0].firstOpacity === 1),
-      JSON.stringify(mobile.rails[0]),
+      '手机滚到首条轨道后揭示为最终态',
+      Boolean(firstRailMobile?.revealed && firstRailMobile.headOpacity === 1 && firstRailMobile.firstOpacity === 1),
+      JSON.stringify(firstRailMobile),
     )
     check(
       'mobile-dots-clear',
@@ -925,21 +938,21 @@ try {
       }),
     )
 
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+    await page.evaluate(() => document.querySelectorAll('.home-rail')[1]?.scrollIntoView({ block: 'center' }))
     await sleep(1300)
     const afterScroll = await page.evaluate(() =>
       [...document.querySelectorAll('.home-rail')].map(rail => ({
         cls: rail.className,
         revealed: rail.classList.contains('is-revealed'),
         headOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-head')).opacity),
-        firstOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-track .catalog-card')).opacity),
+        firstOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-track .catalog-card, .home-cms-grid .catalog-card')).opacity),
       })),
     )
     check(
       'mobile-second-rail-reveal',
-      '手机滚到底部后「高分精选」揭示为最终态',
+      '手机滚到「高分推荐」后揭示为最终态',
       afterScroll.length >= 2 &&
-        afterScroll.slice(1).every(rail => rail.revealed && rail.headOpacity === 1 && rail.firstOpacity === 1),
+        Boolean(afterScroll[1]?.revealed && afterScroll[1].headOpacity === 1 && afterScroll[1].firstOpacity === 1),
       JSON.stringify(afterScroll),
     )
     await page.screenshot({ path: `${SHOTS}/${TAG}-mobile-top.png` })
@@ -1058,7 +1071,7 @@ try {
       const heroChildren = copy ? [...copy.children].map(el => getComputedStyle(el)) : []
       const rails = [...document.querySelectorAll('.home-rail')].map(rail => {
         const head = rail.querySelector('.rail-head')
-        const card = rail.querySelector('.rail-track .catalog-card')
+        const card = rail.querySelector('.rail-track .catalog-card, .home-cms-grid .catalog-card')
         const hcs = head ? getComputedStyle(head) : null
         const ccs = card ? getComputedStyle(card) : null
         return {
@@ -1233,7 +1246,7 @@ try {
     }
   }
 
-  /* ================= F. 1.8.27 首页轨道整卡翻页（对齐影牛：点一次翻一屏） ================= */
+  /* ================= F. 首页轨道：CMS 影牛网格 / 旧版整卡翻页 ================= */
   {
     const RAIL_TRACK_STATE = () =>
       [...document.querySelectorAll('.home-rails .rail-track')].map(track => {
@@ -1254,78 +1267,169 @@ try {
           navDisabled: navBtns.map(btn => btn.disabled),
         }
       })
+    const GRID_STATE = () =>
+      [...document.querySelectorAll('.home-rails .home-cms-grid')].map(grid => {
+        const cards = [...grid.querySelectorAll('.catalog-card')].map(card => card.getBoundingClientRect())
+        const cs = el => (el ? getComputedStyle(el) : null)
+        const cover = grid.querySelector('.catalog-cover')
+        const title = grid.querySelector('.catalog-title')
+        const sub = grid.querySelector('.catalog-sub')
+        const cr = cover ? cover.getBoundingClientRect() : null
+        return {
+          count: cards.length,
+          cols: (cs(grid)?.gridTemplateColumns || '').split(' ').filter(Boolean).length || 0,
+          overflow: grid.scrollWidth - grid.clientWidth,
+          pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+          gap: cs(grid)?.gap ?? '',
+          coverRatio: cr && cr.width ? +(cr.height / cr.width).toFixed(2) : 0,
+          coverRadius: cover ? cs(cover).borderRadius : '',
+          titleSize: title ? parseFloat(cs(title).fontSize) : 0,
+          titleEllipsis: title ? cs(title).textOverflow : '',
+          titleNowrap: title ? cs(title).whiteSpace : '',
+          navBtns: grid.closest('.home-rail')?.querySelectorAll('.rail-nav-btn').length ?? 0,
+          ratings: [...grid.querySelectorAll('.catalog-rating')].map(el => Number((el.textContent || '').trim())).filter(n => n > 0),
+          firstPos: cards[0] ? { x: Math.round(cards[0].left), y: Math.round(cards[0].top) } : null,
+        }
+      })
+    const GRID_SECTIONS = () =>
+      [...document.querySelectorAll('.home-rails .home-rail')].map(rail => ({
+        heading: (rail.querySelector('h3')?.textContent || '').trim(),
+        count: rail.querySelectorAll('.catalog-card').length,
+        ratings: [...rail.querySelectorAll('.catalog-rating')].map(el => Number((el.textContent || '').trim())).filter(n => n > 0),
+        more: Boolean(rail.querySelector('.rail-more')),
+      }))
 
     const railErrors = []
+    let gridMode = false
     const desktop = await br.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
     try {
       const { page, pageErrors } = await openHome(desktop)
       railErrors.push(...pageErrors)
+      gridMode = (await page.locator('.home-cms-grid').count()) > 0
       await page.mouse.move(4, 4)
       await page.locator('.home-rail').first().scrollIntoViewIfNeeded()
       await sleep(650)
-      const before = await page.evaluate(RAIL_TRACK_STATE)
-      check(
-        'rail-carousel-desktop-clean',
-        '桌面两条轨道整卡分列：每屏 6 张完整海报，停稳时右缘不裁切，带 44px 左右箭头且首端上一页禁用',
-        before.length >= 2 &&
-          before.every(
-            r =>
-              r.full === 6 &&
-              r.partial === 0 &&
-              r.snap === 'x mandatory' &&
-              r.nav === 2 &&
-              r.navSize?.w === 44 &&
-              r.navSize?.h === 44 &&
-              r.navDisabled[0] === true &&
-              r.navDisabled[1] === false,
+      if (gridMode) {
+        const before = await page.evaluate(GRID_STATE)
+        check(
+          'rail-grid-desktop-layout',
+          '桌面影牛网格：两条以上轨道为 6 列网格，无横向溢出，2:3 封面 12px 圆角，标题单行省略，无旧箭头',
+          before.length >= 2 &&
+            before.every(
+              r =>
+                r.cols === 6 &&
+                r.overflow <= 1 &&
+                r.pageOverflow <= 1 &&
+                Math.abs(r.coverRatio - 1.5) <= 0.05 &&
+                r.coverRadius === '12px' &&
+                r.titleNowrap === 'nowrap' &&
+                r.titleEllipsis === 'ellipsis' &&
+                r.navBtns === 0,
+            ),
+          JSON.stringify(before.map(r => ({ cols: r.cols, count: r.count, ratio: r.coverRatio, radius: r.coverRadius, overflow: r.overflow, page: r.pageOverflow }))),
+        )
+        await sleep(4600)
+        const idle = await page.evaluate(GRID_STATE)
+        check(
+          'rail-grid-desktop-idle-stable',
+          '影牛网格不自动走字，静止 4.6 秒卡片位置不漂移',
+          before.length === idle.length && before.every((r, i) => JSON.stringify(r.firstPos) === JSON.stringify(idle[i].firstPos)),
+          JSON.stringify({ before: before[0]?.firstPos, idle: idle[0]?.firstPos }),
+        )
+        const sections = await page.evaluate(GRID_SECTIONS)
+        const high = sections.find(r => r.heading === '高分推荐')
+        check(
+          'rail-grid-desktop-sections',
+          '首页三段结构：今晚可看 / 高分推荐 / 片源站新上·未收录；高分推荐按评分降序且不带轮播箭头',
+          sections.some(r => r.heading === '今晚可看') &&
+            Boolean(high && high.ratings.length > 0 && high.ratings.every((v, i, arr) => i === 0 || arr[i - 1] >= v) && high.count === high.ratings.length) &&
+            sections.some(r => r.heading.includes('未收录')),
+          JSON.stringify(sections),
+        )
+        const beforeUnknown = sections.find(r => r.heading.includes('未收录'))
+        const more = page.locator('.home-unknown-rail .rail-more')
+        if (await more.count()) {
+          await more.click()
+          await sleep(350)
+        }
+        const afterUnknown = (await page.evaluate(GRID_SECTIONS)).find(r => r.heading.includes('未收录'))
+        check(
+          'rail-grid-desktop-unknown-template',
+          '未收录模板独立在下方、卡片不带评分；超过预览数时可展开全部',
+          Boolean(
+            beforeUnknown &&
+              afterUnknown &&
+              beforeUnknown.count > 0 &&
+              afterUnknown.ratings.length === 0 &&
+              (beforeUnknown.more ? afterUnknown.count > beforeUnknown.count : afterUnknown.count === beforeUnknown.count),
           ),
-        JSON.stringify(before),
-      )
-      await sleep(4600)
-      const idle = await page.evaluate(RAIL_TRACK_STATE)
-      check(
-        'rail-carousel-idle-stable',
-        '轨道不自动走字，静止 4.6 秒仍停原位，不抢阅读和点击',
-        Math.abs(idle[0].left - before[0].left) <= 1,
-        JSON.stringify({ before: before[0].left, idle: idle[0].left }),
-      )
-      await page.locator('.home-rails .rail-nav-btn').nth(1).click()
-      await sleep(1000)
-      const afterArrow = await page.evaluate(RAIL_TRACK_STATE)
-      check(
-        'rail-carousel-arrow-page-step',
-        '点一次「下一页」翻一屏：桌面 6 列一次前进 5 张（留 1 张重叠），停稳仍是 6 张整卡',
-        Boolean(
-          afterArrow[0] &&
-            before[0] &&
-            Math.abs(afterArrow[0].left - (before[0].left + afterArrow[0].step * 5)) <= Math.max(2, afterArrow[0].step * 0.05) &&
-            afterArrow[0].partial === 0 &&
-            afterArrow[0].full === 6 &&
-            afterArrow[0].navDisabled[0] === false,
-        ),
-        JSON.stringify({ before: before[0], after: afterArrow[0] }),
-      )
-      let endState = afterArrow
-      for (let i = 0; i < 5; i += 1) {
-        const nextBtn = page.locator('.home-rails .rail-nav-btn').nth(1)
-        if (await nextBtn.isDisabled()) break
-        await nextBtn.click()
-        await sleep(900)
-        endState = await page.evaluate(RAIL_TRACK_STATE)
+          JSON.stringify({ before: beforeUnknown, after: afterUnknown }),
+        )
+      } else {
+        const before = await page.evaluate(RAIL_TRACK_STATE)
+        check(
+          'rail-carousel-desktop-clean',
+          '桌面两条轨道整卡分列：每屏 6 张完整海报，停稳时右缘不裁切，带 44px 左右箭头且首端上一页禁用',
+          before.length >= 2 &&
+            before.every(
+              r =>
+                r.full === 6 &&
+                r.partial === 0 &&
+                r.snap === 'x mandatory' &&
+                r.nav === 2 &&
+                r.navSize?.w === 44 &&
+                r.navSize?.h === 44 &&
+                r.navDisabled[0] === true &&
+                r.navDisabled[1] === false,
+            ),
+          JSON.stringify(before),
+        )
+        await sleep(4600)
+        const idle = await page.evaluate(RAIL_TRACK_STATE)
+        check(
+          'rail-carousel-idle-stable',
+          '轨道不自动走字，静止 4.6 秒仍停原位，不抢阅读和点击',
+          Math.abs(idle[0].left - before[0].left) <= 1,
+          JSON.stringify({ before: before[0].left, idle: idle[0].left }),
+        )
+        await page.locator('.home-rails .rail-nav-btn').nth(1).click()
+        await sleep(1000)
+        const afterArrow = await page.evaluate(RAIL_TRACK_STATE)
+        check(
+          'rail-carousel-arrow-page-step',
+          '点一次「下一页」翻一屏：桌面 6 列一次前进 5 张（留 1 张重叠），停稳仍是 6 张整卡',
+          Boolean(
+            afterArrow[0] &&
+              before[0] &&
+              Math.abs(afterArrow[0].left - (before[0].left + afterArrow[0].step * 5)) <= Math.max(2, afterArrow[0].step * 0.05) &&
+              afterArrow[0].partial === 0 &&
+              afterArrow[0].full === 6 &&
+              afterArrow[0].navDisabled[0] === false,
+          ),
+          JSON.stringify({ before: before[0], after: afterArrow[0] }),
+        )
+        let endState = afterArrow
+        for (let i = 0; i < 5; i += 1) {
+          const nextBtn = page.locator('.home-rails .rail-nav-btn').nth(1)
+          if (await nextBtn.isDisabled()) break
+          await nextBtn.click()
+          await sleep(900)
+          endState = await page.evaluate(RAIL_TRACK_STATE)
+        }
+        check(
+          'rail-carousel-end-disable',
+          '滑到末尾停住且「下一页」禁用（不回卷），末尾仍是整卡边界',
+          Boolean(
+            endState[0] &&
+              endState[0].navDisabled[1] === true &&
+              endState[0].navDisabled[0] === false &&
+              Math.abs(endState[0].max - endState[0].left) <= 2 &&
+              endState[0].partial === 0 &&
+              endState[0].full === 6,
+          ),
+          JSON.stringify(endState[0]),
+        )
       }
-      check(
-        'rail-carousel-end-disable',
-        '滑到末尾停住且「下一页」禁用（不回卷），末尾仍是整卡边界',
-        Boolean(
-          endState[0] &&
-            endState[0].navDisabled[1] === true &&
-            endState[0].navDisabled[0] === false &&
-            Math.abs(endState[0].max - endState[0].left) <= 2 &&
-            endState[0].partial === 0 &&
-            endState[0].full === 6,
-        ),
-        JSON.stringify(endState[0]),
-      )
       railErrors.push(...pageErrors)
       await page.screenshot({ path: `${SHOTS}/${TAG}-desktop-rail-carousel.png` })
     } finally {
@@ -1337,34 +1441,48 @@ try {
       const { page, pageErrors } = await openHome(mobile)
       await page.locator('.home-rail').first().scrollIntoViewIfNeeded()
       await sleep(500)
-      const mobileRails = await page.evaluate(RAIL_TRACK_STATE)
       await page.screenshot({ path: `${SHOTS}/${TAG}-mobile-rail-carousel.png` })
-      await page.locator('.home-rails .rail-nav-btn').nth(1).click()
-      await sleep(1000)
-      const mobileAfter = await page.evaluate(RAIL_TRACK_STATE)
-      check(
-        'rail-carousel-mobile-page-step',
-        '手机两条轨道每屏 2 张整卡、无右缘残片，箭头 44px，点一次前进 2 张整卡',
-        mobileRails.length >= 2 &&
-          mobileRails.every(
-            r =>
-              r.full === 2 &&
-              r.partial === 0 &&
-              r.snap === 'x mandatory' &&
-              r.nav === 2 &&
-              r.navSize?.w === 44 &&
-              r.navSize?.h === 44 &&
-              r.navDisabled[0] === true,
-          ) &&
-          Boolean(
-            mobileAfter[0] &&
-              mobileRails[0] &&
-              Math.abs(mobileAfter[0].left - mobileRails[0].left - mobileAfter[0].step * 2) <= Math.max(2, mobileAfter[0].step * 0.05) &&
-              mobileAfter[0].partial === 0 &&
-              mobileAfter[0].full === 2,
-          ),
-        JSON.stringify({ before: mobileRails[0], after: mobileAfter[0] }),
-      )
+      if (gridMode) {
+        const mobileGrids = await page.evaluate(GRID_STATE)
+        const sections = await page.evaluate(GRID_SECTIONS)
+        const unknown = sections.find(r => r.heading.includes('未收录'))
+        check(
+          'rail-grid-mobile-layout',
+          '手机影牛网格：2 列网格、无横向溢出、2:3 封面；未收录模板默认预览 6 部且不带评分',
+          mobileGrids.length >= 2 &&
+            mobileGrids.every(r => r.cols === 2 && r.overflow <= 1 && r.pageOverflow <= 1 && Math.abs(r.coverRatio - 1.5) <= 0.05) &&
+            Boolean(unknown && unknown.ratings.length === 0 && unknown.count <= 6),
+          JSON.stringify({ grids: mobileGrids.map(r => ({ cols: r.cols, count: r.count, ratio: r.coverRatio, overflow: r.overflow })), unknown }),
+        )
+      } else {
+        const mobileRails = await page.evaluate(RAIL_TRACK_STATE)
+        await page.locator('.home-rails .rail-nav-btn').nth(1).click()
+        await sleep(1000)
+        const mobileAfter = await page.evaluate(RAIL_TRACK_STATE)
+        check(
+          'rail-carousel-mobile-page-step',
+          '手机两条轨道每屏 2 张整卡、无右缘残片，箭头 44px，点一次前进 2 张整卡',
+          mobileRails.length >= 2 &&
+            mobileRails.every(
+              r =>
+                r.full === 2 &&
+                r.partial === 0 &&
+                r.snap === 'x mandatory' &&
+                r.nav === 2 &&
+                r.navSize?.w === 44 &&
+                r.navSize?.h === 44 &&
+                r.navDisabled[0] === true,
+            ) &&
+            Boolean(
+              mobileAfter[0] &&
+                mobileRails[0] &&
+                Math.abs(mobileAfter[0].left - mobileRails[0].left - mobileAfter[0].step * 2) <= Math.max(2, mobileAfter[0].step * 0.05) &&
+                mobileAfter[0].partial === 0 &&
+                mobileAfter[0].full === 2,
+            ),
+          JSON.stringify({ before: mobileRails[0], after: mobileAfter[0] }),
+        )
+      }
       railErrors.push(...pageErrors)
     } finally {
       await mobile.close()
@@ -1376,22 +1494,33 @@ try {
       await page.mouse.move(4, 4)
       await page.locator('.home-rail').first().scrollIntoViewIfNeeded()
       await sleep(800)
-      const reducedBefore = await page.evaluate(RAIL_TRACK_STATE)
-      await sleep(3800)
-      const reducedIdle = await page.evaluate(RAIL_TRACK_STATE)
-      await page.locator('.home-rails .rail-nav-btn').nth(1).click()
-      await sleep(250)
-      const reducedArrow = await page.evaluate(RAIL_TRACK_STATE)
-      check(
-        'rail-carousel-reduced-motion',
-        '减少动态效果时保持静止，点箭头即时前进 5 张整卡（无平滑动画）',
-        reducedBefore[0]?.left === 0 &&
-          reducedIdle[0]?.left === 0 &&
-          Math.abs(reducedArrow[0].left - reducedArrow[0].step * 5) <= Math.max(2, reducedArrow[0].step * 0.05) &&
-          reducedArrow[0].partial === 0 &&
-          reducedArrow[0].full === 6,
-        JSON.stringify({ before: reducedBefore[0], idle: reducedIdle[0], arrow: reducedArrow[0] }),
-      )
+      if (gridMode) {
+        const grids = await page.evaluate(GRID_STATE)
+        const revealed = await page.evaluate(() => [...document.querySelectorAll('.home-rail')].every(rail => rail.classList.contains('is-revealed')))
+        check(
+          'rail-grid-reduced-motion',
+          '减少动态效果时网格直接落到最终态：轨道已揭示、6 列网格且无横向溢出',
+          grids.length >= 2 && revealed && grids.every(r => r.cols === 6 && r.overflow <= 1 && r.pageOverflow <= 1),
+          JSON.stringify({ revealed, grids: grids.map(r => ({ cols: r.cols, overflow: r.overflow, page: r.pageOverflow })) }),
+        )
+      } else {
+        const reducedBefore = await page.evaluate(RAIL_TRACK_STATE)
+        await sleep(3800)
+        const reducedIdle = await page.evaluate(RAIL_TRACK_STATE)
+        await page.locator('.home-rails .rail-nav-btn').nth(1).click()
+        await sleep(250)
+        const reducedArrow = await page.evaluate(RAIL_TRACK_STATE)
+        check(
+          'rail-carousel-reduced-motion',
+          '减少动态效果时保持静止，点箭头即时前进 5 张整卡（无平滑动画）',
+          reducedBefore[0]?.left === 0 &&
+            reducedIdle[0]?.left === 0 &&
+            Math.abs(reducedArrow[0].left - reducedArrow[0].step * 5) <= Math.max(2, reducedArrow[0].step * 0.05) &&
+            reducedArrow[0].partial === 0 &&
+            reducedArrow[0].full === 6,
+          JSON.stringify({ before: reducedBefore[0], idle: reducedIdle[0], arrow: reducedArrow[0] }),
+        )
+      }
       railErrors.push(...pageErrors)
     } finally {
       await reduced.close()
