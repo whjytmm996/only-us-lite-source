@@ -395,7 +395,7 @@ try {
   // 慢源大部分时候本来就能出帧，上面那条只证明「能用」，证明不了「坏了会换」。
   // 这里强制 A 线路返回 403，看它会不会自动换到 B 出帧——覆盖死线秒切这条主路径。
   try {
-    const env = { ...process.env, BASE, CHROME_PATH: CHROME, SCENARIOS: 'blocked' }
+    const env = { ...process.env, BASE, CHROME_PATH: CHROME, SCENARIOS: 'blocked', SHOTS }
     const out = execSync(`node "${join(REPO, 'scripts/audit/hard-fail-failover.mjs')}"`, {
       env,
       encoding: 'utf8',

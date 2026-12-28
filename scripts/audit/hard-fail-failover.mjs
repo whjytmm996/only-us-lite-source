@@ -138,7 +138,9 @@ async function run(mode) {
     await sleep(500)
   }
 
-  await page.screenshot({ path: `/home/user/shots/daily/failover-${mode}.png` })
+  await page
+    .screenshot({ path: `${process.env.SHOTS || '/home/user/shots/daily'}/failover-${mode}.png` })
+    .catch(() => {})
   await context.close()
 
   const pass = firstFrameAt > 0 && hitsB > 0
