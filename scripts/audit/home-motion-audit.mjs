@@ -1175,14 +1175,25 @@ try {
       }
     })
 
+    // Hero 切换要等目标海报/剧照预加载完才提交（弱网最长 2.2s 兜底）；固定 220ms 会偶发读到旧帧。
+    // 只等待行为发生，不降低断言：仍要求切换后 active 变化、不暂停，并且 7 秒后继续自动切下一部。
+    const waitForSwap = async (target, predicate) => {
+      const deadline = Date.now() + 3000
+      let state = await carouselState(target)
+      while (!predicate(state) && Date.now() < deadline) {
+        await sleep(120)
+        state = await carouselState(target)
+      }
+      return state
+    }
+
     const desktop = await br.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
     try {
       const { page, pageErrors } = await openHome(desktop)
       await sleep(1100)
       await page.locator('.hero-dot').nth(1).click()
       await page.mouse.move(20, 600)
-      await sleep(220)
-      const jumped = await carouselState(page)
+      const jumped = await waitForSwap(page, state => state.active === 1)
       await sleep(8100)
       const resumed = await carouselState(page)
       check(
@@ -1205,9 +1216,9 @@ try {
     try {
       const { page, pageErrors } = await openHome(mobile)
       await sleep(1100)
+      const beforeTap = await carouselState(page)
       await page.locator('.hero-round').tap()
-      await sleep(220)
-      const jumped = await carouselState(page)
+      const jumped = await waitForSwap(page, state => state.active !== beforeTap.active && !state.paused)
       await sleep(8100)
       const resumed = await carouselState(page)
       check(
