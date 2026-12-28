@@ -2414,8 +2414,10 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
     }
     return { categories, genres, moods, durations }
   }, [useCmsHome, homeCmsCatalog, matchHomeFilters])
+  // 首次核对完成前不展示旧 TMDB 轨道，避免桌面/手机在冷启动时看到两套不同的首页。
+  const homeCmsPending = homeCmsLoading && homeCmsFilms.length === 0 && homeCmsFallback.length === 0
   // 有「今晚可看」时首页只推有线路的采集站片；接口异常才退回原来的 TMDB 热播兜底。
-  const railItems = useCmsHome ? cmsGenreRail : isAllGenre ? trendingWithSources : discoverWithSources
+  const railItems = homeCmsPending ? [] : useCmsHome ? cmsGenreRail : isAllGenre ? trendingWithSources : discoverWithSources
   const catalogPage = isAllGenre ? trendingPage : discoverPage
   const catalogTotalPages = isAllGenre ? trendingTotalPages : discoverTotalPages
   const canLoadMore = !useCmsHome && catalogTotalPages > catalogPage
@@ -2424,7 +2426,7 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
   // 桌面与手机首轨取同一批 12 部，保证「高分可看」排除集合一致、两端排序不漂移
   const runningRail = railItems.slice(0, 12)
   const topRatedRail = useMemo(() => {
-    if (!isAllGenre) return []
+    if (!isAllGenre || homeCmsPending) return []
     const runningIds = new Set(runningRail.map(item => item.id))
     const pool = useCmsHome
       ? homeCmsCatalog
@@ -2441,7 +2443,7 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
     // 去重后够 4 部时保持两轨不重复；不够时从全评分池按分从高到低补满（允许重复，仍保证降序）。
     if (unique.length >= 4) return unique.slice(0, limit)
     return rated.slice(0, limit)
-  }, [isAllGenre, useCmsHome, homeCmsCatalog, topRatedWithSources, topRatedFallback, trendingWithSources, runningRail, isNarrow])
+  }, [isAllGenre, homeCmsPending, useCmsHome, homeCmsCatalog, topRatedWithSources, topRatedFallback, trendingWithSources, runningRail, isNarrow])
   const unknownPreview = isNarrow ? 6 : 12
   const visibleUnknownRail = unknownExpanded ? homeCmsUnknownCatalog : homeCmsUnknownCatalog.slice(0, unknownPreview)
   // 本地热门目录零延迟先出，远程结果由下方 effect 150ms 后补充。
@@ -3551,6 +3553,30 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
         <div className="discover-empty" role="status">
           <strong>没有找到「{submitted}」</strong>
           <span>换中文名、英文名或原名再试；也可以直接从下面的热门里挑一部。</span>
+        </div>
+      )}
+
+      {mode === 'idle' && homeCmsPending && (
+        <div className="catalog-section catalog-search-loading home-cms-loading" role="status" aria-live="polite">
+          <div className="catalog-trending-head">
+            <div>
+              <h3>正在核对今晚可看</h3>
+              <p>只展示 TMDB / 豆瓣已收录的影视剧，稍等。</p>
+            </div>
+            <span className="catalog-search-spinner" aria-hidden="true" />
+          </div>
+          <div className="catalog-grid" aria-hidden="true">
+            {[0, 1, 2, 3].map(index => (
+              <div className="catalog-skeleton-card" key={index}>
+                <i className="catalog-skeleton-cover" />
+                <div className="catalog-skeleton-body">
+                  <i />
+                  <i />
+                  <i />
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

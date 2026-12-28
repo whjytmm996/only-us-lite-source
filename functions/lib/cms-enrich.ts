@@ -94,12 +94,12 @@ const CACHE_KEY_PREFIX = 'v3:'
 const CACHE_POSITIVE_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const CACHE_MISS_TTL_MS = 3 * 24 * 60 * 60 * 1000
 const SEARCH_TIMEOUT_MS = 5000
-// 单次请求预算：24 次 TMDB 搜索 + 16 次豆瓣建议 + 8 次豆瓣条目 = 48 次，低于 Workers 50 次上限。
+// 单次请求预算：候选最多 32 部，24 次 TMDB 搜索 + 至多 8 次豆瓣建议 + 8 次豆瓣条目 = 40 次，一轮可结算完且低于 Workers 50 次上限。
 const TMDB_BATCH_LIMIT = 24
 const DOUBAN_BATCH_LIMIT = 16
 const DOUBAN_SUBJECT_LIMIT = 8
 const CONCURRENCY = 8
-const MAX_INPUTS = 48
+const MAX_INPUTS = 32
 
 type CacheRecord = {
   tmdbChecked?: boolean
