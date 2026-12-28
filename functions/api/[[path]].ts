@@ -286,21 +286,24 @@ async function cachedDoubanJson(ctx: Ctx, url: URL, producer: () => Promise<{ it
 
 const POSTER_TTL = 7 * 24 * 3600
 const POSTER_PATH_RE = /^\/t\/p\/(?:w\d+|h\d+|original)\/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp)$/i
+const DOUBAN_POSTER_RE = /^douban:(img\d+\.doubanio\.com)\/(view\/photo\/[a-z0-9_]+\/public\/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp))$/i
 const POSTER_MAX_BYTES = 1.5 * 1024 * 1024
 
 /**
  * 海报走站内代理。国内直连 image.tmdb.org 一张要 3.5 秒，还占着浏览器的连接数；
  * 这里从边缘取回后缓存一份（浏览器再缓存 7 天），之后同一张图基本是就近返回。
- * 只放行 TMDB 的图片路径，不能当通用图片代理用。
+ * 只放行 TMDB 与豆瓣图床的固定图片路径，不能当通用图片代理用。
  */
 async function posterProxy(ctx: Ctx, url: URL): Promise<Response> {
   const upstream = url.searchParams.get('u') ?? ''
-  if (!POSTER_PATH_RE.test(upstream)) {
+  const douban = DOUBAN_POSTER_RE.exec(upstream)
+  if (!POSTER_PATH_RE.test(upstream) && !douban) {
     return json({ error: '图片地址无效', code: 'invalid_poster' }, { status: 400 })
   }
   const cache = typeof caches !== 'undefined' ? caches.default : undefined
   // 缓存键放在本站域名下的固定前缀里，只认路径部分；和真实请求地址分开，避免互相串。
-  const cacheKey = new Request(`${url.origin}/api/poster-cache${upstream}`, { method: 'GET' })
+  const cachePath = douban ? `/douban/${douban[1]}/${douban[2]}` : upstream
+  const cacheKey = new Request(`${url.origin}/api/poster-cache${cachePath}`, { method: 'GET' })
   if (cache) {
     const hit = await cache.match(cacheKey)
     if (hit) {
@@ -310,8 +313,13 @@ async function posterProxy(ctx: Ctx, url: URL): Promise<Response> {
     }
   }
 
-  const response = await fetch(`https://image.tmdb.org${upstream}`, {
-    headers: { accept: 'image/avif,image/webp,image/*' },
+  // 豆瓣图床带我方 Referer 会返回 403，必须用豆瓣自己的 Referer 取；TMDB 仍直取。
+  const target = douban ? `https://${douban[1]}/${douban[2]}` : `https://image.tmdb.org${upstream}`
+  const response = await fetch(target, {
+    headers: {
+      accept: 'image/avif,image/webp,image/*',
+      ...(douban ? { referer: 'https://movie.douban.com/', 'user-agent': 'Mozilla/5.0 (compatible; OnlyUsPoster/1.0)' } : {}),
+    },
   })
   if (!response.ok) return json({ error: '图片获取失败', code: 'poster_upstream' }, { status: 502 })
   const type = response.headers.get('content-type') ?? ''
