@@ -336,7 +336,6 @@ function App() {
   const playFailureReasonRef = useRef('')
   const [progress, setProgress] = useState<PlaybackProgress[]>([])
   const [pendingStart, setPendingStart] = useState<{ film: Film; source?: FilmSource; time: number } | null>(null)
-  const [adultZoneOpen, setAdultZoneOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [leaveConfirm, setLeaveConfirm] = useState(false)
   // 建房者才能解散房间；身份记在 sessionStorage，刷新页面也还认得自己是房主。
@@ -1659,7 +1658,6 @@ function App() {
               return enterRoom(nextCode)
             }}
             onOpenSettings={openSettings}
-            adultZoneOpen={adultZoneOpen}
             librarySlot={savedFilms.length > 0 ? (
               <section className="recent-strip" id="recent" aria-label="继续看">
                 <div className="recent-strip-head" data-reveal="block">
@@ -2437,7 +2435,7 @@ function App() {
 </main>
       )}
 
-      <SettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} version={APP_VERSION} onOpenAdultZone={() => setAdultZoneOpen(true)} />
+      <SettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} version={APP_VERSION} />
     </div>
   )
 }

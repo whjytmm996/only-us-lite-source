@@ -33,8 +33,6 @@ type Props = {
   title: string
   /** TMDB 年份，用来在同名条目里挑最接近的那一部。 */
   year?: number
-  /** 只有明确从 18+ 详情进入时才允许暴露成人条目；普通搜索/详情一律过滤。 */
-  allowAdult?: boolean
   onPlay: (film: Film, source?: PlaybackSource) => void
   /** 详情页「自己先看」：直通单人播放，不创建双人邀请流程。 */
   onPlaySolo?: (film: Film, source?: PlaybackSource) => void
@@ -104,7 +102,7 @@ function qualityLabel(remarks: string): string {
 }
 
 /** 详情页里自动加载的在线播放源：进来就查，选好集数点一下就能看。 */
-export function CmsSources({ title, year, allowAdult = false, onPlay, onPlaySolo, onSaveFilm, onCatalogState, goButtonRef, goSoloButtonRef }: Props) {
+export function CmsSources({ title, year, onPlay, onPlaySolo, onSaveFilm, onCatalogState, goButtonRef, goSoloButtonRef }: Props) {
   const cacheKey = cmsCacheKey(title, year)
   const [loading, setLoading] = useState(!getCachedCmsSearch(cacheKey))
   const [error, setError] = useState('')
@@ -112,7 +110,7 @@ export function CmsSources({ title, year, allowAdult = false, onPlay, onPlaySolo
   const [filmKey, setFilmKey] = useState('')
   const [expandedCandidatesFor, setExpandedCandidatesFor] = useState<string | null>(null)
   const showAllCandidates = expandedCandidatesFor === title
-  // 条目下拉默认只列同名/相近；不同名和 18+ 候选收进「更多候选」，避免共享屏幕时混进无关或成人标题。
+  // 条目下拉默认只列同名/相近；不同名候选收进「更多候选」。18+ 候选不再过滤。
   const [expandedEntriesFor, setExpandedEntriesFor] = useState<string | null>(null)
   const showAllEntries = expandedEntriesFor === title
   const [lineId, setLineId] = useState('')
@@ -175,17 +173,14 @@ export function CmsSources({ title, year, allowAdult = false, onPlay, onPlaySolo
   }, [])
 
   const rankedFilms = useMemo(() => (data ? rankCmsFilms(data.films, title, year) : []), [data, title, year])
-  // 普通详情永远不把 18+ 候选放进「更多候选」或相近结果，除非明确从成人详情进入。
-  const films = useMemo(
-    () => (allowAdult ? rankedFilms : rankedFilms.filter(item => !item.isAdult)),
-    [rankedFilms, allowAdult],
-  )
+  // 18+ 不再过滤：同名详情也能看到成人候选，保留 18+ 标识。
+  const films = rankedFilms
   /** 名字对得上的候选（同档里预告片已排后）。一条都没有时不自动选中——宁可不播，也不播错片。 */
   const matched = useMemo(() => films.find(item => cmsTitleMatch(item.name, title) > 0) ?? null, [films, title])
   const picked = films.find(item => item.key === filmKey) ?? null
   const film = picked ?? matched
   const relevantFilms = useMemo(
-    () => films.filter(item => cmsTitleMatch(item.name, title) > 0 && !item.isAdult),
+    () => films.filter(item => cmsTitleMatch(item.name, title) > 0),
     [films, title],
   )
   const otherFilms = useMemo(() => films.filter(item => !relevantFilms.includes(item)), [films, relevantFilms])

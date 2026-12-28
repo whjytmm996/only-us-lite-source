@@ -7,8 +7,6 @@ type Props = {
   open: boolean
   onClose: () => void
   version: string
-  /** 首页里的 18+ 专区入口收进设置：点开后才回首页渲染成人内容。 */
-  onOpenAdultZone?: () => void
 }
 
 function formatDate(value?: string): string {
@@ -18,7 +16,7 @@ function formatDate(value?: string): string {
   return `${year}年${month}月${day}日`
 }
 
-export function SettingsSheet({ open, onClose, version, onOpenAdultZone }: Props) {
+export function SettingsSheet({ open, onClose, version }: Props) {
   const [rendered, setRendered] = useState(open)
   const dialogRef = useNativeDialog<HTMLDialogElement>(rendered)
   const closing = !open
@@ -95,23 +93,6 @@ export function SettingsSheet({ open, onClose, version, onOpenAdultZone }: Props
               <dt>数据</dt>
               <dd>只存本机</dd>
             </div>
-            {onOpenAdultZone && (
-              <div className="set-row">
-                <dt>18+ 专区</dt>
-                <dd>
-                  <button
-                    type="button"
-                    className="set-link-btn"
-                    onClick={() => {
-                      onOpenAdultZone()
-                      onClose()
-                    }}
-                  >
-                    去查看
-                  </button>
-                </dd>
-              </div>
-            )}
           </dl>
           <p className="set-footnote">
             片库与进度只保存在这台设备，不上传服务器；动效跟随系统「减弱动态效果」。
