@@ -152,7 +152,7 @@ releases/       最近三次可回滚的 dist 包
 **唯一自动发布入口是 GitHub Actions（`.github/workflows/release.yml`）**，必须按“构建 → 门禁 → 部署 → 生产实测 → 回滚包”跑完整链路：
 
 - `pull_request`：只跑 `preview-gate`（干净工作区检查 + `npm run build` + `npm run lint`），**不部署、不携带 Cloudflare / 后台密钥、不触碰生产 D1**。`wrangler.jsonc` 的 `ROOM_DB` 是项目级绑定，PR 严禁创建 Pages 预览部署或跑写库门禁。
-- `push main` / 手动触发：`release-production` 使用最小权限 `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` 部署 Pages，再跑 `npm run deploy:verify` 的 300 项生产实测；任一步失败退出码非 0，不得宣称发布成功。成功后自动把 `dist` 打成回滚包发布到 GitHub Release（tag 对应真实 commit，只保留最近 3 个 `rollback-*`）。
+- `push main` / 手动触发：`release-production` 先用最小权限 `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` 记录上一个成功 production deployment，再运行 `npm run deploy:verify`：**只构建一次**并记录 `distSha256` → 发布前 lint → 部署同一份 `dist` → 300 项生产实测；部署后 `/build.json` 四项（version/commit/builtAt/distSha256）必须对齐。**实测失败自动回滚**到上一个成功 deployment（API 回滚；失败则降级重部署最近回滚包）并显式 `::error::` 告警，job 退出码非 0。全部通过后把完整回滚包（`dist` + `functions` + `wrangler.jsonc` + `db/migrations` + `ROLLBACK.md`）发布到 GitHub Release（tag 对应真实 commit，只保留最近 3 个 `rollback-*`）。
 
 CI Secrets（配置在 GitHub `production` environment）：`CLOUDFLARE_API_TOKEN`（仅需 Cloudflare Pages 部署权限）、`CLOUDFLARE_ACCOUNT_ID`、`ADMIN_TOKEN`。令牌只从环境变量读取，不写进仓库、日志、报告或聊天。
 
@@ -166,7 +166,7 @@ node scripts/deploy-verified.mjs --verify-only  # 只测生产，不部署
 node scripts/deploy-verified.mjs --verify-only --deep
 ```
 
-本地要复现完整发布，必须显式提供 CI 同款最小权限环境变量 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、`ADMIN_TOKEN` 后运行 `npm run deploy:verify`；脚本会拒绝缺少凭据、拒绝 dirty 工作区，且要求线上 `build.json` 的 `version + commit + builtAt` 与本地产物完全一致。**禁止个人 wrangler 登录态发布，禁止把 dist 传到个人电脑发布。**
+本地要复现完整发布，必须显式提供 CI 同款最小权限环境变量 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、`ADMIN_TOKEN` 后运行 `npm run deploy:verify`；脚本只构建一次、拒绝缺少凭据、拒绝 dirty 工作区，且要求线上 `build.json` 的 `version + commit + builtAt + distSha256` 与本次唯一产物完全一致。回滚命令与自动回滚机制见 `docs/CI-RELEASE.md` 和回滚包内 `ROLLBACK.md`。**禁止个人 wrangler 登录态发布，禁止把 dist 传到个人电脑发布。**
 
 管理员令牌只从环境变量或本机密钥文件读取，不写进仓库和日志：`ADMIN_TOKEN=...`，或放 `~/.config/only-us/admin-token`（Windows 为 `%USERPROFILE%\.only-us\admin-token`）。
 

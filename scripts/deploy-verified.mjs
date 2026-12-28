@@ -3,10 +3,12 @@
  *
  * 默认流程：
  *   1) 校验工作区干净，并校验 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID（CI 最小权限 API Token；禁止个人 wrangler 登录）
- *   2) npm run build（check-version + tsc -b + vite build + worker + stamp:sw；dirty 构建直接失败）
- *   3) wrangler pages deploy dist --project-name only-us-lite --branch main
- *   4) 等生产 /build.json 与本地 dist/build.json 的 version + commit + builtAt 完全一致
- *   4) node scripts/audit/prod-audit.mjs      （主链路 + 房间 + 播放 + 换线 + 搜索缓存，20 项）
+ *   2) 只构建一次：npm run build（check-version + tsc -b + vite build + worker + stamp:sw；dirty 直接失败），
+ *      记录并校验 distSha256（整棵 dist 除 build.json 外的确定性 hash）
+ *   3) 发布前 lint（0 errors 才能部署）
+ *   4) wrangler pages deploy dist --project-name only-us-lite --branch main（部署这份 dist，不再二次构建）
+ *   5) 等生产 /build.json 与本地 version + commit + builtAt + distSha256 四项一致
+ *   6) node scripts/audit/prod-audit.mjs      （主链路 + 房间 + 播放 + 换线 + 搜索缓存，20 项）
  *   5) node scripts/audit/push-report.mjs     （把 latest.json 回传生产后台「发布与体检」）
  *   6) node scripts/audit/ux-state-audit.mjs  （正常界面首页状态，45 项）
  *   7) node scripts/audit/room-mobile-ui.mjs  （房间移动端顶栏/加载叠层/等待态，19 项）
@@ -28,9 +30,10 @@
  * （Windows：%USERPROFILE%\.only-us\admin-token）。令牌不写入日志、报告或命令行参数。
  */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { computeDistHash } from './dist-hash.mjs'
 
 const argv = process.argv.slice(2)
 const VERIFY_ONLY = argv.includes('--verify-only')
@@ -112,10 +115,34 @@ if (!VERIFY_ONLY) {
   }
   console.log(`▶ 发布基线：${headCommit.slice(0, 7)} · 工作区干净 · Cloudflare API Token 已配置`)
 
-  const build = runStep('构建（check-version + tsc + vite + worker + SW）', npmBin, ['run', 'build'], { timeout: 240000 })
+  const build = runStep('构建（check-version + tsc + vite + worker + SW，仅此一次）', npmBin, ['run', 'build'], { timeout: 240000 })
   if (!build.ok) {
     console.error('\n构建失败，未部署。')
     process.exit(build.code || 1)
+  }
+
+  let localBuild = null
+  try {
+    localBuild = JSON.parse(readFileSync(join(REPO, 'dist', 'build.json'), 'utf8'))
+    const actualHash = computeDistHash(join(REPO, 'dist'))
+    if (!localBuild?.commit || localBuild.commit !== headCommit) {
+      throw new Error(`dist/build.json commit ${localBuild?.commit ?? '缺失'} 与 HEAD ${headCommit} 不一致`)
+    }
+    if (localBuild.dirty !== false) throw new Error('dist/build.json dirty 不是 false')
+    if (!localBuild.distSha256 || localBuild.distSha256 !== actualHash) {
+      throw new Error(`distSha256 不匹配：build.json=${localBuild.distSha256 ?? '缺失'} 实测=${actualHash}`)
+    }
+    if (!localBuild.version || !localBuild.builtAt || !localBuild.sw) throw new Error('dist/build.json 缺少 version/builtAt/sw')
+  } catch (error) {
+    console.error(`\n构建产物校验失败，未部署：${error instanceof Error ? error.message : String(error)}`)
+    process.exit(1)
+  }
+  console.log(`▶ 本次唯一产物：${localBuild.version} · ${localBuild.commit.slice(0, 7)} · ${localBuild.sw} · distSha256 ${localBuild.distSha256.slice(0, 12)}…`)
+
+  const lint = runStep('发布前 Lint（0 errors 才部署）', npmBin, ['run', 'lint'], { timeout: 120000 })
+  if (!lint.ok) {
+    console.error('\nLint 未通过，未部署。')
+    process.exit(lint.code || 1)
   }
 
   const wranglerBin = join(REPO, 'node_modules', 'wrangler', 'bin', 'wrangler.js')
@@ -131,15 +158,17 @@ if (!VERIFY_ONLY) {
     console.error('\n部署失败，未执行生产实测。')
     process.exit(deploy.code || 1)
   }
-
-  let localBuild = null
-  try {
-    localBuild = JSON.parse(readFileSync(join(REPO, 'dist', 'build.json'), 'utf8'))
-  } catch (error) {
-    console.error(`读不了 dist/build.json：${error instanceof Error ? error.message : error}`)
-    process.exit(2)
+  if (process.env.ONLY_US_DEPLOY_MARKER) {
+    try {
+      writeFileSync(
+        process.env.ONLY_US_DEPLOY_MARKER,
+        `${JSON.stringify({ deployed: true, project: PROJECT, version: localBuild.version, commit: localBuild.commit, builtAt: localBuild.builtAt, distSha256: localBuild.distSha256, deployedAt: new Date().toISOString() }, null, 2)}\n`,
+      )
+    } catch (error) {
+      console.error(`写部署标记失败：${error instanceof Error ? error.message : String(error)}`)
+    }
   }
-  console.log(`\n▶ 核对生产版本 + 提交 + 构建时间（${localBuild.version} · ${localBuild.commit?.slice(0, 7) ?? '?'} · ${localBuild.builtAt}）`)
+  console.log(`\n▶ 核对生产版本 + 提交 + 构建时间 + 产物 hash（${localBuild.version} · ${localBuild.commit.slice(0, 7)} · ${localBuild.builtAt} · ${localBuild.distSha256.slice(0, 12)}…）`)
   let matched = null
   let lastSeen = '无响应'
   const deadline = Date.now() + 90000
@@ -148,11 +177,12 @@ if (!VERIFY_ONLY) {
       const response = await fetch(`${BASE}/build.json?t=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(10000) })
       if (response.ok) {
         const remote = await response.json()
-        lastSeen = JSON.stringify({ version: remote.version, commit: remote.commit, builtAt: remote.builtAt })
+        lastSeen = JSON.stringify({ version: remote.version, commit: remote.commit, builtAt: remote.builtAt, distSha256: remote.distSha256 })
         if (
           remote.version === localBuild.version &&
           remote.commit === localBuild.commit &&
-          remote.builtAt === localBuild.builtAt
+          remote.builtAt === localBuild.builtAt &&
+          remote.distSha256 === localBuild.distSha256
         ) {
           matched = remote
           break
@@ -166,10 +196,10 @@ if (!VERIFY_ONLY) {
     await sleep(3000)
   }
   if (!matched) {
-    console.error(`❌ 生产 /build.json 90 秒内未与本地构建对齐（version + commit + builtAt）：本地 ${localBuild.version}/${localBuild.commit}/${localBuild.builtAt} · 线上 ${lastSeen}`)
+    console.error(`❌ 生产 /build.json 90 秒内未与本地构建对齐（version + commit + builtAt + distSha256）：本地 ${localBuild.version}/${localBuild.commit}/${localBuild.builtAt}/${localBuild.distSha256} · 线上 ${lastSeen}`)
     syncOk = false
   } else {
-    console.log(`✅ 生产已切到新构建 · ${matched.version} · ${matched.commit?.slice(0, 7) ?? '?'} · ${matched.builtAt}`)
+    console.log(`✅ 生产已切到新构建 · ${matched.version} · ${matched.commit?.slice(0, 7) ?? '?'} · ${matched.builtAt} · distSha256 ${String(matched.distSha256 || '').slice(0, 12)}…`)
   }
 }
 
