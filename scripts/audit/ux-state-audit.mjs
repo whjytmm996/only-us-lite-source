@@ -168,7 +168,7 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
   await page.waitForSelector('.catalog-card', { timeout: 30000 })
   const topRatedResponse = await topRatedResponsePromise
   const cmsHomeResponse = await cmsHomeResponsePromise
-  await page.waitForSelector('.home-cms-grid', { timeout: 25000 }).catch(() => {})
+  await page.waitForSelector('.home-cms-grid', { timeout: 45000 }).catch(() => {})
   await page.waitForTimeout(800)
 
   console.log(`\n=== ${label} ${viewport.width}×${viewport.height} ===`)

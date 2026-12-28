@@ -521,7 +521,7 @@ export async function browseCms(rawQuery: string, env: RoomEnv): Promise<CmsBrow
   }
 }
 
-const HOME_CANDIDATE_LIMIT = 48
+const HOME_CANDIDATE_LIMIT = 32
 const HOME_FALLBACK_LIMIT = 60
 const HOME_TRAILER_RE = /(预告|花絮|特辑|彩蛋|解说|片段|抢先看|幕后)/
 
@@ -557,7 +557,7 @@ function catalogCandidateTier(film: CollectedFilm): 0 | 1 | 2 {
  * 首页片单：所有启用采集站的最新列表各取第一页，合并同名后保留至少一条 .m3u8 线路的条目。
  *
  * 分成两桶返回：
- * - films：优先挑明确的电影/剧集/动漫/综艺类型（最多 48 部），交给前端 /api/cms/recognize
+ * - films：优先挑明确的电影/剧集/动漫/综艺类型（最多 32 部），交给前端 /api/cms/recognize
  *   用 TMDB + 豆瓣核对身份；只有核对命中的才进「今晚可看」「高分推荐」。
  * - fallbackFilms：其余条目（体育录像、成人、短剧等）最多 60 部，前端把它与未命中的候选合并，
  *   放进下方独立模板展示，不再冒充高分片。
