@@ -42,7 +42,17 @@ import { lastLineOf } from '../lib/last-line'
 import { warmSourceHosts } from '../lib/preconnect'
 import { CmsSources } from './CmsSources'
 import { useNativeDialog } from '../lib/use-native-dialog'
-import { browseCms, browseCmsHome, readCachedCmsHome, type CmsBrowseFilm } from '../lib/cms'
+import {
+  applyCmsRecognition,
+  browseCms,
+  browseCmsHome,
+  readCachedCmsHome,
+  recognizeCmsFilms,
+  writeCachedCmsHome,
+  type CmsBrowseFilm,
+  type CmsRecognition,
+  type CmsRecognitionInput,
+} from '../lib/cms'
 import { isCmsTrailerName } from '../lib/cms-availability'
 import { DEMO_FILMS } from '../lib/library'
 
@@ -673,6 +683,14 @@ function CatalogResultCard({
 }) {
   const local = item.localSources && item.localSources.length > 0
   const rating = typeof item.voteAverage === 'number' && item.voteAverage > 0 ? item.voteAverage.toFixed(1) : ''
+  const isCmsCard = item.provider === 'cms'
+  const metaLine = isCmsCard
+    ? [item.year, item.verifiedBy ? item.region || item.genres?.[0] || (item.mediaType === 'tv' ? '剧集' : '电影') : item.rawType || (item.mediaType === 'tv' ? '剧集' : '电影')]
+        .filter(Boolean)
+        .join(' · ')
+    : [item.year, item.mediaType === 'tv' ? '剧集' : '电影', item.genres?.filter(Boolean).slice(0, 2).join(' / '), !item.genres?.length && item.runtime ? `${item.runtime} 分钟` : '']
+        .filter(Boolean)
+        .join(' · ')
   // 新片常常只有剧照没有竖版海报（复仇者联盟5 就是），拿剧照兜底比一块黑卡体面。
   const cover = item.poster ?? item.backdrop
   const [posterBroken, setPosterBroken] = useState(false)
@@ -727,7 +745,7 @@ function CatalogResultCard({
           </span>
         )}
         <span className="catalog-cover-shade" aria-hidden="true" />
-        {rating && <span className="catalog-rating">★ {rating}</span>}
+        {rating && <span className="catalog-rating">{rating}</span>}
         {item.overview && (
           <span className="catalog-hover" aria-hidden="true">
             <em>{item.overview}</em>
@@ -739,14 +757,7 @@ function CatalogResultCard({
       <button className="catalog-title" type="button" tabIndex={-1} onClick={event => onOpen(event.currentTarget)}>
         {item.title}
       </button>
-      <p className="catalog-sub">
-        {[
-          item.year,
-          item.mediaType === 'tv' ? '剧集' : '电影',
-          item.genres?.filter(Boolean).slice(0, 2).join(' / '),
-          !item.genres?.length && item.runtime ? `${item.runtime} 分钟` : '',
-        ].filter(Boolean).join(' · ')}
-      </p>
+      <p className="catalog-sub">{metaLine}</p>
     </article>
   )
 }
@@ -1377,7 +1388,7 @@ function CatalogDetailPanel({
       <div className="dt-body">
         <div className="dt-main" ref={sourceAnchorRef} data-reveal="block">
           <CmsSources
-            title={detail.title}
+            title={detail.sourceTitle || detail.title}
             year={detail.year}
             onPlay={onPlay}
             onPlaySolo={onPlaySolo}
@@ -1833,7 +1844,7 @@ function cmsBrowseToCatalog(film: CmsBrowseFilm): CatalogFilm {
   return {
     id: `cms-${film.key}`,
     provider: 'cms',
-    tmdbId: 0,
+    tmdbId: film.tmdbId ?? 0,
     mediaType: film.category === '电影' ? 'movie' : film.category === '剧集' || film.category === '综艺' || film.category === '动漫' ? 'tv' : film.episodeCount > 1 ? 'tv' : 'movie',
     title: film.name,
     year: Number(film.year) || undefined,
@@ -1842,12 +1853,14 @@ function cmsBrowseToCatalog(film: CmsBrowseFilm): CatalogFilm {
     genres: film.genres && film.genres.length > 0 ? film.genres : undefined,
     overview: film.overview || undefined,
     runtime: film.runtime || undefined,
-    // 有 TMDB 可信分就用 TMDB；实时采集站条目没有 TMDB 资料时沿用旧版做法展示采集站评分。
+    // 只展示 TMDB / 豆瓣可信评分；采集站 vod_score 只用于内部排序，绝不冒名推荐分。
     ...(typeof film.voteAverage === 'number' && film.voteAverage > 0
       ? { voteAverage: film.voteAverage, voteSource: film.voteSource ?? 'none' }
-      : typeof film.score === 'number' && film.score > 0
-        ? { voteAverage: film.score, voteSource: 'cms' as const }
-        : { voteSource: film.voteSource ?? 'none' }),
+      : { voteSource: 'none' as const }),
+    ...(film.verifiedBy ? { verifiedBy: film.verifiedBy } : {}),
+    ...(film.region ? { region: film.region } : {}),
+    rawType: film.type || undefined,
+    sourceTitle: film.sourceTitle || undefined,
     posterHd: Boolean(film.posterHd),
     category: film.category,
     moods: film.moods,
@@ -1913,12 +1926,16 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
   const cachedTopRated = useMemo(() => readCachedTopRated(), [])
   const [topRated, setTopRated] = useState<CatalogFilm[]>(() => cachedTopRated?.results ?? [])
   const [topRatedFallback, setTopRatedFallback] = useState(false)
-  // 首页「今晚可看」：所有采集站最新列表合并，天然带线路；18+ 也不再隐藏，有缓存先铺屏后台再刷新。
+  // 首页「今晚可看」：只消费已通过 TMDB / 豆瓣核对的剧集；未收录的原始条目放到下方独立模板。
   const cachedCmsHome = useMemo(() => readCachedCmsHome(), [])
   const [homeCmsFilms, setHomeCmsFilms] = useState<CmsBrowseFilm[]>(() =>
     (cachedCmsHome?.films ?? []).filter(film => !isCmsTrailerName(film.name)),
   )
+  const [homeCmsFallback, setHomeCmsFallback] = useState<CmsBrowseFilm[]>(() =>
+    (cachedCmsHome?.fallbackFilms ?? []).filter(film => !isCmsTrailerName(film.name)),
+  )
   const [homeCmsLoading, setHomeCmsLoading] = useState(() => !cachedCmsHome)
+  const [unknownExpanded, setUnknownExpanded] = useState(false)
   const initialHomeFilters = useMemo(() => readHomeFilters(), [])
   const [activeGenre, setActiveGenre] = useState(() => (initialHomeFilters.genre === '全部' ? '全部' : initialHomeFilters.genre))
   const [activeCategory, setActiveCategory] = useState<HomeCategory>(() => initialHomeFilters.category)
@@ -2264,18 +2281,69 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
   useEffect(() => {
     let cancelled = false
     const controller = new AbortController()
-    void browseCmsHome(controller.signal)
-      .then(response => {
+    const load = async () => {
+      try {
+        const response = await browseCmsHome(controller.signal)
+        const candidates = (response.films ?? []).filter(film => !isCmsTrailerName(film.name))
+        const rawFallback = (response.fallbackFilms ?? []).filter(film => !isCmsTrailerName(film.name))
+        const matches = new Map<string, CmsRecognition>()
+        // 单次识别接口最多 38 次外网 fetch；服务端返回 pending 时再补一轮，最多三轮。
+        let pendingInputs: CmsRecognitionInput[] = candidates.map(film => ({
+          key: film.key,
+          name: film.name,
+          year: film.year,
+          episodeCount: film.episodeCount,
+        }))
+        let lastError: unknown = null
+        for (let round = 0; round < 3 && pendingInputs.length > 0 && !cancelled; round += 1) {
+          let recognized
+          try {
+            recognized = await recognizeCmsFilms(pendingInputs, controller.signal)
+            lastError = null
+          } catch (error) {
+            lastError = error
+            if (round === 0) break
+            break
+          }
+          for (const [key, match] of Object.entries(recognized.matches)) matches.set(key, match)
+          const pendingSet = new Set(recognized.pending)
+          const next = pendingInputs.filter(input => pendingSet.has(input.key))
+          if (next.length === pendingInputs.length) break
+          pendingInputs = next
+        }
         if (cancelled) return
-        const films = (response.films ?? []).filter(film => !isCmsTrailerName(film.name))
-        setHomeCmsFilms(films)
-      })
-      .catch(() => {
+        if (lastError && matches.size === 0) {
+          // 识别接口整体失败：不把未核对的原始候选当推荐位展示；沿用已有缓存或 TMDB 热门兜底。
+          return
+        }
+        const recognizedFilms = candidates
+          .filter(film => matches.has(film.key))
+          .map(film => applyCmsRecognition(film, matches.get(film.key)!))
+        const recognizedKeys = new Set(recognizedFilms.map(film => film.key))
+        const seenUnknown = new Set<string>()
+        const unknownFilms: CmsBrowseFilm[] = []
+        for (const film of [...candidates, ...rawFallback]) {
+          if (recognizedKeys.has(film.key) || seenUnknown.has(film.key) || isCmsTrailerName(film.name)) continue
+          seenUnknown.add(film.key)
+          unknownFilms.push({ ...film, voteAverage: undefined, voteSource: 'none', verifiedBy: undefined, score: undefined, posterHd: false })
+          if (unknownFilms.length >= 60) break
+        }
+        setHomeCmsFilms(recognizedFilms)
+        setHomeCmsFallback(unknownFilms)
+        setUnknownExpanded(false)
+        writeCachedCmsHome({
+          ...response,
+          films: recognizedFilms,
+          fallbackFilms: unknownFilms,
+          recognizedAt: Date.now(),
+        })
+      } catch {
         // 拉不到就沿用缓存/旧热门兜底，不把首页打空。
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setHomeCmsLoading(false)
-      })
+      }
+    }
+    void load()
     return () => {
       cancelled = true
       controller.abort()
@@ -2283,8 +2351,9 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
   }, [])
 
   const allFilms = useMemo(() => [...films, ...DEMO_FILMS], [films])
-  // 服务端已按采集站更新时间排好；首页保持这个顺序，让最新的片排在首屏和「今晚可看」前面。
+  // 服务端候选已按类型/权重排好；识别后仍保持原顺序。
   const homeCmsCatalog = useMemo(() => homeCmsFilms.map(cmsBrowseToCatalog), [homeCmsFilms])
+  const homeCmsUnknownCatalog = useMemo(() => homeCmsFallback.map(cmsBrowseToCatalog), [homeCmsFallback])
   const useCmsHome = homeCmsCatalog.length > 0
   const trendingWithSources = useMemo(
     () => trending.map(item => attachLocalSources(item, allFilms)),
@@ -2364,11 +2433,17 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
         : topRatedFallback
           ? trendingWithSources
           : []
-    return pool
-      .filter(item => !runningIds.has(item.id) && typeof item.voteAverage === 'number' && item.voteAverage > 0)
+    const rated = pool
+      .filter(item => typeof item.voteAverage === 'number' && item.voteAverage > 0)
       .sort((a, b) => (b.voteAverage ?? 0) - (a.voteAverage ?? 0))
-      .slice(0, isNarrow ? 8 : 10)
+    const unique = rated.filter(item => !runningIds.has(item.id))
+    const limit = isNarrow ? 8 : 10
+    // 去重后够 4 部时保持两轨不重复；不够时从全评分池按分从高到低补满（允许重复，仍保证降序）。
+    if (unique.length >= 4) return unique.slice(0, limit)
+    return rated.slice(0, limit)
   }, [isAllGenre, useCmsHome, homeCmsCatalog, topRatedWithSources, topRatedFallback, trendingWithSources, runningRail, isNarrow])
+  const unknownPreview = isNarrow ? 6 : 12
+  const visibleUnknownRail = unknownExpanded ? homeCmsUnknownCatalog : homeCmsUnknownCatalog.slice(0, unknownPreview)
   // 本地热门目录零延迟先出，远程结果由下方 effect 150ms 后补充。
   const localSuggestions = useMemo(() => {
     const keyword = query.trim().toLowerCase()
@@ -2640,10 +2715,10 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
     cmsResults.length === 0 &&
     cmsExtraResults.length === 0
   const railsVisible = (mode === 'idle' || searchEmpty) && railItems.length > 0
-  const runningRailCarousel = useRailCarousel(runningRail.length, railsVisible && !catalogExpanded)
+  const runningRailCarousel = useRailCarousel(runningRail.length, railsVisible && !catalogExpanded && !useCmsHome)
   const topRatedRailCarousel = useRailCarousel(
     topRatedRail.length,
-    railsVisible && isAllGenre && !catalogExpanded && topRatedRail.length > 0,
+    railsVisible && isAllGenre && !catalogExpanded && topRatedRail.length > 0 && !useCmsHome,
   )
 
   const cancelSuggestionFetch = () => {
@@ -2955,7 +3030,8 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
     const knownType = item.mediaType === 'movie' || item.mediaType === 'tv' ? item.mediaType : null
     // 没有合法 TMDB 身份（CMS 片、人物脏数据）就别去请求详情接口——它只认 movie/tv，
     // 注定 400。直接开本地详情，让用户选线路或填地址进房。
-    if (!knownType || !Number.isFinite(item.tmdbId) || item.tmdbId <= 0) {
+    // 采集站卡片即使已用 TMDB/豆瓣核对过资料，片源仍走 CMS 本地详情（不能跳 TMDB 详情把线路丢掉）。
+    if (item.provider === 'cms' || !knownType || !Number.isFinite(item.tmdbId) || item.tmdbId <= 0) {
       if (trigger) detailReturnFocus.current = trigger
       detailAbortRef.current?.abort()
       detailAbortRef.current = null
@@ -3486,8 +3562,9 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
         </div>
       )}
 
-      {(mode === 'idle' || searchEmpty) && railItems.length > 0 && (
+      {(mode === 'idle' || searchEmpty) && (railItems.length > 0 || (isAllGenre && homeCmsUnknownCatalog.length > 0)) && (
         <section className="home-rails" id="catalog-trending" aria-label={isAllGenre ? homeRailTitle : `${activeGenre}电影`}>
+          {railItems.length > 0 && (
           <RevealRail className="home-rail">
             <div className="rail-head">
               <div>
@@ -3497,10 +3574,10 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
                     ? '先从热门里挑一部'
                     : isAllGenre
                       ? useCmsHome
-                        ? '采集站最新列表，点开就能选源开播'
+                        ? 'TMDB / 豆瓣已收录，点开就能选源开播'
                         : '今天大家在看什么'
                       : useCmsHome
-                        ? '只列有线路的片子'
+                        ? '只列 TMDB / 豆瓣已收录的片子'
                         : '按热度排序'}
                 </p>
               </div>
@@ -3535,18 +3612,33 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
                     {catalogExpanded ? '收起' : '展开全部'}
                   </button>
                 )}
-                <RailNav
-                  show={runningRailCarousel.showNav}
-                  trackId={runningRailCarousel.trackId}
-                  label={isAllGenre ? homeRailTitle : `${activeGenre}电影`}
-                  prevDisabled={runningRailCarousel.prevDisabled}
-                  nextDisabled={runningRailCarousel.nextDisabled}
-                  onPrev={runningRailCarousel.prev}
-                  onNext={runningRailCarousel.next}
-                />
+                {!useCmsHome && (
+                  <RailNav
+                    show={runningRailCarousel.showNav}
+                    trackId={runningRailCarousel.trackId}
+                    label={isAllGenre ? homeRailTitle : `${activeGenre}电影`}
+                    prevDisabled={runningRailCarousel.prevDisabled}
+                    nextDisabled={runningRailCarousel.nextDisabled}
+                    onPrev={runningRailCarousel.prev}
+                    onNext={runningRailCarousel.next}
+                  />
+                )}
               </div>
             </div>
-            {catalogExpanded ? (
+            {useCmsHome ? (
+              <div className="catalog-grid rail-grid home-cms-grid" role="list" aria-label={isAllGenre ? `${homeRailTitle}影片` : `${activeGenre}电影`}>
+                {(catalogExpanded ? railItems : runningRail).map((item, index) => (
+                  <CatalogResultCard
+                    key={item.id}
+                    item={item}
+                    index={index}
+                    priority={index < 3}
+                    onOpen={trigger => void openDetail(item, trigger)}
+                    onPrefetch={() => prefetchDetail(item)}
+                  />
+                ))}
+              </div>
+            ) : catalogExpanded ? (
               <>
                 <div className="catalog-grid rail-grid">
                   {railItems.map((item, index) => (
@@ -3596,35 +3688,87 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
               </div>
             )}
           </RevealRail>
+          )}
 
           {isAllGenre && !catalogExpanded && topRatedRail.length > 0 && (
             <RevealRail className="home-rail">
               <div className="rail-head">
                 <div>
-                  <h3>{useCmsHome ? '高分可看' : '高分精选'}</h3>
-                  <p>{useCmsHome ? '只从今晚可看里挑评分高的' : '先把评分高的看了'}</p>
+                  <h3>{useCmsHome ? '高分推荐' : '高分精选'}</h3>
+                  <p>{useCmsHome ? '只取 TMDB / 豆瓣真实评分，按分从高到低' : '先把评分高的看了'}</p>
                 </div>
                 <div className="rail-actions">
                   <span className="rail-count">{topRatedRail.length} 部</span>
-                  <RailNav
-                    show={topRatedRailCarousel.showNav}
-                    trackId={topRatedRailCarousel.trackId}
-                    label={useCmsHome ? '高分可看' : '高分精选'}
-                    prevDisabled={topRatedRailCarousel.prevDisabled}
-                    nextDisabled={topRatedRailCarousel.nextDisabled}
-                    onPrev={topRatedRailCarousel.prev}
-                    onNext={topRatedRailCarousel.next}
-                  />
+                  {!useCmsHome && (
+                    <RailNav
+                      show={topRatedRailCarousel.showNav}
+                      trackId={topRatedRailCarousel.trackId}
+                      label="高分精选"
+                      prevDisabled={topRatedRailCarousel.prevDisabled}
+                      nextDisabled={topRatedRailCarousel.nextDisabled}
+                      onPrev={topRatedRailCarousel.prev}
+                      onNext={topRatedRailCarousel.next}
+                    />
+                  )}
                 </div>
               </div>
-              <div
-                className="rail-track"
-                role="list"
-                aria-label={useCmsHome ? '高分可看影片' : '高分精选影片'}
-                ref={topRatedRailCarousel.trackRef}
-                {...topRatedRailCarousel.trackProps}
-              >
-                {topRatedRail.map((item, index) => (
+              {useCmsHome ? (
+                <div className="catalog-grid rail-grid home-cms-grid home-high-grid" role="list" aria-label="高分推荐影片">
+                  {topRatedRail.map((item, index) => (
+                    <CatalogResultCard
+                      key={item.id}
+                      item={item}
+                      index={index}
+                      onOpen={trigger => void openDetail(item, trigger)}
+                      onPrefetch={() => prefetchDetail(item)}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div
+                  className="rail-track"
+                  role="list"
+                  aria-label="高分精选影片"
+                  ref={topRatedRailCarousel.trackRef}
+                  {...topRatedRailCarousel.trackProps}
+                >
+                  {topRatedRail.map((item, index) => (
+                    <CatalogResultCard
+                      key={item.id}
+                      item={item}
+                      index={index}
+                      onOpen={trigger => void openDetail(item, trigger)}
+                      onPrefetch={() => prefetchDetail(item)}
+                    />
+                  ))}
+                </div>
+              )}
+            </RevealRail>
+          )}
+
+          {isAllGenre && homeCmsUnknownCatalog.length > 0 && (
+            <RevealRail className="home-rail home-unknown-rail">
+              <div className="rail-head">
+                <div>
+                  <h3>片源站新上 · 未收录</h3>
+                  <p>TMDB / 豆瓣暂无档案，只展示片源，不进「今晚可看」和「高分推荐」</p>
+                </div>
+                <div className="rail-actions">
+                  <span className="rail-count">{homeCmsUnknownCatalog.length} 部</span>
+                  {homeCmsUnknownCatalog.length > unknownPreview && (
+                    <button
+                      className="rail-more"
+                      type="button"
+                      aria-expanded={unknownExpanded}
+                      onClick={() => setUnknownExpanded(value => !value)}
+                    >
+                      {unknownExpanded ? '收起' : '展开全部'}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="catalog-grid rail-grid home-cms-grid home-unknown-grid" role="list" aria-label="未收录 TMDB 豆瓣的片源">
+                {visibleUnknownRail.map((item, index) => (
                   <CatalogResultCard
                     key={item.id}
                     item={item}

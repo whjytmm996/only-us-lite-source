@@ -2,6 +2,7 @@ import { CatalogError, detailTmdb, discoverTmdb, searchTmdb, topRatedTmdb, trend
 import type { CatalogMediaType } from '../../src/lib/catalog'
 import { handleRoomRequest, RoomError, type RoomEnv } from '../lib/room'
 import { browseCms, browseCmsHome, cmsSearchQuery, searchCms } from '../lib/cms'
+import { classifyCmsFilms, type CmsClassifyInput } from '../lib/cms-enrich'
 import { getDoubanSubject, suggestDouban } from '../lib/douban'
 import { hlsSecret, proxyHls, type HlsEnv } from '../lib/hls'
 import {
@@ -352,7 +353,8 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
     const isAdmin = path === '/admin' || path.startsWith('/admin/')
     const isPlaybackReport = path === '/playback/report'
     const isFeedback = path === '/feedback'
-    if (method !== 'GET' && method !== 'HEAD' && !isRoom && !isLibraryRoot && !isLibraryItem && !isAdmin && !isPlaybackReport && !isFeedback) {
+    const isCmsRecognize = path === '/cms/recognize'
+    if (method !== 'GET' && method !== 'HEAD' && !isRoom && !isLibraryRoot && !isLibraryItem && !isAdmin && !isPlaybackReport && !isFeedback && !isCmsRecognize) {
       return json({ error: '只支持 GET / HEAD / POST / PUT', code: 'method_not_allowed' }, { status: 405 })
     }
 
@@ -418,7 +420,7 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
     if (cfg.rate_limit_enabled === '1') {
       let cls: RateClass | null = null
       let limit = 0
-      if (path === '/cms/search' || path === '/cms/home' || path.startsWith('/catalog/')) {
+      if (path === '/cms/search' || path === '/cms/home' || path === '/cms/recognize' || path.startsWith('/catalog/')) {
         cls = 'content'
         limit = Number(cfg.rl_content_per_min) || 60
       } else if (path === '/hls') {
@@ -480,10 +482,41 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
 
     if (path === '/cms/home') {
       const cacheUrl = new URL(url)
-      cacheUrl.searchParams.set('v', '6')
+      cacheUrl.searchParams.set('v', '7')
       const fresh = url.searchParams.get('fresh') === '1'
       cacheUrl.searchParams.delete('fresh')
       return await cachedCmsSearch(ctx, cacheUrl, () => browseCmsHome(ctx.env), fresh)
+    }
+
+    // 首页候选片的 TMDB / 豆瓣身份核对：独立路由把外网 fetch 控制在 38 次以内，
+    // 不和 /cms/home 的 49 个采集站请求挤同一个 50 子请求额度。
+    if (path === '/cms/recognize' && method === 'POST') {
+      let body: unknown = null
+      try {
+        body = await ctx.request.json()
+      } catch {
+        return json({ error: '请求体不是合法 JSON', code: 'invalid_body' }, { status: 400 })
+      }
+      const rawItems = Array.isArray((body as { items?: unknown } | null)?.items) ? (body as { items: unknown[] }).items : []
+      if (rawItems.length === 0) return json({ error: '缺少待识别的片单', code: 'invalid_items' }, { status: 400 })
+      if (rawItems.length > 64) return json({ error: '一次最多识别 64 部', code: 'too_many_items' }, { status: 400 })
+      const items: CmsClassifyInput[] = []
+      for (const item of rawItems) {
+        if (!item || typeof item !== 'object') continue
+        const raw = item as Record<string, unknown>
+        const key = typeof raw.key === 'string' ? raw.key.trim().slice(0, 40) : ''
+        const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 120) : ''
+        if (!key || !name) continue
+        items.push({
+          key,
+          name,
+          year: typeof raw.year === 'string' ? raw.year.trim().slice(0, 12) : '',
+          episodeCount: Math.max(1, Math.min(9999, Number(raw.episodeCount) || 1)),
+        })
+      }
+      if (items.length === 0) return json({ error: '片单条目格式无效', code: 'invalid_items' }, { status: 400 })
+      const result = await classifyCmsFilms(ctx.env, items)
+      return json(result, { headers: { 'cache-control': 'no-store' } })
     }
 
     if (path === '/cms/search') {

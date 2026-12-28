@@ -61,7 +61,15 @@ export type CatalogFilm = {
   /** 采集站可播条目的分类与元数据来源（前端首页/分类用）。 */
   category?: '电影' | '剧集' | '综艺' | '动漫'
   moods?: string[]
-  voteSource?: 'tmdb' | 'cms' | 'none'
+  voteSource?: 'tmdb' | 'douban' | 'cms' | 'none'
+  /** 首页 CMS 条目已通过 TMDB / 豆瓣核对的来源；未收录模板里的条目不设置。 */
+  verifiedBy?: 'tmdb' | 'douban'
+  /** 采集站原始类型名（影牛式副标题「年份 · 类型」用）。 */
+  rawType?: string
+  /** 采集站原始片名（识别后标题换成 TMDB/豆瓣名，查线路仍回原始片名）。 */
+  sourceTitle?: string
+  /** 地区（TMDB 原语言推断）。 */
+  region?: string
   posterHd?: boolean
   lineCount?: number
 }
