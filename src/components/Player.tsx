@@ -437,7 +437,7 @@ function pickFallbackSource(
   const listOrder = new Map(healthy.map((item, index) => [item.id, index]))
   // 同一优先级里按真实账本排序：播过且快的排前，失败/卡顿多的靠后；没记录的保持原顺序。
   const rankByLedger = (items: FilmSource[]) =>
-    [...items].sort((a, b) => {
+    items.toSorted((a, b) => {
       const la = cmsLineIdOf(a.id)
       const lb = cmsLineIdOf(b.id)
       const sa = la ? linePreferenceScore(la) : 0
@@ -461,7 +461,7 @@ function pickFallbackSource(
 
 function resolveSource(sources: FilmSource[], state: RoomState): FilmSource | null {
   if (!state.url) return null
-  const list = [...sources].sort((a, b) => a.priority - b.priority)
+  const list = sources.toSorted((a, b) => a.priority - b.priority)
   const byId = state.sourceId ? list.find(source => source.id === state.sourceId) : undefined
   const byUrl = list.find(source => source.url === state.url)
   return byId ?? byUrl ?? (list[0] || syntheticSource(state))
@@ -3508,13 +3508,14 @@ export function Player({
                     type="button"
                     onClick={() => setMenu(menu === 'quality' ? null : 'quality')}
                     aria-label="清晰度"
-                    aria-haspopup="true"
+                    aria-haspopup="menu"
                     aria-expanded={menu === 'quality'}
+                    aria-controls="player-quality-menu"
                   >
                     {qualityLevel >= 0 ? (qualityLevels.find(level => level.index === qualityLevel)?.label ?? '自动') : '自动'}
                   </button>
                   {menu === 'quality' && (
-                    <div className="player-menu" role="menu" aria-label="清晰度">
+                    <div className="player-menu" id="player-quality-menu" role="menu" aria-label="清晰度">
                       <button
                         type="button"
                         role="menuitemradio"
@@ -3559,13 +3560,14 @@ export function Player({
                   type="button"
                   onClick={() => setMenu(menu === 'rate' ? null : 'rate')}
                   aria-label={`播放倍速 ${Number(state.playbackRate || 1)}x`}
-                  aria-haspopup="true"
+                  aria-haspopup="menu"
                   aria-expanded={menu === 'rate'}
+                  aria-controls="player-rate-menu"
                 >
                   {Number(state.playbackRate || 1)}x
                 </button>
                 {menu === 'rate' && (
-                  <div className="player-menu" role="menu" aria-label="播放倍速">
+                  <div className="player-menu" id="player-rate-menu" role="menu" aria-label="播放倍速">
                     {PLAYBACK_RATES.map(rate => {
                       const activeRate = Math.abs(Number(state.playbackRate || 1) - rate) < 0.01
                       return (

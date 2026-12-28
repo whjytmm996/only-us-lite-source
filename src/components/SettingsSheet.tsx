@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CHANGELOG } from '../lib/changelog'
+import { useNativeDialog } from '../lib/use-native-dialog'
 
 type Props = {
   open: boolean
@@ -18,10 +19,8 @@ function formatDate(value?: string): string {
 }
 
 export function SettingsSheet({ open, onClose, version, onOpenAdultZone }: Props) {
-  const sheetRef = useRef<HTMLElement>(null)
-  const closeRef = useRef(onClose)
-  closeRef.current = onClose
   const [rendered, setRendered] = useState(open)
+  const dialogRef = useNativeDialog<HTMLDialogElement>(rendered)
   const closing = !open
   const latest = CHANGELOG[0]
   const older = CHANGELOG.slice(1, 8)
@@ -38,81 +37,23 @@ export function SettingsSheet({ open, onClose, version, onOpenAdultZone }: Props
     return () => window.clearTimeout(timer)
   }, [open, rendered])
 
-  useEffect(() => {
-    if (!open) return
-    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    const focusableSelector = [
-      'a[href]',
-      'button:not([disabled])',
-      'input:not([disabled])',
-      'select:not([disabled])',
-      'textarea:not([disabled])',
-      '[tabindex]:not([tabindex="-1"])',
-    ].join(',')
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        closeRef.current()
-        return
-      }
-      if (event.key !== 'Tab') return
-      const sheet = sheetRef.current
-      if (!sheet) return
-      const focusable = Array.from(sheet.querySelectorAll<HTMLElement>(focusableSelector)).filter(
-        element => element.getClientRects().length > 0,
-      )
-      if (focusable.length === 0) {
-        event.preventDefault()
-        sheet.focus()
-        return
-      }
-      const first = focusable[0]
-      const last = focusable[focusable.length - 1]
-      const current = document.activeElement as HTMLElement | null
-      if (!current || !sheet.contains(current)) {
-        event.preventDefault()
-        first.focus()
-        return
-      }
-      if (event.shiftKey && current === first) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && current === last) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-
-    document.addEventListener('keydown', handleKeyDown)
-    const focusTimer = window.setTimeout(() => sheetRef.current?.focus({ preventScroll: true }), 0)
-    return () => {
-      document.body.style.overflow = previousOverflow
-      document.removeEventListener('keydown', handleKeyDown)
-      window.clearTimeout(focusTimer)
-      previousFocus?.focus({ preventScroll: true })
-    }
-  }, [open])
-
   if (!rendered) return null
 
   return createPortal(
-    <div
+    <dialog
+      ref={dialogRef}
       className={`settings-backdrop${closing ? ' is-closing' : ''}`}
+      aria-label="设置"
+      onCancel={event => {
+        event.preventDefault()
+        if (!closing) onClose()
+      }}
       onMouseDown={event => {
         if (closing) return
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <section
-        className={`settings-sheet${closing ? ' is-closing' : ''}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label="设置"
-        ref={sheetRef}
-        tabIndex={-1}
-      >
+      <section className={`settings-sheet${closing ? ' is-closing' : ''}`}>
         <span className="settings-grabber" aria-hidden="true" />
         <header className="settings-head">
           <div className="settings-heading">
@@ -219,7 +160,7 @@ export function SettingsSheet({ open, onClose, version, onOpenAdultZone }: Props
           <p className="set-sign">只属于你们两个人的私人影院</p>
         </div>
       </section>
-    </div>,
+    </dialog>,
     document.body,
   )
 }

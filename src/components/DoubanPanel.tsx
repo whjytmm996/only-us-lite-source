@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { Film, PlaybackSource } from '../lib/library'
 import { getDoubanSubject, type DoubanSubject, type DoubanSuggestion } from '../lib/douban'
 import { CmsSources } from './CmsSources'
+import { useNativeDialog } from '../lib/use-native-dialog'
 
 /**
  * 豆瓣条目面板：TMDB 之外的兜底入口。
@@ -24,6 +25,7 @@ export function DoubanPanel({
   const [subject, setSubject] = useState<DoubanSubject | null>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const goButtonRef = useRef<HTMLButtonElement | null>(null)
+  const dialogRef = useNativeDialog<HTMLDialogElement>()
 
   useEffect(() => {
     const controller = new AbortController()
@@ -44,21 +46,21 @@ export function DoubanPanel({
     return () => controller.abort()
   }, [item.id])
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
-
   const title = subject?.title || item.title
   const year = subject?.year || item.year
   const poster = subject?.poster || item.poster
   const rating = subject?.rating
 
   return createPortal(
-    <div className="dt-page db-page" role="dialog" aria-modal="true" aria-label={`豆瓣条目 ${title}`}>
+    <dialog
+      ref={dialogRef}
+      className="dt-page db-page"
+      aria-label={`豆瓣条目 ${title}`}
+      onCancel={event => {
+        event.preventDefault()
+        onClose()
+      }}
+    >
       <header className="dt-topbar">
         <button className="dt-back" type="button" onClick={onClose} aria-label="返回首页">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -139,7 +141,7 @@ export function DoubanPanel({
           ) : null}
         </p>
       </div>
-    </div>,
+    </dialog>,
     document.body,
   )
 }

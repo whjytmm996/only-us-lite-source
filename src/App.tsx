@@ -562,7 +562,7 @@ function App() {
 
   // 本机片库里的所有影片都保留直链；按最近观看时间排在前面。
   const savedFilms = useMemo(() => {
-    return [...films].sort((a, b) => {
+    return films.toSorted((a, b) => {
       const aProgress = progressByFilmAll.get(a.id)?.updatedAt ?? 0
       const bProgress = progressByFilmAll.get(b.id)?.updatedAt ?? 0
       return bProgress - aProgress || (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
@@ -1172,7 +1172,7 @@ function App() {
   const performHostRoomFailover = (failedLineId: string, reason: string) => {
     if (!active || !cmsIndex || solo) return
     const history = roomLineHistoryRef.current
-    const previousUsable = [...history].reverse().find(id => id !== failedLineId && cmsOptions.some(option => option.line.id === id))
+    const previousUsable = history.findLast(id => id !== failedLineId && cmsOptions.some(option => option.line.id === id))
     const nextLineId = pickNextRoomLineId([failedLineId])
     if (!nextLineId) {
       showRoomFailoverNotice('所有线路都不可播，请换一部可播的片', 6000)

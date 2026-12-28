@@ -202,6 +202,34 @@ textarea {
   font-family: inherit;
 }
 
+button,
+[role='button'] {
+  touch-action: manipulation;
+}
+
+/* 原生模态框：滚动到边界不把滚动串给底层页面；::backdrop 自身也要锁。 */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* 只给读屏用的状态播报，不占布局。 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 em,
 i {
   font-style: normal;
@@ -2279,29 +2307,26 @@ summary:focus-visible,
 
 /* 详情页打开时文案按顺序入场，和首页 hero 同一套节奏 */
 .dt-hero-copy > * {
+  --stagger-time: 60ms;
   animation: ou-step-in 0.6s var(--ease-out) backwards;
-}
-
-.dt-hero-copy > *:nth-child(1) {
   animation-delay: 60ms;
 }
-.dt-hero-copy > *:nth-child(2) {
-  animation-delay: 120ms;
+
+/* 支持 sibling-index() 的浏览器不再逐条写 nth-child；旧浏览器走下面的回退。 */
+@supports (animation-delay: calc(sibling-index() * 0.1s)) {
+  .dt-hero-copy > * {
+    animation-delay: calc(sibling-index() * var(--stagger-time));
+  }
 }
-.dt-hero-copy > *:nth-child(3) {
-  animation-delay: 180ms;
-}
-.dt-hero-copy > *:nth-child(4) {
-  animation-delay: 240ms;
-}
-.dt-hero-copy > *:nth-child(5) {
-  animation-delay: 300ms;
-}
-.dt-hero-copy > *:nth-child(6) {
-  animation-delay: 360ms;
-}
-.dt-hero-copy > *:nth-child(7) {
-  animation-delay: 420ms;
+
+@supports not (animation-delay: calc(sibling-index() * 0.1s)) {
+  .dt-hero-copy > *:nth-child(1) { animation-delay: 60ms; }
+  .dt-hero-copy > *:nth-child(2) { animation-delay: 120ms; }
+  .dt-hero-copy > *:nth-child(3) { animation-delay: 180ms; }
+  .dt-hero-copy > *:nth-child(4) { animation-delay: 240ms; }
+  .dt-hero-copy > *:nth-child(5) { animation-delay: 300ms; }
+  .dt-hero-copy > *:nth-child(6) { animation-delay: 360ms; }
+  .dt-hero-copy > *:nth-child(7) { animation-delay: 420ms; }
 }
 
 .dt-kicker {
