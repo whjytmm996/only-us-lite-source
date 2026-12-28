@@ -1115,7 +1115,7 @@ function App() {
     const nextLine = cmsLineIdOf(next.id) ?? ''
     if (!nextLine) return
     if (failoverPref === 'fast') {
-      if (solo || isHost) switchCmsLine(nextLine)
+      if (solo || isHost || room.peerCount === 0) switchCmsLine(nextLine)
       return
     }
     if (failoverPref === 'clean') {
@@ -1939,7 +1939,8 @@ function App() {
                 onSourceFallback={source => {
                   if (active) switchSource(active, source)
                 }}
-                deferLineFailover={!solo && !isHost}
+                deferLineFailover={!solo && !isHost && room.peerCount > 0}
+                roomAutoFailoverSync={!solo && !isHost && room.peerCount === 0}
                 onLineFailure={reportRoomLineIssue}
                 cleanFailoverPref={failoverPref}
                 onCleanFallbackChoice={handleCleanFallbackChoice}
@@ -1951,7 +1952,7 @@ function App() {
                 onSwapSource={
                   cmsOptions.length > 1
                     ? preferredSourceId => {
-                        if (!solo && !isHost) {
+                        if (!solo && !isHost && room.peerCount > 0) {
                           reportRoomLineIssue('当前设备播放失败，请求统一换线', activeSource?.id)
                           return
                         }
