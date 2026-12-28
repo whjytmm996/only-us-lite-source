@@ -107,6 +107,7 @@ function isReactionPayload(value: unknown): value is ReactionPayload {
 
 type RoomGet = {
   version?: number
+  owner?: string
   state?: RoomState | null
   presence?: Record<string, PeerPresence>
   /** 房间已经被建房者解散，或从来没存在过。 */
@@ -117,6 +118,7 @@ type RoomGet = {
 type RoomPost = {
   ok?: boolean
   version?: number
+  owner?: string
   state?: RoomState | null
 }
 
@@ -128,10 +130,12 @@ type PostInput = {
   final?: boolean
   /** 只有本地新开房首次进房才带 true：允许服务端建立空房间。加入者不带。 */
   create?: boolean
+  /** 接管换线等关键写入的 CAS：只有服务端 rooms.version 等于此值且 Lamport 序胜出才生效。 */
+  expectedVersion?: number
 }
 
 type Transport = {
-  pushState: (state: RoomState) => void
+  pushState: (state: RoomState, options?: { expectedVersion?: number }) => void
   setPresence: (presence: PeerPresence, options?: { persist?: boolean }) => void
   leave: (presence: PeerPresence, options?: { final?: boolean }) => void
 }
@@ -148,6 +152,29 @@ function makeClientId(): string {
     return generated
   } catch {
     return `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+  }
+}
+
+function hostSeenStorageKey(code: string | null): string {
+  return `onlyus.host-last-seen.${code || ''}`
+}
+
+function readHostLastSeen(code: string | null): number | null {
+  if (!code) return null
+  try {
+    const value = Number(window.sessionStorage.getItem(hostSeenStorageKey(code)))
+    return Number.isFinite(value) && value > 0 ? value : null
+  } catch {
+    return null
+  }
+}
+
+function persistHostLastSeen(code: string | null, value: number): void {
+  if (!code) return
+  try {
+    window.sessionStorage.setItem(hostSeenStorageKey(code), String(value))
+  } catch {
+    /* ignore */
   }
 }
 
@@ -172,7 +199,7 @@ function samePresence(a: Record<string, PeerPresence>, b: Record<string, PeerPre
 }
 
 export type PushInput = Partial<
-  Pick<RoomState, 'filmId' | 'sourceId' | 'url' | 'title' | 'paused' | 'time' | 'playbackRate' | 'clock' | 'sourceProvider' | 'sourceList' | 'dirtyLines' | 'lineIssue'>
+  Pick<RoomState, 'filmId' | 'sourceId' | 'url' | 'title' | 'paused' | 'time' | 'playbackRate' | 'clock' | 'sourceProvider' | 'sourceList' | 'dirtyLines' | 'lineIssue' | 'takeover'>
 > & {
   event: SyncEvent
 }
@@ -188,6 +215,14 @@ type UseRoomResult = {
   state: RoomState
   status: RoomStatus
   error: string
+  /** 服务端房间状态版本号（rooms.version），用于接管等关键写入的 CAS。 */
+  version: number
+  /** 房主（建房者）clientId；老房间/空房间可能为空字符串。 */
+  ownerId: string
+  /** 本端最后一次观察到房主 presence 的本地时间（ms）；从未观察到为 null。 */
+  hostLastSeenAt: number | null
+  /** 最近一次接管 CAS 冲突的时间（ms），非 0 时上层可提示「已对齐最新房间状态」。 */
+  takeoverConflictAt: number
   /** 本机链路健康度 */
   link: LinkState
   /** 进入 lost 的时刻（ms），手动重连按钮按它计时 */
@@ -207,7 +242,7 @@ type UseRoomResult = {
   partnerWaitingUser: boolean
   partnerReaction: ReactionPayload | null
   setPresence: (patch: Partial<PeerPresence>, options?: { persist?: boolean }) => Promise<void>
-  push: (patch: PushInput) => void
+  push: (patch: PushInput, options?: { expectedVersion?: number }) => void
   sendReaction: (reaction: ReactionPayload) => void
   /** 真正退出房间：如果房间里只剩自己，服务端会立刻回收房号。 */
   leaveRoom: () => void
@@ -236,6 +271,12 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
   /** 房间没了（建房者解散 / 房号根本不存在）。 */
   const [gone, setGone] = useState(false)
   const [peerCount, setPeerCount] = useState(0)
+  const [roomVersion, setRoomVersion] = useState(0)
+  const [ownerId, setOwnerId] = useState('')
+  const ownerIdRef = useRef('')
+  const [hostLastSeenAt, setHostLastSeenAt] = useState<number | null>(() => readHostLastSeen(code))
+  const hostLastSeenAtRef = useRef<number | null>(hostLastSeenAt)
+  const [takeoverConflictAt, setTakeoverConflictAt] = useState(0)
   const [selfPeerId, setSelfPeerId] = useState('')
   const [selfUserId, setSelfUserId] = useState('')
   const [ready, setReady] = useState(false)
@@ -285,6 +326,7 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
     // 房间在服务端已被回收（404）：停止轮询与心跳，只留明确提示，等用户重新进房。
     let roomDead = false
     let stateDirty = false
+    let pendingExpectedVersion: number | undefined
     let pollTimer: number | undefined
     let heartbeatTimer: number | undefined
     let joinTimer: number | undefined
@@ -325,6 +367,13 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
     currentPresenceRef.current = { ...EMPTY_PRESENCE }
     presenceMapRef.current = {}
     setPeerCount(0)
+    setRoomVersion(0)
+    ownerIdRef.current = ''
+    setOwnerId('')
+    const savedHostSeen = readHostLastSeen(code)
+    hostLastSeenAtRef.current = savedHostSeen
+    setHostLastSeenAt(savedHostSeen)
+    setTakeoverConflictAt(0)
     setReady(false)
     setSelfPeerId(clientId)
     setSelfUserId(clientId)
@@ -352,14 +401,16 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
         if (!response.ok) {
           let message = `房间同步服务返回 ${response.status}`
           let code = 'http_error'
+          let payload: Record<string, unknown> | undefined
           try {
-            const body = (await response.json()) as { error?: string; code?: string }
+            const body = (await response.json()) as { error?: string; code?: string } & Record<string, unknown>
+            payload = body
             if (body.error) message = body.error
             if (body.code) code = body.code
           } catch {
             /* 非 JSON 错误体 */
           }
-          throw Object.assign(new Error(message), { code })
+          throw Object.assign(new Error(message), { code, payload })
         }
         return (await response.json()) as RoomPost
       } finally {
@@ -426,6 +477,34 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
       setState(next)
     }
 
+    // CAS 冲突时服务端返回的权威状态必须无条件覆盖本地乐观状态（不走 Lamport 丢弃）。
+    const applyAuthoritative = (next: RoomState) => {
+      if (next.url && next.url !== stateRef.current.url) warmRoomSource(next.url)
+      seqRef.current = Math.max(seqRef.current, Number(next.seq) || 0)
+      clockRef.current = Math.max(clockRef.current, Number(next.clock) || 0)
+      stateRef.current = next
+      setState(next)
+    }
+
+    const rememberOwner = (value?: string) => {
+      const next = (value ?? '').trim()
+      if (!next) return
+      if (ownerIdRef.current === next) return
+      ownerIdRef.current = next
+      setOwnerId(next)
+    }
+
+    const markHostSeen = (at: number) => {
+      const owner = ownerIdRef.current
+      if (!owner || owner === clientId) return
+      if (!presenceMapRef.current[owner]) return
+      const previous = hostLastSeenAtRef.current ?? 0
+      if (at - previous < 1000) return
+      hostLastSeenAtRef.current = at
+      persistHostLastSeen(code, at)
+      setHostLastSeenAt(at)
+    }
+
     let knownPeers = new Set<string>()
     let requestFlush: (() => void) | null = null
 
@@ -451,6 +530,7 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
       const peerJoined = nextIds.some(id => !knownPeers.has(id))
       knownPeers = new Set(nextIds)
       presenceMapRef.current = others
+      markHostSeen(now)
       setPeerPresence(previous => (samePresence(previous, others) ? previous : others))
       const count = nextIds.length
       setPeerCount(previous => (previous === count ? previous : count))
@@ -467,6 +547,11 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
     }
 
     const lastVersionRef = { current: 0 }
+    const rememberVersion = (value: unknown) => {
+      const version = Number(value) || 0
+      lastVersionRef.current = Math.max(lastVersionRef.current, version)
+      setRoomVersion(previous => (previous === lastVersionRef.current ? previous : lastVersionRef.current))
+    }
 
     const acceptReaction = (reaction: unknown) => {
       if (!isReactionPayload(reaction)) return
@@ -519,7 +604,8 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
           return
         }
         const version = Number(body.version) || 0
-        lastVersionRef.current = Math.max(lastVersionRef.current, version)
+        rememberVersion(version)
+        rememberOwner(body.owner)
         if (body.state) applyRemote(body.state)
         // 有实时通道时，presence 以 WS / Realtime 为准；D1 里的 30 秒 TTL 幽灵会短暂把已离开的人刷回来。
         if (!socketConnected && !realtimeConnected) updatePresence(body.presence ?? {})
@@ -542,11 +628,18 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
       flushing = true
       let failed = false
       const snapshot = stateRef.current
+      const sentExpectedVersion = pendingExpectedVersion
       try {
-        const body = await post({ state: snapshot, presence: currentPresenceRef.current })
+        const body = await post({
+          state: snapshot,
+          presence: currentPresenceRef.current,
+          ...(sentExpectedVersion !== undefined ? { expectedVersion: sentExpectedVersion } : {}),
+        })
         if (!cancelled) {
           markOk()
-          lastVersionRef.current = Math.max(lastVersionRef.current, Number(body.version) || 0)
+          rememberVersion(body.version)
+          rememberOwner(body.owner)
+          if (stateRef.current === snapshot) pendingExpectedVersion = undefined
           if (body.state) applyRemote(body.state)
           stateDirty = stateRef.current !== snapshot
           if (!stateDirty) setError('')
@@ -555,6 +648,19 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
         stateDirty = true
         failed = true
         const failureCode = (err as { code?: string }).code
+        if (failureCode === 'version_conflict') {
+          const payload = (err as { payload?: { version?: number; owner?: string; state?: RoomState } }).payload
+          if (payload?.state) {
+            rememberOwner(payload.owner)
+            lastVersionRef.current = Number(payload.version) || lastVersionRef.current
+            setRoomVersion(lastVersionRef.current)
+            applyAuthoritative(payload.state)
+            setTakeoverConflictAt(Date.now())
+            pendingExpectedVersion = undefined
+            stateDirty = false
+            return
+          }
+        }
         if (failureCode === 'room_not_found') {
           // 房间被回收后继续重发只会一直 404。
           roomDead = true
@@ -924,7 +1030,8 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
         if (cancelled) return
         joined = true
         joinAttempts = 0
-        lastVersionRef.current = Math.max(lastVersionRef.current, Number(body.version) || 0)
+        rememberVersion(body.version)
+        rememberOwner(body.owner)
         if (body.state) applyRemote(body.state)
         setReady(true)
         setError('')
@@ -993,8 +1100,9 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
     }
 
     transportRef.current = {
-      pushState: next => {
+      pushState: (next, options) => {
         if (cancelled) return
+        pendingExpectedVersion = options?.expectedVersion
         if (!joined) {
           stateDirty = true
           return
@@ -1187,7 +1295,7 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
     transportRef.current?.setPresence(next, options)
   }, [])
 
-  const push = useCallback((patch: PushInput) => {
+  const push = useCallback((patch: PushInput, options?: { expectedVersion?: number }) => {
     const prev = stateRef.current
     // tick 只作为时钟主的心跳，不推进 Lamport clock；显式操作才 clock+1。
     const isTick = patch.event === 'tick'
@@ -1208,7 +1316,7 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
     }
     stateRef.current = next
     setState(next)
-    transportRef.current?.pushState(next)
+    transportRef.current?.pushState(next, options)
   }, [])
 
   const sendReaction = useCallback((reaction: ReactionPayload) => {
@@ -1263,6 +1371,10 @@ export function useRoom(code: string | null, createIfMissing = false): UseRoomRe
     state,
     status,
     error,
+    version: roomVersion,
+    ownerId,
+    hostLastSeenAt,
+    takeoverConflictAt,
     gone,
     link,
     linkSince,

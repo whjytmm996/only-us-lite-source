@@ -161,8 +161,6 @@ type PlayerProps = {
   onSourceFallback?: (source: FilmSource) => void
   /** 双人房里非房主端：失败只上报房间，不自己偷偷换线，等房主统一决策。 */
   deferLineFailover?: boolean
-  /** 房里只剩自己（房主不在场）时，非房主端自动换线也要同步回房间，避免之后两端分叉。 */
-  roomAutoFailoverSync?: boolean
   onLineFailure?: (reason: string, sourceId?: string) => void
   /** 当前干净线失败、只剩未抽检/脏线时，不静默换线：交给上层让房主选“等干净线恢复 / 切未抽检线”。 */
   onCleanFallbackChoice?: (from: FilmSource, next: FilmSource) => void
@@ -495,7 +493,6 @@ export function Player({
   onNextEpisode,
   onSourceFallback,
   deferLineFailover = false,
-  roomAutoFailoverSync = false,
   onLineFailure,
   onCleanFallbackChoice,
   cleanFailoverPref = '',
@@ -680,7 +677,6 @@ export function Player({
   const onNextEpisodeRef = useRef(onNextEpisode)
   const onSourceFallbackRef = useRef(onSourceFallback)
   const deferLineFailoverRef = useRef(deferLineFailover)
-  const roomAutoFailoverSyncRef = useRef(roomAutoFailoverSync)
   const onLineFailureRef = useRef(onLineFailure)
   const onCleanFallbackChoiceRef = useRef(onCleanFallbackChoice)
   const cleanFailoverPrefRef = useRef(cleanFailoverPref)
@@ -694,9 +690,6 @@ export function Player({
   useEffect(() => {
     deferLineFailoverRef.current = deferLineFailover
   }, [deferLineFailover])
-  useEffect(() => {
-    roomAutoFailoverSyncRef.current = roomAutoFailoverSync
-  }, [roomAutoFailoverSync])
   useEffect(() => {
     onLineFailureRef.current = onLineFailure
   }, [onLineFailure])
@@ -1153,17 +1146,10 @@ export function Player({
       // 人刚点过切线路：如果新线路只在这台设备不通，别偷偷留在老线路上。
       // 让房间一起切到备用源，两端继续看同一条；否则 TA 在新线路、你在老线路，
       // 表现就是「对方切了、我这边没切」。
-      // 房里只剩自己（房主不在场）时，自动换线也同步回房间，避免房主回来/重连后两端分叉。
-      const justSwitchedLine = state.event === 'sourceChange'
-      if ((justSwitchedLine || roomAutoFailoverSyncRef.current) && onSourceFallbackRef.current) {
+      if (state.event === 'sourceChange' && onSourceFallbackRef.current) {
         setSourcePhase('loading')
         setSwapNote({ filmId: state.filmId, text: describeSwap(source, next) })
-        showFailoverNotice(
-          justSwitchedLine
-            ? `「${source.name}」在你这台设备没加载成功，已让两边一起切到「${next.name}」`
-            : `「${source.name}」没加载成功，已切到备用源「${next.name}」`,
-          7000,
-        )
+        showFailoverNotice(`「${source.name}」在你这台设备没加载成功，已让两边一起切到「${next.name}」`, 7000)
         onSourceFallbackRef.current(next)
         return
       }
