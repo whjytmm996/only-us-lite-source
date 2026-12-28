@@ -91,6 +91,8 @@ type Props = {
   onJoinRoom?: (code: string) => boolean
   /** 手机底栏「设置」入口，复用首页既有设置抽屉。 */
   onOpenSettings?: () => void
+  /** 18+ 专区入口在设置里，只有用户从设置点开门后才渲染首页成人内容。 */
+  adultZoneOpen?: boolean
 }
 
 type SearchMode = 'idle' | 'loading' | 'remote' | 'local'
@@ -396,6 +398,9 @@ function HeroCarousel({
   const [hovered, setHovered] = useState(false)
   const [keyboardFocused, setKeyboardFocused] = useState(false)
   const [swapTick, setSwapTick] = useState(0)
+  const [pendingIndex, setPendingIndex] = useState<number | null>(null)
+  const swapTokenRef = useRef(0)
+  const swapTimerRef = useRef<number | null>(null)
   const index = cursor.index
   const reduceMotion = useMemo(
     () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches),
@@ -419,12 +424,20 @@ function HeroCarousel({
   // 悬停/键盘聚焦只暂停动画，不重置进度；点过或滑过只重置当前 7 秒进度，之后继续自动轮播。
   // 指针点击按钮会留下 focus（手机上尤其明显），不能把它当成键盘聚焦，否则点一次就永久停表。
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
+  useEffect(() => () => {
+    if (swapTimerRef.current !== null) window.clearTimeout(swapTimerRef.current)
+  }, [])
 
   const current = items[index] ?? items[0]
   if (!current) return null
   const mounted = Array.from(
     new Set(
-      [cursor.prev, index, nextReady && count > 1 ? (index + 1) % count : -1].filter(position => position >= 0 && position < count),
+      [
+        cursor.prev,
+        index,
+        pendingIndex ?? -1,
+        nextReady && count > 1 ? (index + 1) % count : -1,
+      ].filter(position => position >= 0 && position < count),
     ),
   )
   const typeLabel = current.mediaType === 'tv' ? '剧集' : '电影'
@@ -438,10 +451,47 @@ function HeroCarousel({
     primedRef.current = true
     window.setTimeout(() => setNextReady(true), 900)
   }
+  // 图题绑定同一个数据对象：先把目标片的横版 backdrop + 海报预加载完，再一起切标题和海报；
+  // 图片还没到位时保持旧标题并显示微光骨架，绝不出现「标题已换、图还是上一张」的错位。
+  const commitJump = (target: number) => {
+    if (swapTimerRef.current !== null) {
+      window.clearTimeout(swapTimerRef.current)
+      swapTimerRef.current = null
+    }
+    setPendingIndex(null)
+    setSwapTick(tick => tick + 1)
+    setCursor(prev => ({ index: target, prev: prev.index }))
+  }
   const jump = (next: number) => {
     if (count < 2) return
-    setSwapTick(tick => tick + 1)
-    setCursor(prev => ({ index: ((next % count) + count) % count, prev: prev.index }))
+    const target = ((next % count) + count) % count
+    if (target === index && pendingIndex === null) return
+    const item = items[target]
+    if (!item || typeof Image === 'undefined') {
+      commitJump(target)
+      return
+    }
+    const token = ++swapTokenRef.current
+    setPendingIndex(target)
+    const urls = [...new Set([posterSrc(item.backdrop ?? item.poster, item.provider === 'cms' ? 'original' : 'w1280'), posterSrc(item.poster, 'w500')].filter(Boolean) as string[])]
+    let settled = 0
+    const finish = () => {
+      if (token !== swapTokenRef.current) return
+      settled += 1
+      if (settled >= urls.length) commitJump(target)
+    }
+    for (const url of urls) {
+      const img = new Image()
+      img.onload = finish
+      img.onerror = finish
+      img.src = url
+    }
+    if (urls.length === 0) commitJump(target)
+    // 弱网兜底：最多等 2.2 秒，避免一直停在骨架上看不了下一部。
+    if (swapTimerRef.current !== null) window.clearTimeout(swapTimerRef.current)
+    swapTimerRef.current = window.setTimeout(() => {
+      if (token === swapTokenRef.current) commitJump(target)
+    }, 2200)
   }
   const autoplay = !reduceMotion && count > 1
   const paused = hovered || keyboardFocused
@@ -458,8 +508,7 @@ function HeroCarousel({
   }
   const advance = () => {
     if (!autoplay) return
-    setSwapTick(tick => tick + 1)
-    setCursor(prev => ({ index: (prev.index + 1) % count, prev: prev.index }))
+    jump(index + 1)
   }
   const onTouchStart = (event: ReactTouchEvent<HTMLElement>) => {
     const touch = event.touches[0]
@@ -483,7 +532,8 @@ function HeroCarousel({
 
   return (
     <section
-      className={`hero${paused ? ' is-paused' : ''}`}
+      className={`hero${paused ? ' is-paused' : ''}${pendingIndex !== null ? ' is-swapping' : ''}`}
+      aria-busy={pendingIndex !== null || undefined}
       aria-roledescription="carousel"
       aria-label="热门电影，可左右滑动或按方向键切换"
       inert={inert || undefined}
@@ -507,8 +557,8 @@ function HeroCarousel({
         return (
           <img
             key={item.id}
-            className={`hero-bg${position === index ? ' is-active' : ''}${item.provider === 'cms' ? ' is-cms' : ''}`}
-            src={posterSrc(image, 'w1280')}
+            className={`hero-bg${position === index ? ' is-active' : ''}${position === pendingIndex && pendingIndex !== null ? ' is-preload' : ''}${item.provider === 'cms' && !item.backdrop ? ' is-cms' : ''}`}
+            src={posterSrc(image, item.provider === 'cms' ? 'original' : 'w1280')}
             srcSet={item.provider === 'cms' ? undefined : `${posterSrc(image, 'w780')} 780w, ${posterSrc(image, 'w1280')} 1280w`}
             sizes="100vw"
             alt=""
@@ -520,6 +570,7 @@ function HeroCarousel({
           />
         )
       })}
+      {pendingIndex !== null && <div className="hero-swap-skeleton" aria-hidden="true" />}
       <div className="hero-shade" aria-hidden="true" />
       <div className="hero-inner">
         {/* 首次入场仍由子项逐项上浮；之后切片整组文案做 220ms 轻换入，不和 500ms 背景淡入打架。 */}
@@ -662,7 +713,12 @@ function CatalogResultCard({
             onError={() => setPosterBroken(true)}
           />
         ) : (
-          <span className="catalog-cover-fallback">{item.title.slice(0, 1)}</span>
+          <span className="catalog-cover-fallback">
+            <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+              <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13ZM8 9.5h8M8 13h5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+            <em>{item.title}</em>
+          </span>
         )}
         <span className="catalog-cover-shade" aria-hidden="true" />
         {rating && <span className="catalog-rating">★ {rating}</span>}
@@ -728,7 +784,12 @@ function CmsResultCard({
             onError={() => setPosterBroken(true)}
           />
         ) : (
-          <span className="catalog-cover-fallback">{film.name.slice(0, 1)}</span>
+          <span className="catalog-cover-fallback">
+            <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+              <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13ZM8 9.5h8M8 13h5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+            <em>{film.name}</em>
+          </span>
         )}
         <span className="catalog-cover-shade" aria-hidden="true" />
         {isAdult && <span className="cms-adult-badge" aria-hidden="true">18+</span>}
@@ -755,6 +816,7 @@ function CmsSearchSection({
   previewCount,
   narrow,
   adult = false,
+  sourceCount = 0,
 }: {
   query: string
   films: CmsBrowseFilm[]
@@ -765,6 +827,7 @@ function CmsSearchSection({
   previewCount: number
   narrow: boolean
   adult?: boolean
+  sourceCount?: number
 }) {
   const visible = expanded ? films : films.slice(0, previewCount)
   const hasMore = films.length > previewCount
@@ -782,10 +845,10 @@ function CmsSearchSection({
           <span>
             「{query}」
             {loading
-              ? ' 正在搜全部采集站…'
+              ? ' 正在并行搜索全部采集站，通常 5–10 秒出结果…'
               : adult
                 ? ` ${films.length} 部 · 仅限成人`
-                : ` ${films.length} 部`}
+                : `${sourceCount > 0 ? ` 已搜 ${sourceCount} 个源，` : ' '}已找到 ${films.length} 条`}
           </span>
         </div>
         {loading && <i className="catalog-spinner" aria-hidden="true" />}
@@ -947,7 +1010,7 @@ function CatalogDetailPanel({
   // 全线路实测都不通时，顶部主按钮也必须收回「一起看」的承诺。
   const [catalogAllLinesFailed, setCatalogAllLinesFailed] = useState(false)
   const [catalogRecommendedLine, setCatalogRecommendedLine] = useState('')
-  const [catalogRecommendedClean, setCatalogRecommendedClean] = useState(false)
+  const [catalogRecommendedState, setCatalogRecommendedState] = useState<'clean' | 'unknown' | 'dirty'>('unknown')
   const [catalogEpisodeCount, setCatalogEpisodeCount] = useState(0)
   const [catalogUpdateStatus, setCatalogUpdateStatus] = useState('')
 
@@ -1120,6 +1183,7 @@ function CatalogDetailPanel({
       allLinesFailed?: boolean
       recommendedLineName?: string
       recommendedLineClean?: boolean
+      recommendedLineState?: 'clean' | 'unknown' | 'dirty'
       episodeCount?: number
       updateStatus?: string
     }) => {
@@ -1127,7 +1191,7 @@ function CatalogDetailPanel({
       setCatalogCandidates(next.unmatchedCount)
       setCatalogAllLinesFailed(Boolean(next.allLinesFailed))
       setCatalogRecommendedLine(next.recommendedLineName ?? '')
-      setCatalogRecommendedClean(Boolean(next.recommendedLineClean))
+      setCatalogRecommendedState(next.recommendedLineState ?? (next.recommendedLineClean ? 'clean' : 'unknown'))
       setCatalogEpisodeCount(next.episodeCount ?? 0)
       setCatalogUpdateStatus(next.updateStatus ?? '')
     },
@@ -1255,7 +1319,7 @@ function CatalogDetailPanel({
                 onClick={handlePrimaryPlay}
                 title={
                   catalogRecommendedLine
-                    ? `推荐线路：${catalogRecommendedLine}${catalogRecommendedClean ? ' · 画面干净' : ' · 可能有推广水印'}`
+                    ? `推荐线路：${catalogRecommendedLine}${catalogRecommendedState === 'clean' ? ' · 已验证·画面干净' : catalogRecommendedState === 'dirty' ? ' · 仅有脏线可用（可能有推广水印）' : ' · 未抽检'}`
                     : undefined
                 }
               >
@@ -1270,9 +1334,9 @@ function CatalogDetailPanel({
                 </button>
               )}
               {catalogRecommendedLine && (
-                <span className={`dt-line-hint${catalogRecommendedClean ? ' is-clean' : ' is-dirty'}`}>
+                <span className={`dt-line-hint${catalogRecommendedState === 'clean' ? ' is-clean' : catalogRecommendedState === 'dirty' ? ' is-dirty' : ' is-unknown'}`}>
                   推荐线路 · {catalogRecommendedLine}
-                  {catalogRecommendedClean ? ' · 画面干净' : ' · 可能有推广水印'}
+                  {catalogRecommendedState === 'clean' ? ' · 已验证·画面干净' : catalogRecommendedState === 'dirty' ? ' · 可能有推广水印' : ' · 未抽检'}
                 </span>
               )}
             </div>
@@ -1694,6 +1758,41 @@ function CatalogDetailModal({
 
 // 首页分类：「全部」回到周热门，其余走 TMDB discover；标签必须命中后端白名单类型名。
 const GENRE_TAGS = ['全部', '动作', '喜剧', '科幻', '剧情', '爱情', '悬疑', '动画', '奇幻', '冒险']
+const HOME_CATEGORIES = ['全部', '电影', '剧集', '综艺', '动漫'] as const
+const HOME_GENRES = ['动作', '喜剧', '科幻', '剧情', '爱情', '悬疑', '动画', '奇幻', '冒险', '犯罪', '惊悚', '恐怖', '战争', '家庭', '历史', '音乐', '纪录片']
+const HOME_MOODS = ['治愈', '好笑', '刺激', '催泪'] as const
+
+type HomeCategory = (typeof HOME_CATEGORIES)[number]
+type HomeDuration = '全部' | 'short' | 'episode'
+
+function readHomeFilters(): { category: HomeCategory; genre: string; mood: string; duration: HomeDuration } {
+  if (typeof window === 'undefined') return { category: '全部', genre: '全部', mood: '全部', duration: '全部' }
+  const params = new URLSearchParams(window.location.search)
+  const category = params.get('cat') ?? '全部'
+  const genre = params.get('genre') ?? '全部'
+  const mood = params.get('mood') ?? '全部'
+  const duration = params.get('dur') ?? '全部'
+  return {
+    category: (HOME_CATEGORIES as readonly string[]).includes(category) ? (category as HomeCategory) : '全部',
+    genre: genre === '全部' || HOME_GENRES.includes(genre) ? genre : '全部',
+    mood: mood === '全部' || (HOME_MOODS as readonly string[]).includes(mood) ? mood : '全部',
+    duration: duration === 'short' || duration === 'episode' ? duration : '全部',
+  }
+}
+
+function syncHomeFilterUrl(filters: { category: string; genre: string; mood: string; duration: string }): void {
+  if (typeof window === 'undefined') return
+  const url = new URL(window.location.href)
+  const set = (key: string, value: string, empty: string) => {
+    if (!value || value === empty) url.searchParams.delete(key)
+    else url.searchParams.set(key, value)
+  }
+  set('cat', filters.category, '全部')
+  set('genre', filters.genre, '全部')
+  set('mood', filters.mood, '全部')
+  set('dur', filters.duration, '全部')
+  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+}
 
 /** 翻页只追加新片，TMDB 同一页里偶尔会有重复 id，别让同一张卡出现两次。 */
 function mergeCatalog(prev: CatalogFilm[], next: CatalogFilm[]): CatalogFilm[] {
@@ -1732,18 +1831,44 @@ function cmsBrowseToCatalog(film: CmsBrowseFilm): CatalogFilm {
     id: `cms-${film.key}`,
     provider: 'cms',
     tmdbId: 0,
-    mediaType: film.episodeCount > 1 ? 'tv' : 'movie',
+    mediaType: film.category === '电影' ? 'movie' : film.category === '剧集' || film.category === '综艺' || film.category === '动漫' ? 'tv' : film.episodeCount > 1 ? 'tv' : 'movie',
     title: film.name,
     year: Number(film.year) || undefined,
     poster: film.poster || undefined,
-    genres: film.type ? [film.type] : undefined,
-    overview: film.remarks || undefined,
-    ...(typeof film.score === 'number' && film.score > 0 ? { voteAverage: film.score } : {}),
+    backdrop: film.backdrop || undefined,
+    genres: film.genres && film.genres.length > 0 ? film.genres : undefined,
+    overview: film.overview || undefined,
+    runtime: film.runtime || undefined,
+    // 评分只认 TMDB 可信分；采集站整数分不再冒名顶替。
+    ...(typeof film.voteAverage === 'number' && film.voteAverage > 0 ? { voteAverage: film.voteAverage } : {}),
+    voteSource: film.voteSource ?? 'none',
+    posterHd: Boolean(film.posterHd),
+    category: film.category,
+    moods: film.moods,
+    lineCount: film.lineCount,
     ...(film.isAdult ? { isAdult: true } : {}),
   }
 }
 
-export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySlot, recentCount = 0, onJoinRoom, onOpenSettings }: Props) {
+const RECENT_SEARCH_KEY = 'only-us-recent-searches-v1'
+function readRecentSearches(): string[] {
+  try {
+    const raw = window.localStorage.getItem(RECENT_SEARCH_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string').slice(0, 6) : []
+  } catch {
+    return []
+  }
+}
+function writeRecentSearches(list: string[]) {
+  try {
+    window.localStorage.setItem(RECENT_SEARCH_KEY, JSON.stringify(list.slice(0, 6)))
+  } catch {
+    /* 隐私模式写不进去也不影响搜索 */
+  }
+}
+
+export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySlot, recentCount = 0, onJoinRoom, onOpenSettings, adultZoneOpen = false }: Props) {
   const [query, setQuery] = useState('')
   const [submitted, setSubmitted] = useState('')
   const [mode, setMode] = useState<SearchMode>('idle')
@@ -1756,6 +1881,10 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
   const [doubanResults, setDoubanResults] = useState<DoubanSuggestion[]>([])
   // 全网采集站片源摘要：与 TMDB/豆瓣并行搜索，回来得晚就渐进补上，不拖慢已有结果。
   const [cmsResults, setCmsResults] = useState<CmsBrowseFilm[]>([])
+  const [cmsExtraResults, setCmsExtraResults] = useState<CmsBrowseFilm[]>([])
+  const [cmsSourceCount, setCmsSourceCount] = useState(0)
+  const [cmsExtraOpen, setCmsExtraOpen] = useState(false)
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => readRecentSearches())
   const [cmsAdultResults, setCmsAdultResults] = useState<CmsBrowseFilm[]>([])
   const [cmsAdultOpen, setCmsAdultOpen] = useState(false)
   const [cmsAdultExpanded, setCmsAdultExpanded] = useState(false)
@@ -1789,9 +1918,12 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
   const [homeAdultFilms, setHomeAdultFilms] = useState<CmsBrowseFilm[]>(() =>
     (cachedCmsHome?.adultFilms ?? []).filter(film => film.isAdult && !isCmsTrailerName(film.name)),
   )
-  const [homeAdultOpen, setHomeAdultOpen] = useState(false)
   const [homeCmsLoading, setHomeCmsLoading] = useState(() => !cachedCmsHome)
-  const [activeGenre, setActiveGenre] = useState('全部')
+  const initialHomeFilters = useMemo(() => readHomeFilters(), [])
+  const [activeGenre, setActiveGenre] = useState(() => (initialHomeFilters.genre === '全部' ? '全部' : initialHomeFilters.genre))
+  const [activeCategory, setActiveCategory] = useState<HomeCategory>(() => initialHomeFilters.category)
+  const [activeMood, setActiveMood] = useState(() => initialHomeFilters.mood)
+  const [activeDuration, setActiveDuration] = useState<HomeDuration>(() => initialHomeFilters.duration)
   const [discover, setDiscover] = useState<CatalogFilm[]>([])
   const [discoverLoading, setDiscoverLoading] = useState(false)
   const [discoverError, setDiscoverError] = useState('')
@@ -2153,7 +2285,17 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
   }, [])
 
   const allFilms = useMemo(() => [...films, ...DEMO_FILMS], [films])
-  const homeCmsCatalog = useMemo(() => homeCmsFilms.map(cmsBrowseToCatalog), [homeCmsFilms])
+  const homeCmsCatalog = useMemo(() => {
+    const list = homeCmsFilms.map(cmsBrowseToCatalog)
+    // 首页先按可信度排序：有 TMDB 高分/高清海报/简介/多线路的排前，采集站「最新」不再决定首屏。
+    const weight = (item: CatalogFilm) =>
+      (item.voteAverage ?? 0) * 10 +
+      (item.posterHd ? 8 : 0) +
+      (item.backdrop ? 4 : 0) +
+      (item.overview ? 4 : 0) +
+      Math.min(6, Math.log2(Math.max(1, item.lineCount ?? 1)) * 2)
+    return [...list].sort((a, b) => weight(b) - weight(a))
+  }, [homeCmsFilms])
   const useCmsHome = homeCmsCatalog.length > 0
   const trendingWithSources = useMemo(
     () => trending.map(item => attachLocalSources(item, allFilms)),
@@ -2167,20 +2309,59 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
     () => discover.map(item => attachLocalSources(item, allFilms)),
     [discover, allFilms],
   )
-  const isAllGenre = activeGenre === '全部'
+  const hasHomeFilter =
+    activeCategory !== '全部' || activeGenre !== '全部' || activeMood !== '全部' || activeDuration !== '全部'
+  const isAllGenre = useCmsHome ? !hasHomeFilter : activeGenre === '全部'
+  const matchHomeFilters = useCallback(
+    (
+      item: CatalogFilm,
+      skip: Partial<{ category: boolean; genre: boolean; mood: boolean; duration: boolean }> = {},
+    ): boolean => {
+      if (!skip.category && activeCategory !== '全部' && item.category !== activeCategory) return false
+      if (!skip.genre && activeGenre !== '全部' && !(item.genres ?? []).includes(activeGenre)) return false
+      if (!skip.mood && activeMood !== '全部' && !(item.moods ?? []).includes(activeMood)) return false
+      if (!skip.duration && activeDuration !== '全部') {
+        if (activeDuration === 'short' && !(item.mediaType === 'movie' && typeof item.runtime === 'number' && item.runtime <= 90)) return false
+        if (activeDuration === 'episode' && item.mediaType !== 'tv') return false
+      }
+      return true
+    },
+    [activeCategory, activeGenre, activeMood, activeDuration],
+  )
   const cmsGenreRail = useMemo(() => {
     if (!useCmsHome) return []
-    if (isAllGenre) return homeCmsCatalog
-    return homeCmsCatalog.filter(item =>
-      (item.genres ?? []).some(genre => genre.includes(activeGenre) || activeGenre.includes(genre)),
-    )
-  }, [useCmsHome, isAllGenre, homeCmsCatalog, activeGenre])
+    return homeCmsCatalog.filter(item => matchHomeFilters(item))
+  }, [useCmsHome, homeCmsCatalog, matchHomeFilters])
+  const homeFacetCounts = useMemo(() => {
+    if (!useCmsHome) return { categories: {} as Record<string, number>, genres: {} as Record<string, number>, moods: {} as Record<string, number>, durations: {} as Record<string, number> }
+    const categories: Record<string, number> = {}
+    const genres: Record<string, number> = {}
+    const moods: Record<string, number> = {}
+    const durations: Record<string, number> = {}
+    for (const item of homeCmsCatalog) {
+      if (matchHomeFilters(item, { category: true })) {
+        categories['全部'] = (categories['全部'] ?? 0) + 1
+        if (item.category) categories[item.category] = (categories[item.category] ?? 0) + 1
+      }
+      if (matchHomeFilters(item, { genre: true })) {
+        for (const genre of item.genres ?? []) genres[genre] = (genres[genre] ?? 0) + 1
+      }
+      if (matchHomeFilters(item, { mood: true })) {
+        for (const mood of item.moods ?? []) moods[mood] = (moods[mood] ?? 0) + 1
+      }
+      if (matchHomeFilters(item, { duration: true })) {
+        if (item.mediaType === 'movie' && typeof item.runtime === 'number' && item.runtime <= 90) durations.short = (durations.short ?? 0) + 1
+        if (item.mediaType === 'tv') durations.episode = (durations.episode ?? 0) + 1
+      }
+    }
+    return { categories, genres, moods, durations }
+  }, [useCmsHome, homeCmsCatalog, matchHomeFilters])
   // 有「今晚可看」时首页只推有线路的采集站片；接口异常才退回原来的 TMDB 热播兜底。
   const railItems = useCmsHome ? cmsGenreRail : isAllGenre ? trendingWithSources : discoverWithSources
   const catalogPage = isAllGenre ? trendingPage : discoverPage
   const catalogTotalPages = isAllGenre ? trendingTotalPages : discoverTotalPages
   const canLoadMore = !useCmsHome && catalogTotalPages > catalogPage
-  const homeRailTitle = useCmsHome ? '今晚可看' : '正在热播'
+  const homeRailTitle = useCmsHome ? (hasHomeFilter ? '筛选结果' : '今晚可看') : '正在热播'
   // 首页给「今晚可看 + 高分精选」两条轨道；类型筛选时只留当前类型一条。
   // 桌面与手机首轨取同一批 12 部，保证「高分可看」排除集合一致、两端排序不漂移
   const runningRail = railItems.slice(0, 12)
@@ -2195,7 +2376,7 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
           ? trendingWithSources
           : []
     return pool
-      .filter(item => !runningIds.has(item.id) && typeof item.voteAverage === 'number' && item.voteAverage > 0)
+      .filter(item => !runningIds.has(item.id) && typeof item.voteAverage === 'number' && item.voteAverage >= (useCmsHome ? 7.2 : 0.1))
       .sort((a, b) => (b.voteAverage ?? 0) - (a.voteAverage ?? 0))
       .slice(0, isNarrow ? 8 : 10)
   }, [isAllGenre, useCmsHome, homeCmsCatalog, topRatedWithSources, topRatedFallback, trendingWithSources, runningRail, isNarrow])
@@ -2286,6 +2467,46 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
       setSuggestPendingKey(previous => (previous === key ? null : previous))
     }
   }, [query, mode, searchFocus, suggestClosed, localSuggestions.length])
+
+  const scrollToHomeResults = () => {
+    window.requestAnimationFrame(() => {
+      const target = document.getElementById('catalog-trending') ?? document.getElementById('home-filter-results')
+      if (!target) return
+      const top = target.getBoundingClientRect().top + window.scrollY - 84
+      window.scrollTo({ top: Math.max(0, top), behavior: scrollBehavior() })
+    })
+  }
+
+  const applyHomeFilters = (next: {
+    category?: HomeCategory
+    genre?: string
+    mood?: string
+    duration?: HomeDuration
+  }) => {
+    const merged = {
+      category: next.category ?? activeCategory,
+      genre: next.genre ?? activeGenre,
+      mood: next.mood ?? activeMood,
+      duration: next.duration ?? activeDuration,
+    }
+    setActiveCategory(merged.category)
+    setActiveGenre(merged.genre)
+    setActiveMood(merged.mood)
+    setActiveDuration(merged.duration)
+    setCatalogExpanded(false)
+    syncHomeFilterUrl(merged)
+    scrollToHomeResults()
+  }
+
+  const resetHomeFilters = () => {
+    setActiveCategory('全部')
+    setActiveGenre('全部')
+    setActiveMood('全部')
+    setActiveDuration('全部')
+    setCatalogExpanded(false)
+    syncHomeFilterUrl({ category: '全部', genre: '全部', mood: '全部', duration: '全部' })
+    scrollToHomeResults()
+  }
 
   const selectGenre = async (genre: string) => {
     if (genre === activeGenre) return
@@ -2379,7 +2600,13 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
 
   // 大图首页优先用“有剧照、有简介”的片，画面和文字才都完整；都不全时再用原顺序。
   const heroItems = useMemo(() => {
-    if (useCmsHome) return homeCmsCatalog.slice(0, 5)
+    if (useCmsHome) {
+      // Hero 只接受 TMDB 高清海报 + 横版 backdrop + 简介 + 可信评分；无高清图不上 Hero，宁可换片。
+      const hd = homeCmsCatalog.filter(item => item.posterHd && item.backdrop && item.overview && typeof item.voteAverage === 'number' && item.voteAverage > 0)
+      if (hd.length > 0) return hd.slice(0, 5)
+      const posterOnly = homeCmsCatalog.filter(item => item.posterHd && item.backdrop)
+      return posterOnly.slice(0, 5)
+    }
     const complete = trendingWithSources.filter(item => item.backdrop && item.overview)
     return (complete.length > 0 ? complete : trendingWithSources).slice(0, 5)
   }, [useCmsHome, homeCmsCatalog, trendingWithSources])
@@ -2428,6 +2655,7 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
     doubanSplit.extras.length === 0 &&
     !cmsLoading &&
     cmsResults.length === 0 &&
+    cmsExtraResults.length === 0 &&
     cmsAdultResults.length === 0
   const railsVisible = (mode === 'idle' || searchEmpty) && railItems.length > 0
   const runningRailCarousel = useRailCarousel(runningRail.length, railsVisible && !catalogExpanded)
@@ -2456,6 +2684,9 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
     setLocalResults([])
     setDoubanResults([])
     setCmsResults([])
+    setCmsExtraResults([])
+    setCmsSourceCount(0)
+    setCmsExtraOpen(false)
     setCmsAdultResults([])
     setCmsAdultOpen(false)
     setCmsAdultExpanded(false)
@@ -2542,6 +2773,11 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
   const runSearch = async (rawQuery: string) => {
     const text = rawQuery.trim()
     if (!text) return
+    setRecentSearches(prev => {
+      const next = [text, ...prev.filter(item => item !== text)].slice(0, 6)
+      writeRecentSearches(next)
+      return next
+    })
 
     searchAbortRef.current?.abort()
     const controller = new AbortController()
@@ -2562,6 +2798,9 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
     setResultSort('relevance')
     setDoubanResults([])
     setCmsResults([])
+    setCmsExtraResults([])
+    setCmsSourceCount(0)
+    setCmsExtraOpen(false)
     setCmsAdultResults([])
     setCmsAdultOpen(false)
     setCmsAdultExpanded(false)
@@ -2602,7 +2841,21 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
         const films = Array.isArray(response.films) ? response.films : []
         // 成人内容默认藏起来：只收进状态的成人桶，用户主动点开前不渲染任何卡片或标题。
         const adultFilms = Array.isArray(response.adultFilms) ? response.adultFilms : films.filter(film => film.isAdult)
-        setCmsResults(films.filter(film => !film.isAdult))
+        // 正片置顶，预告/解说/花絮默认折叠；同一片名只保留站数最多的那条摘要，版本进详情再选。
+        const normalFilms = films.filter(film => !film.isAdult)
+        const extras = normalFilms.filter(film => isCmsTrailerName(film.name))
+        const main = normalFilms.filter(film => !isCmsTrailerName(film.name))
+        const deduped: CmsBrowseFilm[] = []
+        const seenNames = new Set<string>()
+        for (const film of [...main].sort((a, b) => (b.siteCount ?? 0) - (a.siteCount ?? 0))) {
+          const nameKey = film.name.toLowerCase().replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）[\]【】_/|]+/g, '')
+          if (seenNames.has(nameKey)) continue
+          seenNames.add(nameKey)
+          deduped.push(film)
+        }
+        setCmsResults(deduped)
+        setCmsExtraResults(extras)
+        setCmsSourceCount(Array.isArray(response.sources) ? response.sources.length : 0)
         setCmsAdultResults(adultFilms)
       })
       .catch(() => {
@@ -3095,7 +3348,89 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
         </div>
       </div>
 
-      {mode === 'idle' && (
+      {mode === 'idle' && recentSearches.length > 0 && (
+        <div className="recent-searches" aria-label="最近搜过">
+          <span>最近搜过</span>
+          {recentSearches.map(item => (
+            <button key={item} type="button" className="recent-search-chip" onClick={() => { setQuery(item); void runSearch(item) }}>
+              {item}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="recent-search-clear"
+            aria-label="清空最近搜过"
+            onClick={() => { setRecentSearches([]); writeRecentSearches([]) }}
+          >
+            清空
+          </button>
+        </div>
+      )}
+
+      {mode === 'idle' && useCmsHome && (
+        <div className="home-filters" id="home-filter-results" aria-label="选片筛选">
+          <div className="home-filter-row" role="group" aria-label="一级类型">
+            <span className="home-filter-label">类型</span>
+            <div className="genre-chips" data-fade={chipFade} onScroll={syncChipFade}>
+              {HOME_CATEGORIES.map(cat => {
+                const count = homeFacetCounts.categories[cat] ?? 0
+                const disabled = cat !== '全部' && count < 8
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    className={`genre-chip${activeCategory === cat ? ' is-active' : ''}`}
+                    aria-pressed={activeCategory === cat}
+                    disabled={disabled}
+                    title={disabled ? `${cat}可播片不足 8 部，暂不可选` : undefined}
+                    onClick={() => applyHomeFilters({ category: cat })}
+                  >
+                    {cat}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="home-filter-row" role="group" aria-label="题材">
+            <span className="home-filter-label">题材</span>
+            <div className="genre-chips">
+              <button
+                type="button"
+                className={`genre-chip${activeGenre === '全部' ? ' is-active' : ''}`}
+                aria-pressed={activeGenre === '全部'}
+                onClick={() => applyHomeFilters({ genre: '全部' })}
+              >
+                全部题材
+              </button>
+              {HOME_GENRES.map(genre => {
+                const count = homeFacetCounts.genres[genre] ?? 0
+                // 可播片不足 8 部的题材直接不渲染，不再堆一排灰色废选项。
+                if (count < 8) return null
+                return (
+                  <button
+                    key={genre}
+                    type="button"
+                    className={`genre-chip${activeGenre === genre ? ' is-active' : ''}`}
+                    aria-pressed={activeGenre === genre}
+                    onClick={() => applyHomeFilters({ genre })}
+                  >
+                    {genre}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {hasHomeFilter && (
+            <button type="button" className="home-filter-reset" onClick={resetHomeFilters}>
+              清空筛选
+            </button>
+          )}
+        </div>
+      )}
+
+      {mode === 'idle' && !useCmsHome && (
         <div
           className="genre-chips"
           role="group"
@@ -3170,8 +3505,12 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
         </div>
       )}
 
-      {mode === 'idle' && useCmsHome && !isAllGenre && railItems.length === 0 && (
-        <p className="discover-error is-warning">「{activeGenre}」暂时没有拉到可播片，换个类型，或直接搜片名。</p>
+      {mode === 'idle' && useCmsHome && hasHomeFilter && railItems.length === 0 && (
+        <div className="home-filter-empty" role="status">
+          <strong>这个组合暂时没有可播片</strong>
+          <span>换个筛选条件，或者直接看全部可播片。</span>
+          <button type="button" onClick={resetHomeFilters}>看全部可播片</button>
+        </div>
       )}
 
       {(mode === 'idle' || searchEmpty) && railItems.length > 0 && (
@@ -3179,7 +3518,7 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
           <RevealRail className="home-rail">
             <div className="rail-head">
               <div>
-                <h3>{isAllGenre ? homeRailTitle : `「${activeGenre}」电影`}</h3>
+                <h3>{useCmsHome ? homeRailTitle : isAllGenre ? homeRailTitle : `「${activeGenre}」电影`}</h3>
                 <p>
                   {searchEmpty
                     ? '先从热门里挑一部'
@@ -3338,25 +3677,7 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
         </section>
       )}
 
-      {mode === 'idle' && useCmsHome && isAllGenre && homeAdultFilms.length > 0 && (
-        <div className="adult-optin home-adult-optin">
-          <button
-            type="button"
-            className="adult-optin-btn"
-            aria-expanded={homeAdultOpen}
-            aria-controls="home-adult-rail"
-            onClick={() => setHomeAdultOpen(value => !value)}
-          >
-            <span className="cms-adult-pill">18+</span>
-            {homeAdultOpen ? '收起成人内容' : `显示成人内容（${homeAdultFilms.length} 部）`}
-          </button>
-          <span className="adult-optin-hint">
-            {homeAdultOpen ? '再次点击可收起' : '默认隐藏，点开才显示'}
-          </span>
-        </div>
-      )}
-
-      {mode === 'idle' && useCmsHome && isAllGenre && homeAdultOpen && homeAdultFilms.length > 0 && (
+      {mode === 'idle' && useCmsHome && !hasHomeFilter && adultZoneOpen && homeAdultFilms.length > 0 && (
         <section className="home-rails home-adult-rails" id="home-adult-rail" aria-label="成人内容">
           <RevealRail className="home-rail">
             <div className="rail-head">
@@ -3515,6 +3836,33 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
           query={submitted}
           films={cmsResults}
           loading={cmsLoading}
+          expanded={cmsExpanded}
+          onToggle={() => setCmsExpanded(value => !value)}
+          onOpen={(film, adult, trigger) => openCmsFilm(film, adult, trigger)}
+          previewCount={CMS_SEARCH_PREVIEW(isNarrow)}
+          narrow={isNarrow}
+          sourceCount={cmsSourceCount}
+        />
+      )}
+
+      {mode !== 'idle' && submitted && cmsExtraResults.length > 0 && (
+        <div className="search-cms-extra">
+          <button
+            type="button"
+            className="adult-optin-btn"
+            aria-expanded={cmsExtraOpen}
+            onClick={() => setCmsExtraOpen(value => !value)}
+          >
+            {cmsExtraOpen ? '收起预告 / 解说' : `预告 / 解说 / 花絮（${cmsExtraResults.length} 条）`}
+          </button>
+        </div>
+      )}
+
+      {mode !== 'idle' && submitted && cmsExtraOpen && cmsExtraResults.length > 0 && (
+        <CmsSearchSection
+          query={submitted}
+          films={cmsExtraResults}
+          loading={false}
           expanded={cmsExpanded}
           onToggle={() => setCmsExpanded(value => !value)}
           onOpen={(film, adult, trigger) => openCmsFilm(film, adult, trigger)}

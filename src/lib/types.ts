@@ -5,6 +5,7 @@ export type SyncEvent =
   | 'seek'
   | 'playbackRate'
   | 'sourceChange'
+  | 'lineIssue'
   | 'countdown'
   | 'ready'
   | 'leave'
@@ -46,6 +47,8 @@ export type RoomState = {
   sourceList?: RoomSourceRef[]
   /** 本次房间被任一端反馈「有水印」的线路（lineId），双端默认收进更多线路并避开。 */
   dirtyLines?: string[]
+  /** 单端播放失败时上报给房间，由房主统一决定换到哪条线；禁止两端各自偷偷换线。 */
+  lineIssue?: { lineId: string; reason: string; at: number; by: string } | null
   /** Lamport clock：显式操作 +1，与 seq 独立。 */
   clock: number
   /** 同一 actor 的事件序号，只用于重放检测。 */

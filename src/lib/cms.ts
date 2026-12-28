@@ -46,8 +46,20 @@ export type CmsBrowseFilm = {
   episodeCount: number
   /** 所有线路都来自 is_adult=1 的成人片源时为 true；只用于独立分区与标识。 */
   isAdult?: boolean
-  /** 采集站给的评分（0-10），只用于首页可播片单排序；没有就不显示。 */
+  /** 采集站给的评分（0-10）；只作为原始线索，禁止在推荐位冒名 TMDB/豆瓣评分。 */
   score?: number
+  /** 以下为 TMDB 补齐后的可信元数据（P0-3 / P1-1）；旧缓存或无匹配时可能没有。 */
+  genres?: string[]
+  category?: '电影' | '剧集' | '综艺' | '动漫'
+  moods?: string[]
+  backdrop?: string
+  overview?: string
+  runtime?: number
+  voteAverage?: number
+  voteSource?: 'tmdb' | 'cms' | 'none'
+  tmdbId?: number
+  tmdbMediaType?: 'movie' | 'tv'
+  posterHd?: boolean
 }
 
 export type CmsBrowseResponse = {

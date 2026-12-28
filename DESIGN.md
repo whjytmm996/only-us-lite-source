@@ -7,8 +7,8 @@
 
 > 1.8.34 引入 Apple Gallery 的页面结构、字体与节奏；1.8.35 按用户反馈去掉一白一黑，统一为全暗色影院配色。以下规则优先于后文旧值；**仅作用于首页壳层与发现/搜索页**，房间与播放器继续使用暗场，共用品牌色与字体栈。
 
-- **页面结构（不变）**：纯黑 `#000000` 页面底；44px 纯黑全幅 Global Nav（内容对齐 1160 栏）；Hero 保留全幅剧照摄影，文案左对齐、纯白无渐变标题、主 CTA 为 Action Blue 胶囊、次 CTA 为蓝色幽灵胶囊；下方是深灰 `#101012` / 更深一档 `#19191c` 的整幅轨道瓷砖与深灰卡片；页脚纯黑。
-- **颜色令牌**：`--brand #2997ff`、`--brand-strong #66b8ff`、`--brand-soft rgba(41,151,255,.14)`、`--brand-line rgba(41,151,255,.5)`、`--brand-deep #0066cc`、`--action-ink-soft #cce8ff`；填充主按钮 `--action-blue #0066cc`、按压 `--action-blue-pressed #005bb5`；深底链接/描边/聚焦 `--action-blue-focus` 与 `--action-blue-on-dark #2997ff`（`0 0 0 1px` 蓝 ring）；文字 `--ink-light #f5f5f7 / #d2d2d7 / #a1a1a6 / #8e8e93`；描边 `--hairline-light #2c2c2e`、分割 `--divider-light #1f1f22`；表面 `--canvas-parchment #000000`（页面）、`--canvas #101012`（瓷砖/控件底）、`--surface-pearl #18181b`（搜索/进房表单）、`--surface-tile-1/2/3 #19191c / #222225 / #2a2a2e`（第二轨道 / 卡片 / 海报占位）、chip `--surface-chip rgba(255,255,255,.12)`、hover `rgba(255,255,255,.2)`；错误 `--danger-light #ff453a`；产品阴影 `--product-shadow rgba(0,0,0,.45) 3px 5px 30px 0`。
+- **页面结构（不变）**：深炭灰 `#0c0c0f` 页面底；44px 深炭灰全幅 Global Nav（内容对齐 1160 栏）；Hero 保留全幅剧照摄影，文案左对齐、纯白无渐变标题、主 CTA 为朱红胶囊、次 CTA 为朱红幽灵胶囊；下方是深灰 `#16161a` / 更深一档 `#1e1e22` 的整幅轨道瓷砖与深灰卡片；页脚深炭灰。
+- **颜色令牌**：借鉴影牛深色中性炭灰 + 朱红强调——`--brand #e5484d`、`--brand-strong #ff7b80`、`--brand-soft rgba(229,72,77,.16)`、`--brand-line rgba(229,72,77,.52)`、`--brand-deep #b93a3f`、`--action-ink-soft #ffd6d8`；填充主按钮 `--action-blue #e5484d`、按压 `--action-blue-pressed #c43a40`；深底链接/描边/聚焦 `--action-blue-focus` 与 `--action-blue-on-dark #ff686e`（`0 0 0 1px` 红 ring）；文字 `--ink-light #f5f5f7 / #d2d2d7 / #a1a1a6 / #8e8e93`；描边 `--hairline-light #2c2c2e`、分割 `--divider-light #1f1f22`；表面 `--canvas-parchment #000000`（页面）、`--canvas #101012`（瓷砖/控件底）、`--surface-pearl #18181b`（搜索/进房表单）、`--surface-tile-1/2/3 #19191c / #222225 / #2a2a2e`（第二轨道 / 卡片 / 海报占位）、chip `--surface-chip rgba(255,255,255,.12)`、hover `rgba(255,255,255,.2)`；错误 `--danger-light #ff453a`；产品阴影 `--product-shadow rgba(0,0,0,.45) 3px 5px 30px 0`。
 - **字体**：`--font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Manrope", "PingFang SC", ...`；Hero 标题 600 + 负字距纯白（`-0.02em`），轨道标题 600，正文 400，按钮/导航 400。
 - **组件合同**：搜索为单个 46px 深灰胶囊（`#18181b`、1px hairline、44px 输入/按钮，聚焦 Action Blue 描边，图标与下拉箭头为浅色，**不再套第二层胶囊**）；类型 chip 深色底 + 1px hairline，选中态 `#18181b` 底 + 1px 蓝描边 + 内 1px 蓝 ring；进房入口为蓝色幽灵胶囊；进房表单为 `#18181b` 18px 卡片（1px hairline）+ 44px 胶囊输入/主按钮/文字取消；影片卡为 `#101012` 底 18px utility card（1px hairline、内边距 8px、海报 8px 圆角、产品阴影），第二轨道内为 `#222225` 卡；轨道箭头 44px 半透明深底圆形（桌面/手机一致，触控 ≥44px）。
 - **节奏（不变）**：瓷砖内边距桌面 32px（轨道间 48px）、手机 40px；桌面 1440×900 首屏需露出首轨 ≥30% 以触发揭示，不留整块空白；轨道揭示维持 32px 上移 + 700ms、30% 阈值、仅一次。
@@ -190,7 +190,7 @@
 | 场景 | 合同 |
 |---|---|
 | 字体与字阶 | Manrope 自托管 woff2（latin / latin-ext，OFL 许可）+ 中文系统黑体回退；10 级 `--text-*` 12/14/16/18/20/24/30/36/48/60，标题封顶 700 |
-| 间距与圆角 | `--s-0…--s-12`（0/2/4/8/12/16/24/32/40/48/64/80/96）；`--r-*` 2/4/6/8/12/16/24/9999；背景层级 `#000/#181818/#1F1F1F/#272727/#313131` |
+| 间距与圆角 | `--s-0…--s-12`（0/2/4/8/12/16/24/32/40/48/64/80/96）；`--r-*` 2/4/6/8/12/16/24/9999；背景层级 `#0c0c0f/#16161a/#1e1e22/#28282e/#323239` |
 | 导航与首页 | 顶部即悬浮胶囊（1160px / 16px / 9999px），滚动后加深到 1344px / 12px / blur 18px；首页全幅 Hero（58vh、500–640px）+ 右侧 240px 竖版海报，搜索/类型筛选/卡片统一表面；手机隐藏长简介但保留一行卖点 |
 | 动效 | 缓动统一 `var(--ease-out)=cubic-bezier(.22,1,.36,1)`，`--dur-fast 140ms / --dur-base 220ms / --enter-step 60ms`；Hero 子项 `ou-step-in` 0.62s 按 60–360ms 递增；滚动揭示 `data-reveal` 30% 阈值只播一次，详情/设置退场 200ms；保留 1.8.17–1.8.19 轨道揭示与轮播逻辑 |
 | 减少动效 | `prefers-reduced-motion` 与站内 `html.reduce-motion` 双通道：撤掉 `html.motion`、所有 reveal 直接可见，Hero/等待/弹层无入场动画 |
