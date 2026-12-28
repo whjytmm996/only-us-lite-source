@@ -32,6 +32,14 @@ export type RoomSourceRef = {
   directUrl?: string
 }
 
+/** 非房主在房主离线宽限期满后接管换线的审计标记，随房间状态持久化并写入服务端安全事件。 */
+export type RoomTakeover = {
+  peerId: string
+  at: number
+  baseVersion: number
+  reason: string
+}
+
 export type RoomState = {
   filmId: string
   sourceId: string
@@ -49,6 +57,8 @@ export type RoomState = {
   dirtyLines?: string[]
   /** 单端播放失败时上报给房间，由房主统一决定换到哪条线；禁止两端各自偷偷换线。 */
   lineIssue?: { lineId: string; reason: string; at: number; by: string } | null
+  /** 非房主端在房主离线宽限期满后接管的标记；普通操作不携带。 */
+  takeover?: RoomTakeover | null
   /** Lamport clock：显式操作 +1，与 seq 独立。 */
   clock: number
   /** 同一 actor 的事件序号，只用于重放检测。 */

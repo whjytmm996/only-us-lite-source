@@ -33,7 +33,8 @@ import {
   type DiagnosticRecord,
   type PlaybackProgress,
 } from './lib/db'
-import type { SyncEvent } from './lib/types'
+import type { RoomTakeover, SyncEvent } from './lib/types'
+import { guestTakeoverDecision, takeoverNoticeText, type GuestTakeoverReason } from './lib/takeover'
 import {
   buildCmsPlayable,
   cmsLineOptions,
@@ -76,6 +77,10 @@ function normalizeCode(value: string): string {
 /** 只有建房那一端会记住自己是房主；加入者永远拿不到解散入口。 */
 function roomHostKey(code: string): string {
   return `only-us-host-${code}`
+}
+
+function buildTakeover(peerId: string, baseVersion: number, reason: string): RoomTakeover {
+  return { peerId, at: Date.now(), baseVersion, reason: reason.slice(0, 200) }
 }
 
 /**
@@ -328,7 +333,7 @@ function App() {
       return raw === 'clean' || raw === 'fast' ? raw : ''
     } catch { return '' }
   })
-  const [cleanChoice, setCleanChoice] = useState<{ fromId: string; fromName: string; toId: string; toName: string } | null>(null)
+  const [cleanChoice, setCleanChoice] = useState<{ fromId: string; fromName: string; toId: string; toName: string; takeoverReason?: GuestTakeoverReason } | null>(null)
   const saveFailoverPref = (value: 'clean' | 'fast') => {
     setFailoverPref(value)
     try { window.localStorage.setItem('only-us-failover-pref', value) } catch { /* ignore */ }
@@ -422,6 +427,9 @@ function App() {
   const playerDurationRef = useRef(0)
   const roomIssueHandledRef = useRef('')
   const roomFailoverTimerRef = useRef<number | null>(null)
+  const guestTakeoverTimerRef = useRef<number | null>(null)
+  const conflictNoticeRef = useRef(0)
+  const roomGuardRef = useRef({ isHost: false, solo: false, peerCount: 0, hostLastSeenAt: null as number | null, version: 0 })
   const roomLineHistoryRef = useRef<string[]>([])
   const lineDurationsRef = useRef<Map<string, number>>(new Map())
   const pendingVersionShiftRef = useRef<{ from: string; to: string; oldDuration: number } | null>(null)
@@ -429,6 +437,9 @@ function App() {
   const autoSavedRef = useRef<Set<string>>(new Set())
   // 只有本地新开房才允许服务端建空房间；输错房码/过期链接必须被明确拒绝，而不是静默进空房。
   const room = useRoom(view === 'room' ? code : null, creatingRoom)
+  useEffect(() => {
+    roomGuardRef.current = { isHost, solo, peerCount: room.peerCount, hostLastSeenAt: room.hostLastSeenAt, version: room.version }
+  }, [isHost, solo, room.peerCount, room.hostLastSeenAt, room.version])
   const roomStateRef = useRef(room.state)
   useEffect(() => {
     void refreshLineCleanliness().then(() => refreshWatermark(value => value + 1))
@@ -463,6 +474,7 @@ function App() {
 
   useEffect(() => () => {
     if (roomFailoverTimerRef.current !== null) window.clearTimeout(roomFailoverTimerRef.current)
+    if (guestTakeoverTimerRef.current !== null) window.clearTimeout(guestTakeoverTimerRef.current)
   }, [])
 
   const active = useMemo<Film | null>(() => {
@@ -1000,21 +1012,30 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingStart, view, room.ready, solo])
 
-  const switchSource = (film: Film, source: FilmSource, dirtyLines?: string[]) => {
+  const switchSource = (
+    film: Film,
+    source: FilmSource,
+    dirtyLines?: string[],
+    options?: { takeover?: RoomTakeover; expectedVersion?: number },
+  ) => {
     prefetchHls(source)
     const time = playerTimeRef.current || room.state.time
-    room.push({
-      filmId: film.id,
-      sourceId: source.id,
-      sourceProvider: source.provider,
-      url: source.url,
-      title: film.title,
-      sourceList: sharedSourcesOf(film),
-      dirtyLines: dirtyLines ?? room.state.dirtyLines,
-      paused: room.state.paused,
-      time,
-      event: 'sourceChange',
-    })
+    room.push(
+      {
+        filmId: film.id,
+        sourceId: source.id,
+        sourceProvider: source.provider,
+        url: source.url,
+        title: film.title,
+        sourceList: sharedSourcesOf(film),
+        dirtyLines: dirtyLines ?? room.state.dirtyLines,
+        paused: room.state.paused,
+        time,
+        event: 'sourceChange',
+        ...(options?.takeover ? { takeover: options.takeover } : {}),
+      },
+      options?.expectedVersion !== undefined ? { expectedVersion: options.expectedVersion } : undefined,
+    )
   }
 
   // 房间里切线路 / 切集：走同一条 room.push 通道，两端一起换。
@@ -1085,7 +1106,11 @@ function App() {
         : alignLineIndex(cmsCurrentLine, cmsReference, cmsEpisodeInfo.index)
       : -1
 
-  const switchCmsLine = (nextLineId: string, dirtyLines?: string[]) => {
+  const switchCmsLine = (
+    nextLineId: string,
+    dirtyLines?: string[],
+    options?: { takeover?: RoomTakeover; expectedVersion?: number },
+  ) => {
     if (!active || !cmsIndex || !cmsEpisodeInfo || !cmsReference) return
     const option = cmsLineOptions(cmsIndex, cmsReference, cmsEpisodeInfo.index).find(item => item.line.id === nextLineId)
     if (!option) return
@@ -1105,7 +1130,7 @@ function App() {
     })
       .then(saved => {
         const source = saved.sources?.find(item => item.id === playable.source.id) ?? playable.source
-        switchSource(saved, source, dirtyLines)
+        switchSource(saved, source, dirtyLines, options)
       })
       .catch(err => reportDiagnostic({ stage: 'runtime', reason: err instanceof Error ? err.message : '切换线路失败' }))
   }
@@ -1115,7 +1140,7 @@ function App() {
     const nextLine = cmsLineIdOf(next.id) ?? ''
     if (!nextLine) return
     if (failoverPref === 'fast') {
-      if (solo || isHost || room.peerCount === 0) switchCmsLine(nextLine)
+      if (solo || isHost) switchCmsLine(nextLine)
       return
     }
     if (failoverPref === 'clean') {
@@ -1140,7 +1165,14 @@ function App() {
       return
     }
     saveFailoverPref('fast')
-    if (choice.toId) switchCmsLine(choice.toId)
+    if (!choice.toId) return
+    if (!solo && !isHost && choice.takeoverReason) {
+      const guard = roomGuardRef.current
+      const takeover = buildTakeover(room.selfPeerId, guard.version, `用户选择未抽检线路：${choice.toName}`)
+      switchCmsLine(choice.toId, undefined, { takeover, expectedVersion: guard.version })
+      return
+    }
+    switchCmsLine(choice.toId)
   }
 
   const showRoomFailoverNotice = (text: string, ms = 4200) => {
@@ -1216,19 +1248,91 @@ function App() {
     }, 10_000)
   }
 
-  // 非房主端：只上报失败，不私换；房主 10 秒没反应才由本端发起一次全房间广播换线，保证两端仍一致。
+  // 非房主端：房主在场只上报 lineIssue；房主刚离线先等 30 秒宽限期；宽限满或从未见房主时，
+  // 带 rooms.version CAS + takeover 审计标记接管换线，避免房主 10 秒内重连回来出现双头决策。
+  const performGuestRoomTakeover = (failedLineId: string, reason: string, takeoverReason: GuestTakeoverReason) => {
+    if (solo || isHost || !active) return
+    const nextLineId = pickNextRoomLineId([failedLineId])
+    if (!nextLineId) {
+      showRoomFailoverNotice('所有线路都不可播，请换一部可播的片', 6000)
+      playFailureReasonRef.current = reason || '线路都不可用'
+      setPlayFailureOpen(true)
+      return
+    }
+    const failedOption = cmsOptions.find(option => option.line.id === failedLineId)
+    const nextOption = cmsOptions.find(option => option.line.id === nextLineId)
+    if (
+      failedOption && nextOption &&
+      lineCleanlinessOf(failedLineId, failedOption.line.sourceName) === 'clean' &&
+      lineCleanlinessOf(nextLineId, nextOption.line.sourceName) !== 'clean' &&
+      failoverPref !== 'fast'
+    ) {
+      if (failoverPref === 'clean') {
+        showRoomFailoverNotice('按你的偏好留在干净线路，等它恢复或手动切换线路', 7000)
+        return
+      }
+      setCleanChoice({
+        fromId: failedLineId,
+        fromName: (failedOption.line.sourceName || '干净线路').split(' · ')[0],
+        toId: nextLineId,
+        toName: (nextOption.line.sourceName || '未抽检线路').split(' · ')[0],
+        takeoverReason,
+      })
+      return
+    }
+    const guard = roomGuardRef.current
+    const takeover = buildTakeover(room.selfPeerId, guard.version, `${takeoverReason}: ${reason || '线路加载失败'}`)
+    announceRoomLineSwitch(nextLineId)
+    showRoomFailoverNotice(takeoverNoticeText(takeoverReason), 8000)
+    switchCmsLine(nextLineId, undefined, { takeover, expectedVersion: guard.version })
+  }
+
   const reportRoomLineIssue = (reason: string, sourceId?: string) => {
     if (solo || isHost || !active) return
     const failedLineId = sourceId
       ? parseCmsSourceId(sourceId)?.lineId ?? sourceId
       : activeCmsLineId ?? (activeSource ? fallbackLineIdOf(activeSource) : '')
     if (!failedLineId) return
+    const guard = roomGuardRef.current
+    const decision = guestTakeoverDecision({
+      solo: guard.solo,
+      isHost: guard.isHost,
+      peerCount: guard.peerCount,
+      hostLastSeenAt: guard.hostLastSeenAt,
+      now: Date.now(),
+    })
+    if (decision.allowed) {
+      performGuestRoomTakeover(failedLineId, reason, decision.reason)
+      return
+    }
     room.push({
       event: 'lineIssue',
       lineIssue: { lineId: failedLineId, reason: reason.slice(0, 80), at: Date.now(), by: room.selfPeerId },
     })
+    if (decision.reason === 'host-offline-grace') {
+      const seconds = Math.max(1, Math.ceil(decision.remainingMs / 1000))
+      showRoomFailoverNotice(`房主暂时离线，保留 30 秒宽限期（约 ${seconds} 秒后才可接管换线）…`, 9000)
+      if (guestTakeoverTimerRef.current !== null) window.clearTimeout(guestTakeoverTimerRef.current)
+      guestTakeoverTimerRef.current = window.setTimeout(() => {
+        const currentLine = parseCmsSourceId(roomStateRef.current.sourceId)?.lineId ?? roomStateRef.current.sourceId
+        if (currentLine !== failedLineId) return
+        const latest = roomGuardRef.current
+        const retry = guestTakeoverDecision({
+          solo: latest.solo,
+          isHost: latest.isHost,
+          peerCount: latest.peerCount,
+          hostLastSeenAt: latest.hostLastSeenAt,
+          now: Date.now(),
+        })
+        if (retry.allowed) performGuestRoomTakeover(failedLineId, `${reason}（宽限期满接管）`, retry.reason)
+        else if (retry.reason === 'partner-present') {
+          showRoomFailoverNotice('房主已回到房间，继续等房主统一换线…', 8000)
+        }
+      }, decision.remainingMs + 150)
+      return
+    }
     showRoomFailoverNotice('已告诉房间这条线路有问题，正在等对方统一换线…', 9000)
-    // 房间统一决策：加入者绝不自行换线（否则两端分叉）；10 秒没动静只再提醒一次，由房主选择。
+    // 房主在场：10 秒没动静再提醒一次，由房主选择，guest 不私自切线。
     window.setTimeout(() => {
       const currentLine = parseCmsSourceId(roomStateRef.current.sourceId)?.lineId ?? roomStateRef.current.sourceId
       if (currentLine !== failedLineId) return
@@ -1239,6 +1343,13 @@ function App() {
       showRoomFailoverNotice('仍在等房主选择线路；也可以请对方在线路列表手动切换', 8000)
     }, 10_000)
   }
+
+  // CAS 冲突说明另一端已更新房间状态，use-room 已切到权威快照；这里只负责提示。
+  useEffect(() => {
+    if (!room.takeoverConflictAt || room.takeoverConflictAt === conflictNoticeRef.current) return
+    conflictNoticeRef.current = room.takeoverConflictAt
+    showRoomFailoverNotice('另一端已更新房间状态，已自动对齐最新线路与进度', 7000)
+  }, [room.takeoverConflictAt])
 
   useEffect(() => {
     if (!activeCmsLineId) return
@@ -1939,8 +2050,7 @@ function App() {
                 onSourceFallback={source => {
                   if (active) switchSource(active, source)
                 }}
-                deferLineFailover={!solo && !isHost && room.peerCount > 0}
-                roomAutoFailoverSync={!solo && !isHost && room.peerCount === 0}
+                deferLineFailover={!solo && !isHost}
                 onLineFailure={reportRoomLineIssue}
                 cleanFailoverPref={failoverPref}
                 onCleanFallbackChoice={handleCleanFallbackChoice}
@@ -1952,7 +2062,7 @@ function App() {
                 onSwapSource={
                   cmsOptions.length > 1
                     ? preferredSourceId => {
-                        if (!solo && !isHost && room.peerCount > 0) {
+                        if (!solo && !isHost) {
                           reportRoomLineIssue('当前设备播放失败，请求统一换线', activeSource?.id)
                           return
                         }

@@ -32,8 +32,18 @@ type RoomRow = {
   version: number
   state: string | null
   owner?: string
+  clock?: number
+  actor?: string
+  seq?: number
   updated_at: number
   expires_at: number
+}
+
+type TakeoverMeta = {
+  peerId: string
+  at: number
+  baseVersion: number
+  reason: string
 }
 
 type PresenceRow = {
@@ -51,6 +61,8 @@ type RoomBody = {
   create?: unknown
   /** 建房者解散房间：房号立刻失效，另一个人下次心跳就知道房间没了。 */
   dissolve?: unknown
+  /** 可选 CAS：只有 rooms.version 等于该值且 Lamport 序胜出时才写入状态；用于接管换线防双头决策。 */
+  expectedVersion?: unknown
 }
 
 type Presence = {
@@ -147,6 +159,7 @@ type StateMeta = {
   clock: number
   actor: string
   seq: number
+  takeover?: TakeoverMeta
 }
 
 function normalizeState(value: unknown): StateMeta | undefined {
@@ -159,11 +172,72 @@ function normalizeState(value: unknown): StateMeta | undefined {
     throw new RoomError('state 无法序列化')
   }
   if (serialized.length > MAX_STATE_CHARS) throw new RoomError('state 过大', 413, 'state_too_large')
+  const rawTakeover = isRecord(value.takeover) ? value.takeover : null
+  const takeover: TakeoverMeta | undefined = rawTakeover
+    ? {
+        peerId: cleanText(rawTakeover.peerId, 64) ?? '',
+        at: Number(rawTakeover.at) || 0,
+        baseVersion: Number(rawTakeover.baseVersion) || 0,
+        reason: cleanText(rawTakeover.reason, 200) ?? '',
+      }
+    : undefined
   return {
     json: serialized,
     clock: Number(value.clock) || 0,
     actor: cleanText(value.by, 64) ?? '',
     seq: Number(value.seq) || 0,
+    takeover,
+  }
+}
+
+function normalizeExpectedVersion(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined
+  const version = Number(value)
+  if (!Number.isInteger(version) || version < 0) {
+    throw new RoomError('expectedVersion 无效', 400, 'invalid_expected_version')
+  }
+  return version
+}
+
+async function auditTakeover(
+  db: RoomDatabase,
+  code: string,
+  state: StateMeta,
+  actor: string,
+  expectedVersion: number | undefined,
+  accepted: boolean,
+  conflictVersion: number | null,
+): Promise<void> {
+  if (!state.takeover) return
+  try {
+    await db
+      .prepare(
+        'INSERT INTO security_events (at, kind, ip, country, region, city, path, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(
+        Date.now(),
+        'room_takeover',
+        '',
+        '',
+        '',
+        '',
+        `/api/room/${code}`,
+        JSON.stringify({
+          code,
+          actor,
+          peerId: state.takeover.peerId,
+          reason: state.takeover.reason,
+          baseVersion: state.takeover.baseVersion,
+          expectedVersion: expectedVersion ?? null,
+          accepted,
+          conflictVersion,
+          clock: state.clock,
+          seq: state.seq,
+        }),
+      )
+      .run()
+  } catch {
+    // 审计表在极老环境缺失时不阻断房间换线；生产已存在 security_events。
   }
 }
 
@@ -233,7 +307,7 @@ export async function handleRoomRequest(
   if (request.method === 'GET' || request.method === 'HEAD') {
     const since = Number(url.searchParams.get('since') ?? '0') || 0
     const room = await db
-      .prepare('SELECT version, state, updated_at, expires_at FROM rooms WHERE code = ?')
+      .prepare('SELECT version, state, owner, updated_at, expires_at FROM rooms WHERE code = ?')
       .bind(code)
       .first<RoomRow>()
 
@@ -269,6 +343,8 @@ export async function handleRoomRequest(
       status: 200,
       body: {
         version,
+        // 房主（建房者）clientId：guest 用它判断房主是否在场/离线，无需暴露其它身份。
+        owner: room?.owner ?? '',
         // 房间被建房者解散后，轮询拿到的是空快照。显式给 gone，轮询端才能立刻退出，
         // 不至于对着一个不存在的房号一直 500ms 空转。
         gone: !room,
@@ -287,6 +363,7 @@ export async function handleRoomRequest(
   const body = await readBody(request)
   const clientId = requireClientId(body.clientId)
   const state = normalizeState(body.state)
+  const expectedVersion = normalizeExpectedVersion(body.expectedVersion)
   const presence = body.presence === undefined ? undefined : normalizePresence(body.presence, now)
   const leave = Boolean(body.leave)
   // final 只在「真的退出房间」时由前端带上；刷新/挑片/切后台一律不带。
@@ -398,11 +475,12 @@ export async function handleRoomRequest(
              owner = CASE WHEN rooms.owner = '' THEN excluded.owner ELSE rooms.owner END,
              updated_at = excluded.updated_at,
              expires_at = excluded.expires_at
-           WHERE excluded.clock > rooms.clock
+           WHERE (excluded.clock > rooms.clock
               OR (excluded.clock = rooms.clock AND excluded.actor > rooms.actor)
-              OR (excluded.clock = rooms.clock AND excluded.actor = rooms.actor AND excluded.seq > rooms.seq)`,
+              OR (excluded.clock = rooms.clock AND excluded.actor = rooms.actor AND excluded.seq > rooms.seq))
+             AND (? IS NULL OR rooms.version = ?)`,
         )
-        .bind(code, clientId, state.json, state.clock, state.actor, state.seq, now, expiresAt),
+        .bind(code, clientId, state.json, state.clock, state.actor, state.seq, now, expiresAt, expectedVersion ?? null, expectedVersion ?? null),
     )
     // 裁决失败（并发乱序）时租约仍要续上，否则活跃房间会被自己的旧 clock 冻死。
     statements.push(
@@ -454,15 +532,40 @@ export async function handleRoomRequest(
   await db.batch(statements)
 
   const room = await db
-    .prepare('SELECT version, state, updated_at, expires_at FROM rooms WHERE code = ?')
+    .prepare('SELECT version, state, owner, clock, actor, seq, updated_at, expires_at FROM rooms WHERE code = ?')
     .bind(code)
     .first<RoomRow>()
+
+  if (state !== undefined) {
+    const applied =
+      Boolean(room) &&
+      (expectedVersion === undefined || Number(room?.version) === expectedVersion + 1) &&
+      room?.actor === state.actor &&
+      Number(room?.seq) === state.seq
+    if (expectedVersion !== undefined && !applied) {
+      const conflictVersion = Number(room?.version) || 0
+      await auditTakeover(db, code, state, clientId, expectedVersion, false, conflictVersion)
+      return {
+        status: 409,
+        body: {
+          error: '房间状态已被另一端更新，请基于最新状态重试',
+          code: 'version_conflict',
+          version: conflictVersion,
+          owner: room?.owner ?? '',
+          state: parseState(room),
+          updatedAt: Number(room?.updated_at) || now,
+        },
+      }
+    }
+    await auditTakeover(db, code, state, clientId, expectedVersion, true, null)
+  }
 
   return {
     status: 200,
     body: {
       ok: true,
       version: Number(room?.version) || 0,
+      owner: room?.owner ?? '',
       state: parseState(room),
       updatedAt: Number(room?.updated_at) || now,
       released: !room,
