@@ -38,11 +38,11 @@
     sans-serif;
 
   /* 背景层级（深色电影主题） */
-  --bg-0: #000000;
-  --bg-1: #181818;
-  --bg-2: #1f1f1f;
-  --bg-3: #272727;
-  --bg-4: #313131;
+  --bg-0: #0c0c0f;
+  --bg-1: #16161a;
+  --bg-2: #1e1e22;
+  --bg-3: #28282e;
+  --bg-4: #323239;
   --bg-warm: #131209;
 
   /* 文字 */
@@ -51,13 +51,13 @@
   --ink-action: #e2e5ee;
   --ink-sub: #8c96a8;
   --white-hover: #e8e8e8;
-  --bg-input: #1b1b1b;
+  --bg-input: #18181d;
   --gold: #f2c14e;
   --badge-cool: #d9e4ff;
   --badge-adult: #ffd8cf;
   --danger-text: #ff9d96;
   --danger-soft: #ffb4ae;
-  --brand-deep: #0066cc;
+  --brand-deep: #b93a3f;
   --action-bg: #1c1c1f;
   --action-bg-hover: #26262a;
   --action-ink-soft: #cce8ff;
@@ -74,10 +74,10 @@
   --surface-float: rgba(24, 24, 24, 0.72);
 
   /* 品牌色（沿用 favicon 紫色，只做点睛：logo、焦点环、状态点） */
-  --brand: #2997ff;
-  --brand-strong: #66b8ff;
-  --brand-soft: rgba(41, 151, 255, 0.14);
-  --brand-line: rgba(41, 151, 255, 0.5);
+  --brand: #e5484d;
+  --brand-strong: #ff7b80;
+  --brand-soft: rgba(229, 72, 77, 0.16);
+  --brand-line: rgba(229, 72, 77, 0.52);
 
   /* Apple gallery 表面与交互色（1.8.35 · 全暗色影院） */
   --canvas: #101012;
@@ -94,10 +94,10 @@
   --ink-light-4: #8e8e93;
   --hairline-light: #2c2c2e;
   --divider-light: #1f1f22;
-  --action-blue: #0066cc;
-  --action-blue-focus: #2997ff;
-  --action-blue-on-dark: #2997ff;
-  --action-blue-pressed: #005bb5;
+  --action-blue: #e5484d;
+  --action-blue-focus: #ff686e;
+  --action-blue-on-dark: #ff686e;
+  --action-blue-pressed: #c43a40;
   --danger-light: #ff453a;
   --product-shadow: rgba(0, 0, 0, 0.45) 3px 5px 30px 0;
   --r-tile: 18px;
@@ -208,7 +208,7 @@ i {
 }
 
 ::selection {
-  background: rgba(41, 151, 255, 0.35);
+  background: rgba(229, 72, 77, 0.35);
   color: var(--ink-1);
 }
 
@@ -539,7 +539,7 @@ summary:focus-visible,
 .discover-panel .hero {
   position: relative;
   width: 100vw;
-  height: clamp(500px, 58vh, 640px);
+  height: clamp(440px, 50vh, 580px);
   min-height: 0;
   max-height: none;
   margin: 0 calc(50% - 50vw);
@@ -1004,13 +1004,13 @@ summary:focus-visible,
 .discover-panel .discover-toolbar .discover-form button,
 .discover-panel .discover-toolbar .discover-form .primary {
   flex: 0 0 auto;
-  height: 48px;
+  height: 46px;
   min-width: 0;
   padding: 0 var(--s-6);
   border: 0;
-  border-radius: var(--r-xl);
-  background: var(--ink-1);
-  color: var(--bg-0);
+  border-radius: var(--r-full);
+  background: var(--brand);
+  color: var(--ink-1);
   font-family: var(--font-sans);
   font-size: var(--text-sm);
   font-weight: 700;
@@ -1022,8 +1022,8 @@ summary:focus-visible,
 
 .discover-toolbar .discover-form button:hover,
 .discover-panel .discover-toolbar .discover-form .primary:hover {
-  background: var(--white-hover);
-  color: var(--bg-0);
+  background: var(--brand-strong);
+  color: var(--ink-1);
 }
 
 .discover-panel .discover-toolbar .discover-form button:active {
@@ -3932,7 +3932,7 @@ summary:focus-visible,
 .waiting-seats.is-paired .waiting-seat.is-peer {
   border-color: var(--brand-line);
   background: var(--brand-soft);
-  box-shadow: 0 0 0 4px rgba(41, 151, 255, 0.1);
+  box-shadow: 0 0 0 4px rgba(229, 72, 77, 0.1);
   animation: ou-seat-in 0.45s var(--ease-out) backwards;
 }
 
@@ -5023,9 +5023,9 @@ summary:focus-visible,
 }
 
 .discover-panel .discover-toolbar .join-form input:focus {
-  border-color: rgba(41, 151, 255, 0.55);
+  border-color: rgba(229, 72, 77, 0.55);
   background: rgba(255, 255, 255, 0.075);
-  box-shadow: 0 0 0 4px rgba(41, 151, 255, 0.12);
+  box-shadow: 0 0 0 4px rgba(229, 72, 77, 0.12);
 }
 
 .discover-panel .discover-toolbar .join-form input[aria-invalid="true"] {
@@ -5485,13 +5485,13 @@ html.reduce-motion .discover-panel .home-rail.rail-reveal .rail-track .catalog-c
 }
 
 .room-page .pill-action.is-next {
-  background: rgba(41, 151, 255, 0.16);
+  background: rgba(229, 72, 77, 0.16);
   color: var(--action-ink-soft);
-  box-shadow: inset 0 0 0 1px rgba(41, 151, 255, 0.28);
+  box-shadow: inset 0 0 0 1px rgba(229, 72, 77, 0.28);
 }
 
 .room-page .pill-action.is-next:hover {
-  background: rgba(41, 151, 255, 0.24);
+  background: rgba(229, 72, 77, 0.24);
   color: var(--color-text-strong);
 }
 
@@ -6657,7 +6657,7 @@ html:has(.shell-wide) body {
   border-radius: var(--r-full);
   background: var(--action-blue);
   color: var(--ink-1);
-  font-weight: 400;
+  font-weight: 600;
   box-shadow: none;
 }
 
@@ -6674,7 +6674,7 @@ html:has(.shell-wide) body {
 }
 
 .discover-panel .hero .hero-round {
-  border: 1px solid rgba(41, 151, 255, 0.72);
+  border: 1px solid rgba(229, 72, 77, 0.72);
   background: rgba(0, 0, 0, 0.18);
   color: var(--action-blue-on-dark);
   font-weight: 400;
@@ -6683,7 +6683,7 @@ html:has(.shell-wide) body {
 
 .discover-panel .hero .hero-round:hover {
   border-color: var(--action-blue-on-dark);
-  background: rgba(41, 151, 255, 0.14);
+  background: rgba(229, 72, 77, 0.14);
   color: var(--ink-1);
 }
 
@@ -7632,7 +7632,7 @@ html:has(.shell-wide) body {
 
 .discover-panel .join-entry:hover {
   border-color: var(--action-blue-on-dark);
-  background: rgba(41, 151, 255, 0.12);
+  background: rgba(229, 72, 77, 0.12);
 }
 
 .discover-panel .join-entry:hover em {
@@ -8163,4 +8163,25 @@ html:has(.shell-wide) body {
 
 .dt-line-hint.is-dirty {
   color: var(--ink-2);
+}
+
+.dt-line-hint.is-unknown {
+  color: var(--ink-3);
+}
+
+/* A 批：详情水印反馈位置选择 + 房间干净线选择按钮 */
+.cms-line-feedback .cms-line-checkpoint {
+  height: 34px;
+  padding: 0 var(--s-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-full);
+  background: var(--bg-2);
+  color: var(--ink-2);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+}
+.room-failure-actions .is-ghost {
+  background: transparent;
+  border: 1px solid var(--hairline-strong);
+  color: var(--ink-1);
 }

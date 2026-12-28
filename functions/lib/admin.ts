@@ -14,6 +14,7 @@ import {
   securityKindCounts,
 } from './access'
 import { getPlaybackStats } from './playback'
+import homeCurated from './home-curated.json'
 
 /**
  * 后台控制台 V1（owner 控制面）。
@@ -23,7 +24,7 @@ import { getPlaybackStats } from './playback'
  * 不做：账号 / 角色 / 报表 / 审计。所有写接口都在 /api/admin/* 下，无令牌碰不到。
  */
 
-export type AdminEnv = RoomEnv & { ADMIN_TOKEN?: string }
+export type AdminEnv = RoomEnv & { ADMIN_TOKEN?: string; ADMIN_TOKEN_HASH?: string }
 
 export class AdminError extends Error {
   status: number
@@ -48,8 +49,6 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   auto_block_enabled: '1',
   auto_block_threshold: '3',
   auto_block_minutes: '10',
-  /** 已知带博彩/推广水印的采集站（逗号分隔源站 ID 或名称），默认含生产已确认的艾旦资源站。 */
-  cms_dirty_sources: 'smxk5u7xq9gpl,艾旦资源站',
 }
 export const CONFIG_KEYS = Object.keys(CONFIG_DEFAULTS)
 
@@ -82,13 +81,250 @@ function safeEqual(a: string, b: string): boolean {
   return diff === 0
 }
 
-/** 令牌门禁：未配置 secret → 503（绝不裸奔）；缺失或不匹配 → 401。 */
-export function assertAdmin(request: Request, env: AdminEnv): void {
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value)
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/** 令牌门禁：优先只认 ADMIN_TOKEN_HASH（sha256 hex），未配置哈希才回退旧明文；绝不裸奔。 */
+export async function assertAdmin(request: Request, env: AdminEnv): Promise<void> {
+  const got = (request.headers.get('x-admin-token') ?? '').trim()
+  const expectedHash = (env.ADMIN_TOKEN_HASH ?? '').trim().toLowerCase()
+  if (/^[0-9a-f]{64}$/.test(expectedHash)) {
+    if (!got) throw new AdminError('令牌无效', 401, 'unauthorized')
+    const actual = await sha256Hex(got)
+    if (!safeEqual(actual, expectedHash)) throw new AdminError('令牌无效', 401, 'unauthorized')
+    return
+  }
   const expected = (env.ADMIN_TOKEN ?? '').trim()
   if (!expected) throw new AdminError('后台未配置令牌', 503, 'admin_not_configured')
-  const got = (request.headers.get('x-admin-token') ?? '').trim()
   if (!got || !safeEqual(got, expected)) throw new AdminError('令牌无效', 401, 'unauthorized')
 }
+
+export function sourceDedupeKey(name: string, api: string): string {
+  const normalized = name.toLowerCase().replace(/[\s\-_:：·,，.。!！?？'"“”‘’()（）\[\]【】_/|]+/g, '').replace(/资源站$|资源$|采集站$|站$/,'')
+  let host = ''
+  try { host = new URL(api).hostname.toLowerCase() } catch { host = api.toLowerCase() }
+  return `${normalized}|${host}`
+}
+
+async function writeAudit(
+  env: AdminEnv,
+  actor: string,
+  action: string,
+  entityType: string,
+  entityId: string,
+  before: unknown,
+  after: unknown,
+  reason = '',
+): Promise<void> {
+  try {
+    await db(env)
+      .prepare('INSERT INTO audit_logs (at, actor, action, entity_type, entity_id, before_json, after_json, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(Date.now(), actor.slice(0, 80), action, entityType, entityId, JSON.stringify(before ?? null), JSON.stringify(after ?? null), reason.slice(0, 300))
+      .run()
+  } catch {
+    // 审计表未迁移时不阻断主操作（部署顺序由迁移先行保证）
+  }
+}
+
+export type CleanlinessPayload = {
+  sources: string[]
+  /** 兼容旧客户端字段：源站级 clean 不再直接产生前台干净标签，恒为空数组。 */
+  verifiedClean: string[]
+  cleanLines: string[]
+  dirtyLines: string[]
+  blockedLines: string[]
+  updatedAt: number
+}
+
+type LineCheckRow = { line_id: string; checkpoint: string; result: string; checked_at: number }
+
+/** 汇总线路三点抽检：最近一次任一点 dirty 即 dirty；三点都 clean 才 clean；其余 unknown。 */
+function summarizeChecks(rows: Array<{ line_id: string; checkpoint: string; result: string; checked_at: number }>): Map<string, 'clean' | 'dirty' | 'unknown'> {
+  const latest = new Map<string, Map<string, string>>()
+  const ordered = [...rows].sort((a, b) => b.checked_at - a.checked_at)
+  for (const row of ordered) {
+    let map = latest.get(row.line_id)
+    if (!map) {
+      map = new Map()
+      latest.set(row.line_id, map)
+    }
+    if (!map.has(row.checkpoint)) map.set(row.checkpoint, row.result)
+  }
+  const out = new Map<string, 'clean' | 'dirty' | 'unknown'>()
+  for (const [lineId, map] of latest) {
+    const results = [...map.values()]
+    if (results.includes('dirty')) out.set(lineId, 'dirty')
+    else if (map.get('start') === 'clean' && map.get('mid') === 'clean' && map.get('end') === 'clean') out.set(lineId, 'clean')
+    else out.set(lineId, 'unknown')
+  }
+  return out
+}
+
+async function loadLineStateSets(env: AdminEnv): Promise<{ clean: Set<string>; dirty: Set<string>; blocked: Set<string>; sourceDirty: Set<string>; sourceBlocked: Set<string> }> {
+  const database = db(env)
+  const clean = new Set<string>()
+  const dirty = new Set<string>()
+  const blocked = new Set<string>()
+  const sourceDirty = new Set<string>()
+  const sourceBlocked = new Set<string>()
+  const sources = await database.prepare('SELECT id, cleanliness FROM cms_sources').all<{ id: string; cleanliness: string }>().catch(() => ({ results: [] as Array<{ id: string; cleanliness: string }> }))
+  for (const row of sources.results ?? []) {
+    if (row.cleanliness === 'dirty') sourceDirty.add(row.id)
+    else if (row.cleanliness === 'blocked') sourceBlocked.add(row.id)
+  }
+  const lineRows = await database.prepare("SELECT id, source_id, cleanliness_override FROM title_lines WHERE enabled = 1 AND cleanliness_override IS NOT NULL LIMIT 5000").all<{ id: string; source_id: string; cleanliness_override: string }>().catch(() => ({ results: [] as Array<{ id: string; source_id: string; cleanliness_override: string }> }))
+  for (const row of lineRows.results ?? []) {
+    const sourceId = row.source_id || row.id.split(':')[0] || ''
+    if (sourceBlocked.has(sourceId)) blocked.add(row.id)
+    else if (sourceDirty.has(sourceId)) dirty.add(row.id)
+    else if (row.cleanliness_override === 'blocked') blocked.add(row.id)
+    else if (row.cleanliness_override === 'dirty') dirty.add(row.id)
+    else if (row.cleanliness_override === 'clean') clean.add(row.id)
+  }
+  const checkRows = await database.prepare('SELECT line_id, checkpoint, result, checked_at FROM line_cleanliness_checks ORDER BY checked_at DESC, id DESC LIMIT 5000').all<LineCheckRow>().catch(() => ({ results: [] as LineCheckRow[] }))
+  for (const [lineId, state] of summarizeChecks(checkRows.results ?? [])) {
+    const sourceId = lineId.split(':')[0] || ''
+    if (sourceBlocked.has(sourceId) || blocked.has(lineId)) { clean.delete(lineId); blocked.add(lineId); continue }
+    if (sourceDirty.has(sourceId) || state === 'dirty') { clean.delete(lineId); dirty.add(lineId); continue }
+    if (state === 'clean') clean.add(lineId)
+  }
+  for (const lineId of dirty) clean.delete(lineId)
+  for (const lineId of blocked) { clean.delete(lineId); dirty.delete(lineId) }
+  return { clean, dirty, blocked, sourceDirty, sourceBlocked }
+}
+
+export async function loadSourceCleanliness(env: AdminEnv): Promise<CleanlinessPayload> {
+  try {
+    const database = db(env)
+    const { results } = await database
+      .prepare("SELECT id, name, cleanliness FROM cms_sources WHERE cleanliness IN ('dirty','blocked') AND COALESCE(merged_into_id, '') = ''")
+      .all<{ id: string; name: string; cleanliness: string }>()
+    const dirtySources = results ?? []
+    const states = await loadLineStateSets(env)
+    // 兼容旧字段 sources 仍返回已知脏/屏蔽源站；clean 只能来自线路级抽检。
+    return {
+      sources: dirtySources.flatMap(row => [row.id, row.name]),
+      verifiedClean: [],
+      cleanLines: [...states.clean],
+      dirtyLines: [...states.dirty],
+      blockedLines: [...states.blocked],
+      updatedAt: Date.now(),
+    }
+  } catch {
+    const cfg = await loadConfigCached(env)
+    const parse = (raw: string | undefined) => (raw ?? '').split(/[\n,，、;；]+/).map(item => item.trim()).filter(Boolean)
+    return { sources: parse(cfg.cms_dirty_sources), verifiedClean: [], cleanLines: [], dirtyLines: [], blockedLines: [], updatedAt: Date.now() }
+  }
+}
+
+async function recomputeCleanLineCounts(env: AdminEnv): Promise<void> {
+  try {
+    await db(env).prepare(
+      `UPDATE titles SET clean_line_count = COALESCE((
+         SELECT COUNT(*) FROM title_lines tl
+          WHERE tl.title_id = titles.id AND tl.enabled = 1 AND tl.cleanliness_override = 'clean'
+            AND NOT EXISTS (SELECT 1 FROM cms_sources cs WHERE cs.id = tl.source_id AND cs.cleanliness IN ('dirty','blocked'))
+       ), 0), updated_at = ?`,
+    ).bind(Date.now()).run()
+  } catch {
+    // 迁移未执行时不让主流程 500
+  }
+}
+
+function normalizeTitleLookup(value: string): string {
+  return value.trim().toLowerCase().replace(/[。.·\s:：!！?？'"“”‘’()（）\[\]【】_\-]/g, '')
+}
+
+async function resolveTitleIdForCheck(env: AdminEnv, titleIdRaw: string, titleName: string): Promise<string> {
+  const database = db(env)
+  if (titleIdRaw) {
+    const hit = await database.prepare('SELECT id FROM titles WHERE id = ?').bind(titleIdRaw).first<{ id: string }>().catch(() => null)
+    if (hit?.id) return hit.id
+  }
+  const target = normalizeTitleLookup(titleName || titleIdRaw)
+  if (target) {
+    const rows = await database.prepare('SELECT id, canonical_title FROM titles').all<{ id: string; canonical_title: string }>().catch(() => ({ results: [] as Array<{ id: string; canonical_title: string }> }))
+    const match = (rows.results ?? []).find(row => normalizeTitleLookup(row.canonical_title) === target)
+    if (match?.id) return match.id
+  }
+  return titleIdRaw || 'unknown'
+}
+
+async function checkStateOfLine(env: AdminEnv, lineId: string): Promise<'clean' | 'dirty' | 'unknown'> {
+  const rows = await db(env).prepare('SELECT line_id, checkpoint, result, checked_at FROM line_cleanliness_checks WHERE line_id = ? ORDER BY checked_at DESC, id DESC LIMIT 200').bind(lineId).all<LineCheckRow>().catch(() => ({ results: [] as LineCheckRow[] }))
+  return summarizeChecks(rows.results ?? []).get(lineId) ?? 'unknown'
+}
+
+async function syncTitleLineCleanliness(env: AdminEnv, lineId: string, titleId: string, sourceId: string, state: 'clean' | 'dirty' | 'unknown'): Promise<void> {
+  if (state === 'unknown') return
+  try {
+    await db(env).prepare(
+      `INSERT INTO title_lines (id, title_id, source_id, playable_status, cleanliness_override, enabled, updated_at)
+       VALUES (?, ?, ?, 'unknown', ?, 1, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         title_id = CASE WHEN title_lines.title_id = 'unknown' THEN excluded.title_id ELSE title_lines.title_id END,
+         source_id = CASE WHEN title_lines.source_id = '' THEN excluded.source_id ELSE title_lines.source_id END,
+         cleanliness_override = excluded.cleanliness_override,
+         enabled = CASE WHEN excluded.cleanliness_override = 'blocked' THEN 0 ELSE 1 END,
+         updated_at = excluded.updated_at`,
+    ).bind(lineId, titleId || 'unknown', sourceId || lineId.split(':')[0] || '', state, Date.now()).run()
+  } catch {
+    // ignore
+  }
+}
+
+async function recordLineCheck(env: AdminEnv, body: Record<string, unknown>, actor: string): Promise<Record<string, unknown>> {
+  const lineId = str(body.lineId, 'lineId', 240)
+  if (!/^[\p{L}\p{N}_.:\- ]{1,240}$/u.test(lineId)) throw new AdminError('lineId 格式不合法', 400, 'invalid_line')
+  const checkpoint = str(body.checkpoint, '抽检位置', 12)
+  if (!['start', 'mid', 'end'].includes(checkpoint)) throw new AdminError('抽检位置只能是 start / mid / end', 400, 'invalid_checkpoint')
+  const result = str(body.result, '抽检结果', 12)
+  if (!['clean', 'dirty'].includes(result)) throw new AdminError('抽检结果只能是 clean / dirty', 400, 'invalid_result')
+  const titleName = str(body.titleName, '片名', 120, false)
+  const titleIdRaw = str(body.titleId, 'titleId', 80, false)
+  const sourceId = str(body.sourceId, 'sourceId', 80, false) || lineId.split(':')[0] || ''
+  const sourceName = str(body.sourceName, '片源名', 80, false)
+  const note = str(body.note, '备注', 300, false)
+  const timeRaw = Number(body.timeSec)
+  const timeSec = Number.isFinite(timeRaw) && timeRaw >= 0 && timeRaw <= 86400 ? Math.round(timeRaw) : null
+  const database = db(env)
+  const titleId = await resolveTitleIdForCheck(env, titleIdRaw, titleName)
+  const beforeState = await checkStateOfLine(env, lineId)
+  const insert = await database.prepare(
+    'INSERT INTO line_cleanliness_checks (title_id, title_name, line_id, source_id, source_name, checkpoint, result, time_sec, note, checked_by, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).bind(titleId, titleName || null, lineId, sourceId, sourceName || null, checkpoint, result, timeSec, note || null, actor.slice(0, 80) || 'manual', Date.now()).run()
+  const afterState = await checkStateOfLine(env, lineId)
+  await syncTitleLineCleanliness(env, lineId, titleId, sourceId, afterState)
+  await recomputeCleanLineCounts(env)
+  await writeAudit(env, actor, 'line_check_record', 'line', lineId, { state: beforeState, title_id: titleId }, { state: afterState, checkpoint, result, time_sec: timeSec, note }, note)
+  const id = Number((insert.meta as { last_row_id?: number } | undefined)?.last_row_id ?? 0)
+  return { id, lineId, titleId, checkpoint, result, state: afterState, clean_line_count: await getTitleCleanCount(env, titleId) }
+}
+
+async function getTitleCleanCount(env: AdminEnv, titleId: string): Promise<number> {
+  if (!titleId || titleId === 'unknown') return 0
+  const row = await db(env).prepare('SELECT clean_line_count FROM titles WHERE id = ?').bind(titleId).first<{ clean_line_count: number }>().catch(() => null)
+  return Number(row?.clean_line_count ?? 0)
+}
+
+async function listLineChecks(env: AdminEnv, params: URLSearchParams): Promise<{ checks: Array<Record<string, unknown>>; cleanLineCounts: Record<string, number>; updatedAt: number }> {
+  const database = db(env)
+  const lineId = (params.get('lineId') ?? '').trim()
+  const limit = Math.min(200, Math.max(1, Number(params.get('limit') ?? '80') || 80))
+  let rows: Array<Record<string, unknown>> = []
+  try {
+    const result = lineId
+      ? await database.prepare('SELECT * FROM line_cleanliness_checks WHERE line_id = ? ORDER BY id DESC LIMIT ?').bind(lineId, limit).all<Record<string, unknown>>()
+      : await database.prepare('SELECT * FROM line_cleanliness_checks ORDER BY id DESC LIMIT ?').bind(limit).all<Record<string, unknown>>()
+    rows = result.results ?? []
+  } catch { rows = [] }
+  const counts = await database.prepare('SELECT id, clean_line_count FROM titles').all<{ id: string; clean_line_count: number }>().catch(() => ({ results: [] as Array<{ id: string; clean_line_count: number }> }))
+  return { checks: rows, cleanLineCounts: Object.fromEntries((counts.results ?? []).map(row => [row.id, Number(row.clean_line_count) || 0])), updatedAt: Date.now() }
+}
+
 
 function db(env: AdminEnv): RoomDatabase {
   if (!env.ROOM_DB) throw new AdminError('数据库未配置', 503, 'db_unavailable')
@@ -174,13 +410,14 @@ async function listSources(env: AdminEnv): Promise<SourceRow[]> {
     const { results } = await db(env).prepare('SELECT * FROM cms_sources ORDER BY sort, id').all<SourceRow>()
     rows = results ?? []
   }
+  const cleanlinessRank = (value: string | undefined) => value === 'clean' ? 0 : value === 'dirty' ? 2 : value === 'blocked' ? 3 : 1
   return rows.map(row => ({
     ...row,
     enabled: Number(row.enabled) === 1 ? 1 : 0,
     sort: Number(row.sort) || 0,
     is_adult: Number(row.is_adult) || 0,
     fail_count: Number(row.fail_count) || 0,
-  }))
+  })).sort((a, b) => cleanlinessRank(a.cleanliness) - cleanlinessRank(b.cleanliness) || a.sort - b.sort || a.id.localeCompare(b.id))
 }
 
 /** 批量导入：按 api 去重（忽略结尾斜杠差异），已有源只更新元信息，不动它的启用状态。 */
@@ -265,7 +502,7 @@ async function importSources(
   return { added, updated, skipped, total: Number(count?.n ?? 0), errors: errors.slice(0, 8) }
 }
 
-export type SourceCheckRow = SourceProbeRow & { enabled: number; lastMs?: number | null; site?: string | null; total?: number | null }
+export type SourceCheckRow = SourceProbeRow & { enabled: number; cleanliness?: string; lastMs?: number | null; site?: string | null; total?: number | null }
 
 /**
  * 批量体检 + 自动整理：全部源（含已停用）按「最久没测的优先」轮转探测，
@@ -299,6 +536,7 @@ async function checkAllSources(env: AdminEnv): Promise<{ testedAt: number; rows:
         error: probe.error,
         // 连续 3 次失败才真正停用；手动停用的源失败后保持停用，测通才自动恢复，不能一次失败反而给启用。
         enabled: probe.ok ? 1 : source.enabled === 0 ? 0 : (source.fail_count ?? 0) + 1 >= 3 ? 0 : 1,
+        cleanliness: source.cleanliness ?? 'unknown',
         site: source.site ?? null,
         total: source.total ?? null,
       })
@@ -306,12 +544,15 @@ async function checkAllSources(env: AdminEnv): Promise<{ testedAt: number; rows:
   })
   await Promise.all(workers)
 
-  // 在线按耗时升序；失败的按「还留着启用」优先、名字其次，统一压到最后。
-  const online = results.filter(row => row.ok).sort((a, b) => a.ms - b.ms)
-  const offline = results
-    .filter(row => !row.ok)
-    .sort((a, b) => (b.enabled - a.enabled) || a.name.localeCompare(b.name, 'zh-Hans-CN'))
-  const ordered = [...online, ...offline]
+  // 干净度优先：clean > unknown > dirty/blocked；同级内在线按耗时升序、失败压后，脏源永远不占默认位。
+  const cleanlinessRank = (value: string | undefined) => value === 'clean' ? 0 : value === 'unknown' ? 1 : value === 'dirty' ? 2 : 3
+  const ordered = [...results].sort((a, b) => {
+    const c = cleanlinessRank(a.cleanliness) - cleanlinessRank(b.cleanliness)
+    if (c !== 0) return c
+    if (a.ok !== b.ok) return a.ok ? -1 : 1
+    if (a.ok && b.ok && a.ms !== b.ms) return a.ms - b.ms
+    return (b.enabled - a.enabled) || a.name.localeCompare(b.name, 'zh-Hans-CN')
+  })
 
   const statements: D1PreparedStatement[] = ordered.map((row, index) =>
     database
@@ -344,9 +585,9 @@ async function addSource(env: AdminEnv, body: Record<string, unknown>): Promise<
   return { id, name, api, enabled: 1, sort, updated_at: now }
 }
 
-async function updateSource(env: AdminEnv, id: string, body: Record<string, unknown>): Promise<SourceRow> {
+async function updateSource(env: AdminEnv, id: string, body: Record<string, unknown>, actor = ''): Promise<SourceRow> {
   const database = db(env)
-  const row = await database.prepare('SELECT id, name, api, enabled, sort, updated_at FROM cms_sources WHERE id = ?').bind(id).first<SourceRow>()
+  const row = await database.prepare('SELECT * FROM cms_sources WHERE id = ?').bind(id).first<SourceRow>()
   if (!row) throw new AdminError('源站不存在', 404, 'source_not_found')
   const name = body.name === undefined ? row.name : str(body.name, '名称', 40)
   const api = body.api === undefined ? row.api : validApi(body.api)
@@ -360,22 +601,108 @@ async function updateSource(env: AdminEnv, id: string, body: Record<string, unkn
     if (!Number.isInteger(next) || next < 0 || next > 9999) throw new AdminError('sort 必须是 0-9999 的整数', 400, 'invalid_sort')
     sort = next
   }
+  const currentCleanliness = (row as { cleanliness?: string }).cleanliness ?? 'unknown'
+  let cleanliness = currentCleanliness
+  let cleanlinessNote = (row as { cleanliness_note?: string | null }).cleanliness_note ?? ''
+  if (body.cleanliness !== undefined) {
+    const next = str(body.cleanliness, '干净度', 16)
+    if (!['clean', 'unknown', 'dirty', 'blocked'].includes(next)) throw new AdminError('干净度只能是 clean / unknown / dirty / blocked', 400, 'invalid_cleanliness')
+    if (next !== currentCleanliness) {
+      cleanlinessNote = str(body.cleanliness_note ?? body.note, '干净度备注', 200)
+      cleanliness = next
+    }
+  }
+  let isAdult = Number((row as { is_adult?: number }).is_adult) || 0
+  if (body.is_adult !== undefined) isAdult = body.is_adult === true || body.is_adult === 1 || body.is_adult === '1' ? 1 : 0
   const now = Date.now()
-  await database.prepare('UPDATE cms_sources SET name = ?, api = ?, enabled = ?, sort = ?, updated_at = ? WHERE id = ?')
-    .bind(name, api, enabled, sort, now, id).run()
-  // 手动重新启用时清零失败计数，避免历史连挂把下一次抖动直接判死。
+  await database.prepare(`UPDATE cms_sources SET name = ?, api = ?, enabled = ?, sort = ?, is_adult = ?,
+      cleanliness = ?, cleanliness_source = CASE WHEN ? = ? THEN cleanliness_source ELSE 'manual' END,
+      cleanliness_updated_at = CASE WHEN ? = ? THEN cleanliness_updated_at ELSE ? END,
+      cleanliness_note = ?, dedupe_key = ?, updated_at = ? WHERE id = ?`)
+    .bind(name, api, enabled, sort, isAdult, cleanliness, cleanliness, currentCleanliness, cleanliness, currentCleanliness, now, cleanlinessNote || null, sourceDedupeKey(name, api), now, id).run()
   if (enabled === 1 && row.enabled === 0) {
     await database.prepare('UPDATE cms_sources SET fail_count = 0 WHERE id = ?').bind(id).run()
   }
+  if (cleanliness !== currentCleanliness) await recomputeCleanLineCounts(env)
+  const after = { name, api, enabled, sort, is_adult: isAdult, cleanliness, cleanliness_note: cleanlinessNote }
+  const before = { name: row.name, api: row.api, enabled: row.enabled, sort: row.sort, is_adult: row.is_adult ?? 0, cleanliness: currentCleanliness, cleanliness_note: (row as { cleanliness_note?: string | null }).cleanliness_note ?? '' }
+  await writeAudit(env, actor, 'source_update', 'source', id, before, after, cleanlinessNote)
   return { id, name, api, enabled, sort, updated_at: now }
 }
 
-async function deleteSource(env: AdminEnv, id: string): Promise<{ deleted: string }> {
+async function deleteSource(env: AdminEnv, id: string, actor = ''): Promise<{ deleted: string; soft: boolean }> {
   const database = db(env)
-  const row = await database.prepare('SELECT id FROM cms_sources WHERE id = ?').bind(id).first()
+  const row = await database.prepare('SELECT id, enabled FROM cms_sources WHERE id = ?').bind(id).first<{ id: string; enabled: number }>()
   if (!row) throw new AdminError('源站不存在', 404, 'source_not_found')
-  await database.prepare('DELETE FROM cms_sources WHERE id = ?').bind(id).run()
-  return { deleted: id }
+  // 规格要求禁止物理删除：软删为禁用 + blocked，保留记录可回滚。
+  await database.prepare("UPDATE cms_sources SET enabled = 0, cleanliness = 'blocked', cleanliness_updated_at = ?, cleanliness_note = COALESCE(cleanliness_note, '后台删除改为软删禁用'), updated_at = ? WHERE id = ?").bind(Date.now(), Date.now(), id).run()
+  await writeAudit(env, actor, 'source_soft_delete', 'source', id, { enabled: row.enabled }, { enabled: 0, cleanliness: 'blocked' }, '禁止物理删除，改为禁用')
+  return { deleted: id, soft: true }
+}
+
+export type SourceDedupeGroup = {
+  key: string
+  reason: 'dedupe_key' | 'domain' | 'name'
+  sources: Array<{ id: string; name: string; host: string; enabled: number; sort: number; is_adult: number }>
+}
+
+async function listSourceDuplicates(env: AdminEnv): Promise<{ groups: SourceDedupeGroup[] }> {
+  const rows = (await listSources(env)).filter(row => !(row as { merged_into_id?: string | null }).merged_into_id)
+  const hostOf = (api: string) => { try { return new URL(api).hostname.toLowerCase().replace(/^www\./, '') } catch { return api.toLowerCase() } }
+  const bucket = new Map<string, SourceDedupeGroup>()
+  const add = (key: string, reason: SourceDedupeGroup['reason'], row: SourceRow) => {
+    if (!key) return
+    const group = bucket.get(key) ?? { key, reason, sources: [] }
+    group.sources.push({ id: row.id, name: row.name, host: hostOf(row.api), enabled: row.enabled, sort: row.sort, is_adult: Number(row.is_adult) || 0 })
+    bucket.set(key, group)
+  }
+  for (const row of rows) {
+    add(`key:${sourceDedupeKey(row.name, row.api)}`, 'dedupe_key', row)
+    add(`name:${row.name.toLowerCase().replace(/[\s\-_:：·,，.。!！?？'"“”‘’()（）\[\]【】_/|]+/g, '').replace(/资源站$|资源$|采集站$|站$/,'')}`, 'name', row)
+  }
+  // 域名相同单独列，但只有域名完全一致时才标疑似重复；不同接口路径也可能是不同站，合并前人工确认。
+  const byHost = new Map<string, SourceRow[]>()
+  for (const row of rows) {
+    const host = hostOf(row.api)
+    const list = byHost.get(host) ?? []
+    list.push(row)
+    byHost.set(host, list)
+  }
+  for (const [host, list] of byHost) if (list.length > 1) add(`domain:${host}`, 'domain', list[0])
+  // 修正 domain 组：上面 add 只加了首条，重新构造
+  const domainGroups: SourceDedupeGroup[] = [...byHost.entries()].filter(([, list]) => list.length > 1).map(([host, list]) => ({
+    key: `domain:${host}`, reason: 'domain' as const,
+    sources: list.map(row => ({ id: row.id, name: row.name, host, enabled: row.enabled, sort: row.sort, is_adult: Number(row.is_adult) || 0 })),
+  }))
+  const nonDomain = [...bucket.values()].filter(group => group.reason !== 'domain' && group.sources.length > 1)
+  return { groups: [...nonDomain, ...domainGroups] }
+}
+
+async function mergeSources(env: AdminEnv, body: Record<string, unknown>, actor = ''): Promise<{ primary: string; merged: string[] }> {
+  const primaryId = validId(body.primaryId)
+  const mergedRaw = Array.isArray(body.mergedIds) ? body.mergedIds : []
+  const mergedIds = [...new Set(mergedRaw.map(item => validId(item)).filter(id => id !== primaryId))]
+  if (mergedIds.length === 0) throw new AdminError('没有要合并的重复源站', 400, 'empty_merge')
+  const database = db(env)
+  const primary = await database.prepare('SELECT * FROM cms_sources WHERE id = ?').bind(primaryId).first<SourceRow>()
+  if (!primary) throw new AdminError('主源站不存在', 404, 'source_not_found')
+  const now = Date.now()
+  const merged: string[] = []
+  for (const id of mergedIds) {
+    const row = await database.prepare('SELECT * FROM cms_sources WHERE id = ?').bind(id).first<SourceRow>()
+    if (!row) continue
+    await database.prepare("UPDATE cms_sources SET enabled = 0, merged_into_id = ?, cleanliness = CASE WHEN cleanliness = 'clean' THEN cleanliness ELSE 'unknown' END, updated_at = ? WHERE id = ?").bind(primaryId, now, id).run()
+    await writeAudit(env, actor, 'source_merge', 'source', id, { id, name: row.name, enabled: row.enabled }, { merged_into_id: primaryId, enabled: 0 }, `合并入 ${primaryId}`)
+    merged.push(id)
+  }
+  return { primary: primaryId, merged }
+}
+
+async function listAuditLogs(env: AdminEnv, limit: number): Promise<{ logs: Array<Record<string, unknown>> }> {
+  try {
+    const { results } = await db(env).prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?').bind(Math.min(200, Math.max(1, limit))).all()
+    return { logs: results ?? [] }
+  } catch { return { logs: [] } }
 }
 
 async function testSource(env: AdminEnv, body: Record<string, unknown>): Promise<{ ok: boolean; count: number; ms: number; error?: string }> {
@@ -443,7 +770,11 @@ async function getConfig(env: AdminEnv): Promise<Record<string, string>> {
 async function setConfig(env: AdminEnv, body: Record<string, unknown>): Promise<Record<string, string>> {
   const key = str(body.key, 'key', 40)
   if (!CONFIG_KEYS.includes(key)) throw new AdminError('不允许的配置键', 400, 'invalid_config_key')
-  const value = str(body.value, 'value', 200, false)
+  const value = key === 'cms_dirty_sources' || key === 'cms_verified_clean_sources' ? str(body.value, 'value', 500, false) : str(body.value, 'value', 200, false)
+  if (key === 'cms_dirty_sources' || key === 'cms_verified_clean_sources') {
+    const items = value.split(/[\n,，、;；]+/).map(item => item.trim()).filter(Boolean)
+    if (items.length > 80 || items.some(item => item.length > 80)) throw new AdminError('片源站名单最多 80 项，每项不超过 80 字', 400, 'invalid_config_value')
+  }
   if (key === 'maintenance' || key === 'hls_proxy_enabled' || key === 'rate_limit_enabled' || key === 'auto_block_enabled') {
     if (value !== '0' && value !== '1') throw new AdminError('该开关只能是 0 或 1', 400, 'invalid_config_value')
   }
@@ -463,9 +794,11 @@ async function setConfig(env: AdminEnv, body: Record<string, unknown>): Promise<
     const next = Number(value)
     if (!Number.isInteger(next) || next < 1 || next > 1440) throw new AdminError('自动封禁时长必须是 1-1440 分钟', 400, 'invalid_config_value')
   }
+  const beforeRow = await db(env).prepare('SELECT value FROM app_config WHERE key = ?').bind(key).first<{ value: string }>()
   await db(env).prepare('INSERT INTO app_config (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')
     .bind(key, value, Date.now()).run()
   configCache = null
+  await writeAudit(env, 'admin', 'config_update', 'config', key, { value: beforeRow?.value ?? null }, { value }, '')
   return loadConfigCached(env)
 }
 
@@ -773,18 +1106,373 @@ async function getAdminInsights(env: AdminEnv, daysRaw: unknown): Promise<Record
   }
 }
 
+
+// ============================================================================
+// 第1期数据层：片目库（titles）种子、搜索与治理编辑
+// ============================================================================
+type TitleRow = {
+  id: string
+  canonical_title: string
+  original_title: string | null
+  year: number | null
+  media_type: string
+  tmdb_id: number | null
+  tmdb_media_type: string | null
+  tmdb_match_status: string
+  tmdb_match_confidence: number | null
+  poster_url: string | null
+  poster_source: string
+  poster_width: number | null
+  poster_height: number | null
+  backdrop_url: string | null
+  rating_value: number | null
+  rating_source: string
+  rating_votes: number | null
+  synopsis: string | null
+  duration_min: number | null
+  genres_standard: string
+  moods: string
+  status: string
+  hero_eligible: number
+  playable_line_count: number
+  clean_line_count: number
+  created_at: number
+  updated_at: number
+}
+
+type CuratedSeed = {
+  name: string
+  year?: string | number
+  type?: string
+  episodeCount?: number
+  lineCount?: number
+  siteCount?: number
+  poster?: string
+  tmdb?: {
+    tmdbId?: number
+    tmdbMediaType?: string
+    title?: string
+    poster?: string
+    backdrop?: string
+    overview?: string
+    voteAverage?: number
+    genres?: string[]
+  }
+}
+
+function titleSeedId(seed: CuratedSeed): string {
+  if (seed.tmdb?.tmdbId) return `t-${seed.tmdb.tmdbId}`
+  let hash = 0
+  for (const ch of `${seed.name}-${seed.year ?? ''}`) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
+  return `t-cms-${hash.toString(36)}`
+}
+
+function seedMediaType(seed: CuratedSeed): string {
+  if (seed.tmdb?.tmdbMediaType === 'movie') return 'movie'
+  const type = `${seed.type ?? ''}${seed.name}`
+  if (type.includes('动漫') || type.includes('动画')) return 'anime'
+  if (type.includes('综艺') || type.includes('真人秀')) return 'variety'
+  if (seed.tmdb?.tmdbMediaType === 'tv' || (seed.episodeCount ?? 1) > 1) return 'series'
+  return 'movie'
+}
+
+function seedMoods(genres: string[]): string[] {
+  const moods: string[] = []
+  if (genres.some(name => ['家庭', '音乐', '动画', '爱情', '奇幻'].includes(name)) && !genres.includes('恐怖')) moods.push('治愈')
+  if (genres.includes('喜剧')) moods.push('好笑')
+  if (genres.some(name => ['动作', '惊悚', '犯罪', '悬疑', '战争', '冒险', '恐怖'].includes(name))) moods.push('刺激')
+  if (genres.some(name => ['剧情', '爱情', '家庭', '战争', '历史', '纪录片'].includes(name))) moods.push('催泪')
+  return moods
+}
+
+async function seedTitles(env: AdminEnv, actor: string): Promise<{ total: number; inserted: number; updated: number; unmatched: number }> {
+  const seeds = homeCurated as CuratedSeed[]
+  const database = db(env)
+  const now = Date.now()
+  const existing = await database.prepare('SELECT id FROM titles').all<{ id: string }>()
+  const existingIds = new Set((existing.results ?? []).map(row => row.id))
+  let inserted = 0
+  let updated = 0
+  const statements: D1PreparedStatement[] = []
+  for (const seed of seeds) {
+    const id = titleSeedId(seed)
+    const tmdb = seed.tmdb
+    const genres = Array.isArray(tmdb?.genres) ? tmdb.genres : []
+    const posterUrl = tmdb?.poster ?? seed.poster ?? null
+    const backdropUrl = tmdb?.backdrop ?? null
+    const vote = typeof tmdb?.voteAverage === 'number' && tmdb.voteAverage > 0 ? tmdb.voteAverage : null
+    const overview = tmdb?.overview ?? null
+    const mediaType = seedMediaType(seed)
+    const matchStatus = tmdb?.tmdbId ? 'matched' : 'unmatched'
+    const confidence = tmdb?.tmdbId ? 1 : 0
+    const lineCount = Math.max(0, Number(seed.lineCount) || 0)
+    const heroEligible = Boolean(tmdb?.tmdbId && posterUrl && backdropUrl && overview && vote && lineCount > 0)
+    const params = [
+      id,
+      tmdb?.title ?? seed.name,
+      null,
+      seed.year ? Number(seed.year) || null : null,
+      mediaType,
+      tmdb?.tmdbId ?? null,
+      tmdb?.tmdbMediaType ?? null,
+      matchStatus,
+      confidence,
+      posterUrl,
+      posterUrl ? (tmdb?.poster ? 'tmdb' : 'source_site') : 'none',
+      posterUrl ? 500 : null,
+      posterUrl ? 750 : null,
+      backdropUrl,
+      vote,
+      vote ? 'tmdb' : 'none',
+      null,
+      overview,
+      null,
+      JSON.stringify(genres),
+      JSON.stringify(seedMoods(genres)),
+      'active',
+      heroEligible ? 1 : 0,
+      lineCount,
+      0,
+      now,
+      now,
+    ]
+    if (existingIds.has(id)) {
+      updated += 1
+      statements.push(
+        database.prepare(`UPDATE titles SET canonical_title = ?, original_title = COALESCE(original_title, ?), year = COALESCE(year, ?),
+          media_type = ?, tmdb_id = COALESCE(tmdb_id, ?), tmdb_media_type = COALESCE(tmdb_media_type, ?),
+          tmdb_match_status = CASE WHEN tmdb_match_status = 'manual' THEN 'manual' ELSE ? END,
+          tmdb_match_confidence = COALESCE(tmdb_match_confidence, ?),
+          poster_url = COALESCE(poster_url, ?), poster_source = CASE WHEN poster_source = 'none' THEN ? ELSE poster_source END,
+          poster_width = COALESCE(poster_width, ?), poster_height = COALESCE(poster_height, ?),
+          backdrop_url = COALESCE(backdrop_url, ?), rating_value = COALESCE(rating_value, ?),
+          rating_source = CASE WHEN rating_source = 'none' THEN ? ELSE rating_source END,
+          synopsis = COALESCE(synopsis, ?),
+          genres_standard = CASE WHEN genres_standard = '[]' THEN ? ELSE genres_standard END,
+          moods = CASE WHEN moods = '[]' THEN ? ELSE moods END,
+          hero_eligible = CASE WHEN status = 'active' THEN ? ELSE 0 END,
+          playable_line_count = MAX(playable_line_count, ?), updated_at = ? WHERE id = ?`).bind(
+          params[1], params[2], params[3], params[4], params[5], params[5 + 1], params[7], params[8], params[9], params[10], params[11], params[12], params[13], params[14], params[15], params[17], params[19], params[20], params[22], params[23], now, id,
+        ),
+      )
+    } else {
+      inserted += 1
+      statements.push(
+        database.prepare(`INSERT INTO titles (id, canonical_title, original_title, year, media_type, tmdb_id, tmdb_media_type,
+          tmdb_match_status, tmdb_match_confidence, poster_url, poster_source, poster_width, poster_height, backdrop_url,
+          rating_value, rating_source, rating_votes, synopsis, duration_min, genres_standard, moods, status, hero_eligible,
+          playable_line_count, clean_line_count, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(...params),
+      )
+    }
+  }
+  for (let i = 0; i < statements.length; i += 40) await database.batch(statements.slice(i, i + 40))
+  await writeAudit(env, actor, 'titles_seed', 'title', 'seed', null, { total: seeds.length, inserted, updated }, '从离线精选片库回填片目')
+  return { total: seeds.length, inserted, updated, unmatched: seeds.filter(seed => !seed.tmdb?.tmdbId).length }
+}
+
+function safeJsonArray(raw: unknown): string {
+  if (Array.isArray(raw)) return JSON.stringify(raw.map(item => String(item).trim()).filter(Boolean).slice(0, 30))
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) return JSON.stringify(parsed.map(item => String(item).trim()).filter(Boolean).slice(0, 30))
+    } catch { /* fallthrough */ }
+    return JSON.stringify(raw.split(/[,，、]/).map(item => item.trim()).filter(Boolean).slice(0, 30))
+  }
+  return '[]'
+}
+
+async function listTitles(env: AdminEnv, params: URLSearchParams): Promise<{ titles: Array<TitleRow & { genres: string[]; moodsList: string[] }>; total: number }> {
+  const database = db(env)
+  const where: string[] = []
+  const binds: unknown[] = []
+  const q = (params.get('q') ?? '').trim()
+  if (q) {
+    where.push('(canonical_title LIKE ? OR CAST(tmdb_id AS TEXT) LIKE ?)')
+    binds.push(`%${q}%`, `%${q}%`)
+  }
+  const status = (params.get('status') ?? '').trim()
+  if (status && ['active', 'hidden', 'adult', 'blocked'].includes(status)) { where.push('status = ?'); binds.push(status) }
+  const media = (params.get('mediaType') ?? '').trim()
+  if (media && ['movie', 'series', 'variety', 'anime'].includes(media)) { where.push('media_type = ?'); binds.push(media) }
+  const match = (params.get('match') ?? '').trim()
+  if (match && ['matched', 'unmatched', 'ambiguous', 'manual'].includes(match)) { where.push('tmdb_match_status = ?'); binds.push(match) }
+  if (params.get('lowPoster') === '1') where.push("(poster_url IS NULL OR poster_url = '' OR poster_source = 'source_site')")
+  if (params.get('noSynopsis') === '1') where.push("(synopsis IS NULL OR synopsis = '')")
+  if (params.get('badRating') === '1') where.push("(rating_source = 'none' OR rating_value >= 10 OR rating_value IS NULL)")
+  if (params.get('hidden') === '1') where.push("status = 'hidden'")
+  const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
+  const totalRow = await database.prepare(`SELECT COUNT(*) AS n FROM titles ${clause}`).bind(...binds).first<{ n: number }>()
+  const limit = Math.min(200, Math.max(1, Number(params.get('limit') ?? '80') || 80))
+  const { results } = await database.prepare(`SELECT * FROM titles ${clause} ORDER BY COALESCE(year, 0) DESC, canonical_title LIMIT ?`).bind(...binds, limit).all<TitleRow>()
+  const titles = (results ?? []).map(row => ({
+    ...row,
+    genres: (() => { try { return JSON.parse(row.genres_standard || '[]') as string[] } catch { return [] } })(),
+    moodsList: (() => { try { return JSON.parse(row.moods || '[]') as string[] } catch { return [] } })(),
+  }))
+  return { titles, total: Number(totalRow?.n ?? titles.length) }
+}
+
+async function updateTitle(env: AdminEnv, id: string, body: Record<string, unknown>, actor: string): Promise<TitleRow> {
+  const database = db(env)
+  const row = await database.prepare('SELECT * FROM titles WHERE id = ?').bind(id).first<TitleRow>()
+  if (!row) throw new AdminError('片目不存在', 404, 'title_not_found')
+  const canonicalTitle = body.canonical_title === undefined ? row.canonical_title : str(body.canonical_title, '片名', 120)
+  const originalTitle = body.original_title === undefined ? row.original_title : (typeof body.original_title === 'string' && body.original_title.trim() ? body.original_title.trim().slice(0, 120) : null)
+  const year = body.year === undefined ? row.year : (Number.isInteger(Number(body.year)) ? Number(body.year) : null)
+  const mediaType = body.media_type === undefined ? row.media_type : str(body.media_type, '媒介类型', 16)
+  if (!['movie', 'series', 'variety', 'anime'].includes(mediaType)) throw new AdminError('媒介类型不合法', 400, 'invalid_media_type')
+  const status = body.status === undefined ? row.status : str(body.status, '状态', 16)
+  if (!['active', 'hidden', 'adult', 'blocked'].includes(status)) throw new AdminError('状态不合法', 400, 'invalid_status')
+  const posterUrl = body.poster_url === undefined ? row.poster_url : (typeof body.poster_url === 'string' && body.poster_url.trim() ? body.poster_url.trim().slice(0, 500) : null)
+  const posterSource = body.poster_source === undefined ? row.poster_source : str(body.poster_source, '海报来源', 16)
+  if (!['tmdb', 'source_site', 'manual', 'none'].includes(posterSource)) throw new AdminError('海报来源不合法', 400, 'invalid_poster_source')
+  const ratingSource = body.rating_source === undefined ? row.rating_source : str(body.rating_source, '评分来源', 16)
+  if (!['douban', 'tmdb', 'none'].includes(ratingSource)) throw new AdminError('评分来源不合法', 400, 'invalid_rating_source')
+  const ratingValue = body.rating_value === undefined ? row.rating_value : (Number.isFinite(Number(body.rating_value)) && Number(body.rating_value) > 0 ? Number(body.rating_value) : null)
+  const synopsis = body.synopsis === undefined ? row.synopsis : (typeof body.synopsis === 'string' && body.synopsis.trim() ? body.synopsis.trim().slice(0, 4000) : null)
+  const genres = body.genres_standard === undefined ? row.genres_standard : safeJsonArray(body.genres_standard)
+  const tmdbStatus = body.tmdb_match_status === undefined ? row.tmdb_match_status : str(body.tmdb_match_status, 'TMDB 匹配状态', 16)
+  if (!['matched', 'unmatched', 'ambiguous', 'manual'].includes(tmdbStatus)) throw new AdminError('TMDB 匹配状态不合法', 400, 'invalid_tmdb_status')
+  const tmdbId = body.tmdb_id === undefined ? row.tmdb_id : (Number.isInteger(Number(body.tmdb_id)) ? Number(body.tmdb_id) : null)
+  const now = Date.now()
+  const heroEligible = Boolean(status === 'active' && posterUrl && row.backdrop_url && synopsis && ratingValue && ratingValue > 0 && row.playable_line_count > 0)
+  await database.prepare(`UPDATE titles SET canonical_title = ?, original_title = ?, year = ?, media_type = ?, status = ?,
+      poster_url = ?, poster_source = ?, rating_value = ?, rating_source = ?, synopsis = ?, genres_standard = ?,
+      tmdb_match_status = ?, tmdb_id = ?, hero_eligible = ?, updated_at = ? WHERE id = ?`)
+    .bind(canonicalTitle, originalTitle, year, mediaType, status, posterUrl, posterSource, ratingValue, ratingSource, synopsis, genres, tmdbStatus, tmdbId, heroEligible ? 1 : 0, now, id).run()
+  const before = { canonical_title: row.canonical_title, year: row.year, media_type: row.media_type, status: row.status, poster_url: row.poster_url, poster_source: row.poster_source, rating_value: row.rating_value, rating_source: row.rating_source, synopsis: row.synopsis, genres_standard: row.genres_standard, tmdb_match_status: row.tmdb_match_status, tmdb_id: row.tmdb_id }
+  await writeAudit(env, actor, 'title_update', 'title', id, before, { canonical_title: canonicalTitle, original_title: originalTitle, year, media_type: mediaType, status, poster_url: posterUrl, poster_source: posterSource, rating_value: ratingValue, rating_source: ratingSource, synopsis, genres_standard: genres, tmdb_match_status: tmdbStatus, tmdb_id: tmdbId, hero_eligible: heroEligible ? 1 : 0 }, str(body.reason ?? '', '原因', 200, false))
+  return (await database.prepare('SELECT * FROM titles WHERE id = ?').bind(id).first<TitleRow>()) as TitleRow
+}
+
+async function titleStats(env: AdminEnv): Promise<Record<string, unknown>> {
+  const database = db(env)
+  const total = await database.prepare('SELECT COUNT(*) AS n FROM titles').first<{ n: number }>()
+  const byMatch = await database.prepare('SELECT tmdb_match_status AS k, COUNT(*) AS n FROM titles GROUP BY tmdb_match_status').all<{ k: string; n: number }>()
+  const lowPoster = await database.prepare("SELECT COUNT(*) AS n FROM titles WHERE poster_url IS NULL OR poster_url = '' OR poster_source = 'source_site'").first<{ n: number }>()
+  const noSynopsis = await database.prepare("SELECT COUNT(*) AS n FROM titles WHERE synopsis IS NULL OR synopsis = ''").first<{ n: number }>()
+  const hidden = await database.prepare("SELECT COUNT(*) AS n FROM titles WHERE status = 'hidden'").first<{ n: number }>()
+  const cat = await database.prepare("SELECT json_each.value AS g, COUNT(*) AS n FROM titles, json_each(titles.genres_standard) WHERE titles.status = 'active' GROUP BY g ORDER BY n DESC").all<{ g: string; n: number }>().catch(() => ({ results: [] }))
+  return {
+    total: Number(total?.n ?? 0),
+    match: Object.fromEntries((byMatch.results ?? []).map(row => [row.k, Number(row.n)])),
+    lowPoster: Number(lowPoster?.n ?? 0),
+    noSynopsis: Number(noSynopsis?.n ?? 0),
+    hidden: Number(hidden?.n ?? 0),
+    genres: Object.fromEntries((cat.results ?? []).map(row => [row.g, Number(row.n)])),
+  }
+}
+
+
+// ============================================================================
+// 第2期：反馈工单（前台提交 → 后台处置 → 前台干净度即时变化）
+// ============================================================================
+type TicketRow = {
+  id: number
+  at: number
+  type: string
+  title_id: string | null
+  line_id: string | null
+  source_id: string | null
+  reporter_role: string | null
+  note: string | null
+  status: string
+  resolution_action: string | null
+  resolved_at: number | null
+  title_name?: string | null
+  source_name?: string | null
+  checkpoint?: string | null
+  time_sec?: number | null
+}
+
+async function listTickets(env: AdminEnv, statusParam: string): Promise<{ tickets: TicketRow[]; openCount: number }> {
+  const database = db(env)
+  const where = statusParam === 'all' ? '' : statusParam === 'resolved' ? "WHERE f.status != 'open'" : "WHERE f.status = 'open'"
+  const { results } = await database
+    .prepare(`SELECT f.*, COALESCE(t.canonical_title, f.title_name) AS title_name, s.name AS source_name
+      FROM feedback_tickets f
+      LEFT JOIN titles t ON t.id = f.title_id
+      LEFT JOIN cms_sources s ON s.id = f.source_id
+      ${where} ORDER BY CASE WHEN f.status = 'open' THEN 0 ELSE 1 END, f.at DESC LIMIT 100`)
+    .all<TicketRow>()
+  const open = await database.prepare("SELECT COUNT(*) AS n FROM feedback_tickets WHERE status = 'open'").first<{ n: number }>()
+  return { tickets: results ?? [], openCount: Number(open?.n ?? 0) }
+}
+
+async function resolveTicket(env: AdminEnv, id: number, body: Record<string, unknown>, actor: string): Promise<{ id: number; status: string; action: string }> {
+  const action = str(body.action, '处置动作', 32)
+  if (!['block_line', 'dirty_source', 'hide_title', 'ignore'].includes(action)) throw new AdminError('处置动作不合法', 400, 'invalid_action')
+  const database = db(env)
+  const ticket = await database.prepare('SELECT * FROM feedback_tickets WHERE id = ?').bind(id).first<TicketRow>()
+  if (!ticket) throw new AdminError('工单不存在', 404, 'ticket_not_found')
+  const now = Date.now()
+  const reason = `工单 #${id} ${action}`
+  if (action === 'block_line' && ticket.line_id) {
+    const sourceId = ticket.source_id || ticket.line_id.split(':')[0] || ''
+    const titleId = await resolveTitleIdForCheck(env, ticket.title_id || '', ticket.title_name || '')
+    const checkpoint = ['start', 'mid', 'end'].includes(ticket.checkpoint || '') ? ticket.checkpoint || '' : ''
+    if (checkpoint) {
+      await database.prepare("INSERT INTO line_cleanliness_checks (title_id, title_name, line_id, source_id, source_name, checkpoint, result, time_sec, note, checked_by, checked_at) VALUES (?, ?, ?, ?, ?, ?, 'dirty', ?, ?, ?, ?)")
+        .bind(titleId, ticket.title_name || null, ticket.line_id, sourceId, ticket.source_name || null, checkpoint, ticket.time_sec ?? null, reason, actor.slice(0, 80) || 'manual', now).run()
+    }
+    await database.prepare(`INSERT INTO title_lines (id, title_id, source_id, playable_status, cleanliness_override, enabled, updated_at)
+      VALUES (?, ?, ?, 'unknown', 'dirty', 1, ?)
+      ON CONFLICT(id) DO UPDATE SET cleanliness_override = 'dirty', enabled = 1, updated_at = excluded.updated_at`)
+      .bind(ticket.line_id, titleId, sourceId, now).run()
+    await recomputeCleanLineCounts(env)
+    await writeAudit(env, actor, 'ticket_block_line', 'line', ticket.line_id, null, { cleanliness_override: 'dirty', checkpoint: checkpoint || null, time_sec: ticket.time_sec ?? null }, reason)
+  } else if (action === 'dirty_source' && ticket.source_id) {
+    const source = await database.prepare('SELECT id, cleanliness FROM cms_sources WHERE id = ?').bind(ticket.source_id).first<{ id: string; cleanliness: string }>()
+    if (source) {
+      await database.prepare("UPDATE cms_sources SET cleanliness = 'dirty', cleanliness_source = 'user_report', cleanliness_updated_at = ?, cleanliness_note = ?, updated_at = ? WHERE id = ?")
+        .bind(now, reason, now, ticket.source_id).run()
+      await database.prepare("UPDATE title_lines SET cleanliness_override = 'dirty', updated_at = ? WHERE source_id = ? AND enabled = 1").bind(now, ticket.source_id).run().catch(() => undefined)
+      await recomputeCleanLineCounts(env)
+      await writeAudit(env, actor, 'ticket_dirty_source', 'source', ticket.source_id, { cleanliness: source.cleanliness }, { cleanliness: 'dirty' }, reason)
+    }
+  } else if (action === 'hide_title' && ticket.title_id) {
+    const title = await database.prepare('SELECT id, status FROM titles WHERE id = ?').bind(ticket.title_id).first<{ id: string; status: string }>()
+    if (title) {
+      await database.prepare("UPDATE titles SET status = 'hidden', hero_eligible = 0, updated_at = ? WHERE id = ?").bind(now, ticket.title_id).run()
+      await writeAudit(env, actor, 'ticket_hide_title', 'title', ticket.title_id, { status: title.status }, { status: 'hidden' }, reason)
+    }
+  }
+  const status = action === 'ignore' ? 'ignored' : 'resolved'
+  await database.prepare('UPDATE feedback_tickets SET status = ?, resolution_action = ?, resolved_at = ?, resolved_by = ? WHERE id = ?')
+    .bind(status, action, now, actor.slice(0, 80), id).run()
+  return { id, status, action }
+}
+
 /** /api/admin/* 子路由。调用前必须已通过 assertAdmin。 */
 export async function handleAdmin(request: Request, env: AdminEnv, path: string): Promise<{ status: number; body: unknown }> {
   const sub = path.slice('/admin'.length) || '/'
   const method = request.method
 
   if (sub === '/overview' && method === 'GET') return { status: 200, body: await overview(env) }
+  if (sub === '/titles' && method === 'GET') return { status: 200, body: await listTitles(env, new URL(request.url).searchParams) }
+  if (sub === '/tickets' && method === 'GET') return { status: 200, body: await listTickets(env, new URL(request.url).searchParams.get('status') ?? 'open') }
+  const ticketItem = sub.match(/^\/tickets\/(\d+)\/resolve$/)
+  if (ticketItem && method === 'POST') return { status: 200, body: await resolveTicket(env, Number(ticketItem[1]), await readBody(request), clientIp(request)) }
+  if (sub === '/cleanliness/checks' && method === 'GET') return { status: 200, body: await listLineChecks(env, new URL(request.url).searchParams) }
+  if (sub === '/cleanliness/check' && method === 'POST') return { status: 200, body: await recordLineCheck(env, await readBody(request), clientIp(request)) }
+  if (sub === '/titles/stats' && method === 'GET') return { status: 200, body: await titleStats(env) }
+  if (sub === '/titles/seed' && method === 'POST') return { status: 200, body: await seedTitles(env, clientIp(request)) }
+  const titleItem = sub.match(/^\/titles\/([A-Za-z0-9_-]+)$/)
+  if (titleItem && method === 'PUT') return { status: 200, body: await updateTitle(env, titleItem[1], await readBody(request), clientIp(request)) }
   if (sub === '/insights' && method === 'GET') return { status: 200, body: await getAdminInsights(env, new URL(request.url).searchParams.get('days') ?? '7') }
   if (sub === '/whoami' && method === 'GET') return { status: 200, body: { ip: clientIp(request), ...geoFromRequest(request) } }
   if (sub === '/sources' && method === 'GET') return { status: 200, body: { sources: await listSources(env) } }
   if (sub === '/sources' && method === 'POST') return { status: 201, body: await addSource(env, await readBody(request)) }
   if (sub === '/sources/import' && method === 'POST') return { status: 200, body: await importSources(env, await readBody(request)) }
   if (sub === '/sources/check' && method === 'POST') return { status: 200, body: await checkAllSources(env) }
+  if (sub === '/sources/duplicates' && method === 'GET') return { status: 200, body: await listSourceDuplicates(env) }
+  if (sub === '/sources/merge' && method === 'POST') return { status: 200, body: await mergeSources(env, await readBody(request), clientIp(request)) }
+  if (sub === '/audit-logs' && method === 'GET') {
+    const limit = Number(new URL(request.url).searchParams.get('limit') ?? '50') || 50
+    return { status: 200, body: await listAuditLogs(env, limit) }
+  }
   if (sub === '/sources/test' && method === 'POST') {
     const result = await testSource(env, await readBody(request))
     void logProbes(env, [{ id: 'test', name: '测试', ...result }])
@@ -797,8 +1485,8 @@ export async function handleAdmin(request: Request, env: AdminEnv, path: string)
   }
 
   const item = sub.match(/^\/sources\/([A-Za-z0-9_-]+)$/)
-  if (item && method === 'PUT') return { status: 200, body: await updateSource(env, item[1], await readBody(request)) }
-  if (item && method === 'DELETE') return { status: 200, body: await deleteSource(env, item[1]) }
+  if (item && method === 'PUT') return { status: 200, body: await updateSource(env, item[1], await readBody(request), clientIp(request)) }
+  if (item && method === 'DELETE') return { status: 200, body: await deleteSource(env, item[1], clientIp(request)) }
 
   if (sub === '/config' && method === 'GET') return { status: 200, body: { config: await getConfig(env) } }
   if (sub === '/config' && method === 'PUT') return { status: 200, body: { config: await setConfig(env, await readBody(request)) } }

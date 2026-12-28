@@ -49,6 +49,68 @@ export type AdminSource = {
   last_checked?: number | null
   fail_count?: number | null
   last_error?: string | null
+  cleanliness?: 'clean' | 'unknown' | 'dirty' | 'blocked' | string
+  cleanliness_source?: string
+  cleanliness_updated_at?: number | null
+  cleanliness_note?: string | null
+  dedupe_key?: string | null
+  merged_into_id?: string | null
+}
+export type SourceDuplicateGroup = { key: string; reason: string; sources: Array<{ id: string; name: string; host: string; enabled: number; sort: number; is_adult: number }> }
+export type AdminTitle = {
+  id: string
+  canonical_title: string
+  original_title: string | null
+  year: number | null
+  media_type: string
+  tmdb_id: number | null
+  tmdb_media_type: string | null
+  tmdb_match_status: string
+  tmdb_match_confidence: number | null
+  poster_url: string | null
+  poster_source: string
+  poster_width: number | null
+  poster_height: number | null
+  backdrop_url: string | null
+  rating_value: number | null
+  rating_source: string
+  rating_votes: number | null
+  synopsis: string | null
+  duration_min: number | null
+  genres_standard: string | null
+  genres?: string[]
+  moods?: string
+  moodsList?: string[]
+  status: string
+  hero_eligible: number
+  playable_line_count: number
+  clean_line_count: number
+  updated_at: number
+}
+export type AdminTicket = {
+  id: number
+  at: number
+  type: string
+  title_id: string | null
+  line_id: string | null
+  source_id: string | null
+  reporter_role: string | null
+  note: string | null
+  checkpoint?: string | null
+  time_sec?: number | null
+  status: string
+  resolution_action: string | null
+  resolved_at: number | null
+  title_name?: string | null
+  source_name?: string | null
+}
+export type AdminTitleStats = {
+  total: number
+  match: Record<string, number>
+  lowPoster: number
+  noSynopsis: number
+  hidden: number
+  genres: Record<string, number>
 }
 export type AdminConfig = Record<string, string>
 export type AdminOverview = {
@@ -203,13 +265,39 @@ async function call<T>(path: string, method: string, body?: unknown, token?: str
   return data as T
 }
 
+export type AdminLineCheck = {
+  id: number
+  title_id?: string | null
+  title_name?: string | null
+  line_id: string
+  source_id?: string | null
+  source_name?: string | null
+  checkpoint: 'start' | 'mid' | 'end'
+  result: 'clean' | 'dirty'
+  time_sec?: number | null
+  note?: string | null
+  checked_by?: string
+  checked_at: number
+}
+
 export const adminApi = {
   overview: (token?: string) => call<AdminOverview>('/overview', 'GET', undefined, token),
+  listTitles: (params: Record<string, string> = {}) => call<{ titles: AdminTitle[]; total: number }>(`/titles?${new URLSearchParams(params).toString()}`, 'GET'),
+  titleStats: () => call<AdminTitleStats>('/titles/stats', 'GET'),
+  listLineChecks: (params: Record<string, string> = {}) => call<{ checks: AdminLineCheck[]; cleanLineCounts: Record<string, number>; updatedAt: number }>(`/cleanliness/checks?${new URLSearchParams(params).toString()}`, 'GET'),
+  recordLineCheck: (payload: { titleId?: string; titleName?: string; lineId: string; sourceId?: string; sourceName?: string; checkpoint: 'start' | 'mid' | 'end'; result: 'clean' | 'dirty'; timeSec?: number; note?: string }) =>
+    call<{ id: number; lineId: string; titleId: string; state: string; clean_line_count: number }>('/cleanliness/check', 'POST', payload),
+  listTickets: (status = 'open') => call<{ tickets: AdminTicket[]; openCount: number }>(`/tickets?status=${status}`, 'GET'),
+  resolveTicket: (id: number, action: string) => call<{ id: number; status: string; action: string }>(`/tickets/${id}/resolve`, 'POST', { action }),
+  seedTitles: () => call<{ total: number; inserted: number; updated: number; unmatched: number }>('/titles/seed', 'POST', {}),
+  updateTitle: (id: string, payload: Partial<Record<string, unknown>>) => call<AdminTitle>(`/titles/${id}`, 'PUT', payload),
   insights: (days = 7) => call<AdminInsights>(`/insights?days=${days}`, 'GET'),
   listSources: () => call<{ sources: AdminSource[] }>('/sources', 'GET'),
   addSource: (payload: { name: string; api: string; id?: string }) => call<AdminSource>('/sources', 'POST', payload),
-  updateSource: (id: string, payload: Partial<{ name: string; api: string; enabled: number; sort: number }>) =>
+  updateSource: (id: string, payload: Partial<{ name: string; api: string; enabled: number; sort: number; is_adult: number; cleanliness: string; cleanliness_note: string }>) =>
     call<AdminSource>(`/sources/${id}`, 'PUT', payload),
+  listDuplicates: () => call<{ groups: SourceDuplicateGroup[] }>('/sources/duplicates', 'GET'),
+  mergeSources: (primaryId: string, mergedIds: string[]) => call<{ primary: string; merged: string[] }>('/sources/merge', 'POST', { primaryId, mergedIds }),
   deleteSource: (id: string) => call<{ deleted: string }>(`/sources/${id}`, 'DELETE'),
   testSource: (payload: { id?: string; api?: string; name?: string }) => call<SourceTestResult>('/sources/test', 'POST', payload),
   testAllSources: () => call<ProbeAllResult>('/sources/test-all', 'POST', {}),

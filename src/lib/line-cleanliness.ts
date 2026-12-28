@@ -1,22 +1,30 @@
 /**
- * 片源站干净度名单（P0-1）。
+ * 片源线路干净度（A 批）。
+ *
+ * 关键口径：前台「已验证干净」只能来自后台线路级抽检（cleanLines），
+ * 不再信任源站级白名单，也不使用任何内置 verified 默认值。
+ * unknown 线路照样可播、可默认推荐（排序在 clean 之后），绝不会因为没抽检就把线路藏光。
  *
  * 两层来源：
- * 1) 服务端运行时配置 `cms_dirty_sources`（后台可增删，不用改代码）；
- * 2) 本机用户点「有水印」后记下的源站（localStorage）。
- * 行级水印标记继续由 line-probe 维护；这里只负责「源站 → 已知脏站」，
- * 这样同站的新线路第一次出现时也能自动排到干净线之后，不用等用户再踩一次坑。
+ * 1) 服务端 /api/cms/cleanliness：cleanLines / dirtyLines / blockedLines + 已知脏源 tokens；
+ * 2) 本机用户点「有水印」后记下的源站（localStorage），只做补充降权。
  */
 
-const REMOTE_KEY = 'only-us-dirty-sources-v1'
+const REMOTE_KEY = 'only-us-dirty-sources-v3'
+const CLEAN_LINES_KEY = 'only-us-clean-lines-v1'
+const DIRTY_LINES_KEY = 'only-us-dirty-lines-v1'
+const BLOCKED_LINES_KEY = 'only-us-blocked-lines-v2'
 const LOCAL_KEY = 'only-us-dirty-sources-local-v1'
-const FETCH_AT_KEY = 'only-us-dirty-sources-fetched-at'
-const DEFAULT_TOKENS = ['smxk5u7xq9gpl', '艾旦资源站']
+const FETCH_AT_KEY = 'only-us-cleanliness-fetched-at-v3'
+const DEFAULT_TOKENS = ['smxk5u7xq9gpl', '艾旦资源站', 'smx70m6s64qei', '豪华资源', 'smxk5u7xqz4m2', '豪华资源站']
 const REFRESH_TTL = 60 * 1000
 
 type LocalMark = { name?: string; at: number }
 
 let remoteTokens: string[] | null = null
+let remoteCleanLines: string[] = []
+let remoteDirtyLines: string[] = []
+let remoteBlockedLines: string[] = []
 let localMarks: Record<string, LocalMark> = {}
 let fetchedAt = 0
 let loaded = false
@@ -48,7 +56,7 @@ export function parseDirtyTokens(raw: string): string[] {
         .map(item => item.trim())
         .filter(item => item.length > 0 && item.length <= 80),
     ),
-  ].slice(0, 40)
+  ].slice(0, 80)
 }
 
 export function sourceKeyOfLineId(lineId: string): string {
@@ -68,6 +76,19 @@ function load(): void {
       const parsed = JSON.parse(rawRemote) as unknown
       if (Array.isArray(parsed)) remoteTokens = parsed.filter((item): item is string => typeof item === 'string')
     }
+    const readList = (key: string) => {
+      const raw = storage.getItem(key)
+      if (!raw) return []
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+      } catch {
+        return []
+      }
+    }
+    remoteCleanLines = readList(CLEAN_LINES_KEY)
+    remoteDirtyLines = readList(DIRTY_LINES_KEY)
+    remoteBlockedLines = readList(BLOCKED_LINES_KEY)
     const rawLocal = storage.getItem(LOCAL_KEY)
     if (rawLocal) {
       const parsed = JSON.parse(rawLocal) as unknown
@@ -78,18 +99,28 @@ function load(): void {
     fetchedAt = Number(storage.getItem(FETCH_AT_KEY)) || 0
   } catch {
     remoteTokens = null
+    remoteCleanLines = []
+    remoteDirtyLines = []
+    remoteBlockedLines = []
     localMarks = {}
     fetchedAt = 0
   }
 }
 
-function saveRemote(tokens: string[]): void {
+function saveRemote(tokens: string[], cleanLines: string[], dirtyLines: string[], blockedLines: string[]): void {
   remoteTokens = [...new Set(tokens)]
+  remoteCleanLines = [...new Set(cleanLines)].filter(id => !remoteBlockedLines.includes(id))
+  remoteDirtyLines = [...new Set(dirtyLines)]
+  remoteBlockedLines = [...new Set(blockedLines)]
+  remoteCleanLines = [...new Set(cleanLines)].filter(id => !remoteBlockedLines.includes(id) && !remoteDirtyLines.includes(id))
   fetchedAt = Date.now()
   const storage = safeStorage()
   if (!storage) return
   try {
     storage.setItem(REMOTE_KEY, JSON.stringify(remoteTokens))
+    storage.setItem(CLEAN_LINES_KEY, JSON.stringify(remoteCleanLines))
+    storage.setItem(DIRTY_LINES_KEY, JSON.stringify(remoteDirtyLines))
+    storage.setItem(BLOCKED_LINES_KEY, JSON.stringify(remoteBlockedLines))
     storage.setItem(FETCH_AT_KEY, String(fetchedAt))
   } catch {
     // 隐私模式/配额满：仅保留内存态
@@ -114,14 +145,10 @@ export function registerLineSource(lineId: string, sourceName?: string): void {
   if (sourceId) sourceIdNames.set(sourceId, sourceName)
 }
 
-function matchesTokens(sourceId: string, sourceName?: string): boolean {
-  load()
-  const tokenList = remoteTokens ?? DEFAULT_TOKENS
-  if (tokenList.length === 0 && Object.keys(localMarks).length === 0) return false
+function matchesTokenList(tokens: string[], sourceId: string, sourceName?: string): boolean {
   const normalizedId = sourceId.trim().toLowerCase()
   const normalizedName = sourceName ? normalizeSourceName(sourceName) : ''
-  const allTokens = [...tokenList, ...Object.keys(localMarks), ...Object.values(localMarks).map(item => item.name ?? '')]
-  for (const token of allTokens) {
+  for (const token of tokens) {
     if (!token) continue
     const normalizedToken = token.trim().toLowerCase()
     if (normalizedToken && normalizedId && normalizedToken === normalizedId) return true
@@ -131,17 +158,58 @@ function matchesTokens(sourceId: string, sourceName?: string): boolean {
   return false
 }
 
+function matchesDirty(sourceId: string, sourceName?: string): boolean {
+  load()
+  const tokenList = [...(remoteTokens ?? DEFAULT_TOKENS), ...Object.keys(localMarks), ...Object.values(localMarks).map(item => item.name ?? '')]
+  return matchesTokenList(tokenList, sourceId, sourceName)
+}
+
+export type LineCleanliness = 'clean' | 'unknown' | 'dirty'
+
+export function isLineBlocked(lineId: string): boolean {
+  if (!lineId) return false
+  load()
+  return remoteBlockedLines.includes(lineId)
+}
+
 export function isSourceDirty(sourceId: string, sourceName?: string): boolean {
   if (!sourceId && !sourceName) return false
   const name = sourceName || (sourceId ? sourceIdNames.get(sourceId) : undefined)
-  return matchesTokens(sourceId, name)
+  return matchesDirty(sourceId, name)
+}
+
+/** 兼容旧调用名：源站级 clean 不再产生任何 clean 结论。 */
+export function isSourceVerifiedClean(): boolean {
+  return false
 }
 
 export function isLineDirty(lineId: string, sourceName?: string): boolean {
   if (!lineId) return false
+  load()
+  if (remoteBlockedLines.includes(lineId) || remoteDirtyLines.includes(lineId)) return true
   const sourceId = sourceKeyOfLineId(lineId)
   const name = sourceName || lineSourceNames.get(lineId) || sourceIdNames.get(sourceId)
   return isSourceDirty(sourceId, name)
+}
+
+/** 只有后台线路级抽检全部通过（三点 clean）才返回 true。 */
+export function isLineVerifiedClean(lineId: string): boolean {
+  if (!lineId) return false
+  load()
+  if (isLineDirty(lineId)) return false
+  return remoteCleanLines.includes(lineId)
+}
+
+/** 三态：dirty（已知脏/屏蔽）/ clean（后台三点抽检 clean）/ unknown（未实测，禁止标干净）。 */
+export function lineCleanlinessOf(lineId: string, sourceName?: string): LineCleanliness {
+  if (isLineDirty(lineId, sourceName)) return 'dirty'
+  if (isLineVerifiedClean(lineId)) return 'clean'
+  return 'unknown'
+}
+
+export function lineCleanlinessLabel(lineId: string, sourceName?: string): string {
+  const state = lineCleanlinessOf(lineId, sourceName)
+  return state === 'clean' ? '已验证·画面干净' : state === 'dirty' ? '可能有推广水印' : '未抽检'
 }
 
 /** 用户点「有水印」：把该站记进本机低干净度名单，后续同站线路也按脏线排序。 */
@@ -168,7 +236,7 @@ export function unmarkLocalDirtySource(lineId: string): void {
   saveLocal()
 }
 
-/** 拉服务端名单（60 秒节流）；失败保留上次缓存或内置默认，不阻塞页面。 */
+/** 拉服务端线路级干净度（60 秒节流）；失败保留上次缓存或内置脏源默认，不阻塞页面。 */
 export async function refreshLineCleanliness(force = false): Promise<void> {
   load()
   if (typeof fetch !== 'function') return
@@ -178,9 +246,19 @@ export async function refreshLineCleanliness(force = false): Promise<void> {
     try {
       const response = await fetch('/api/cms/cleanliness', { headers: { accept: 'application/json' } })
       if (!response.ok) return
-      const body = (await response.json()) as { sources?: unknown }
+      const body = (await response.json()) as {
+        sources?: unknown
+        verifiedClean?: unknown
+        cleanLines?: unknown
+        dirtyLines?: unknown
+        blockedLines?: unknown
+      }
       if (Array.isArray(body?.sources)) {
-        saveRemote(body.sources.filter((item): item is string => typeof item === 'string'))
+        const sources = body.sources.filter((item): item is string => typeof item === 'string')
+        const cleanLines = Array.isArray(body.cleanLines) ? body.cleanLines.filter((item): item is string => typeof item === 'string') : []
+        const dirtyLines = Array.isArray(body.dirtyLines) ? body.dirtyLines.filter((item): item is string => typeof item === 'string') : []
+        const blockedLines = Array.isArray(body.blockedLines) ? body.blockedLines.filter((item): item is string => typeof item === 'string') : []
+        saveRemote(sources, cleanLines, dirtyLines, blockedLines)
       }
     } catch {
       // 环境问题不影响本地兜底
@@ -195,6 +273,9 @@ export async function refreshLineCleanliness(force = false): Promise<void> {
 export function resetLineCleanlinessForTest(): void {
   loaded = false
   remoteTokens = null
+  remoteCleanLines = []
+  remoteDirtyLines = []
+  remoteBlockedLines = []
   localMarks = {}
   fetchedAt = 0
   lineSourceNames.clear()

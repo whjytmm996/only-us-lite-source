@@ -10,7 +10,8 @@ import {
   handleCloudLibraryRequest,
   type CloudEnv,
 } from '../lib/cloud-library'
-import { AdminError, assertAdmin, handleAdmin, loadConfigCached, type AdminEnv } from '../lib/admin'
+import { AdminError, assertAdmin, handleAdmin, loadConfigCached, loadSourceCleanliness, type AdminEnv } from '../lib/admin'
+import { createFeedbackTicket, FeedbackError } from '../lib/feedback'
 import {
   cleanupRateLimit,
   clientIp,
@@ -350,7 +351,8 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
     const isLibraryItem = /^\/library\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(path)
     const isAdmin = path === '/admin' || path.startsWith('/admin/')
     const isPlaybackReport = path === '/playback/report'
-    if (method !== 'GET' && method !== 'HEAD' && !isRoom && !isLibraryRoot && !isLibraryItem && !isAdmin && !isPlaybackReport) {
+    const isFeedback = path === '/feedback'
+    if (method !== 'GET' && method !== 'HEAD' && !isRoom && !isLibraryRoot && !isLibraryItem && !isAdmin && !isPlaybackReport && !isFeedback) {
       return json({ error: '只支持 GET / HEAD / POST / PUT', code: 'method_not_allowed' }, { status: 405 })
     }
 
@@ -383,7 +385,7 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
       const verdict = await rateLimit(ctx.env, ip, 'admin', 60)
       if (!verdict.allowed) return json({ error: '尝试过于频繁，请稍后再试', code: 'rate_limited' }, { status: 429 })
       try {
-        assertAdmin(ctx.request, ctx.env)
+        await assertAdmin(ctx.request, ctx.env)
         const result = await handleAdmin(ctx.request, ctx.env, path)
         if (method !== 'GET' && method !== 'HEAD') {
           ctx.waitUntil(logSecurityEvent(ctx.env, { kind: 'admin_action', request: ctx.request, detail: `${method} ${path}` }))
@@ -461,19 +463,24 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
       }
     }
 
+    if (path === '/feedback' && method === 'POST') {
+      try {
+        return json(await createFeedbackTicket(ctx.request, ctx.env))
+      } catch (error) {
+        if (error instanceof FeedbackError) return json({ error: error.message, code: error.code }, { status: error.status })
+        throw error
+      }
+    }
+
     // 片源站干净度名单：后台可配置，前端在详情/房间加载时拉取；只暴露源站标识/名称，不含密钥。
     if (path === '/cms/cleanliness') {
-      const sources = (cfg.cms_dirty_sources ?? '')
-        .split(/[\n,，、;；]+/)
-        .map(item => item.trim())
-        .filter(item => item.length > 0 && item.length <= 80)
-        .slice(0, 40)
-      return json({ sources, updatedAt: Date.now() }, { headers: { 'cache-control': 'public, max-age=60' } })
+      const cleanliness = await loadSourceCleanliness(ctx.env)
+      return json(cleanliness, { headers: { 'cache-control': 'no-store' } })
     }
 
     if (path === '/cms/home') {
       const cacheUrl = new URL(url)
-      cacheUrl.searchParams.set('v', '2')
+      cacheUrl.searchParams.set('v', '5')
       const fresh = url.searchParams.get('fresh') === '1'
       cacheUrl.searchParams.delete('fresh')
       return await cachedCmsSearch(ctx, cacheUrl, () => browseCmsHome(ctx.env), fresh)

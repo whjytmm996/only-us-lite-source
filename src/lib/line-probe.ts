@@ -10,7 +10,9 @@
  * 为什么不在服务端测：线路是用户本机直连源站，服务端测出来的是 Cloudflare 边缘到源站，
  * 和用户真实路由不是一回事。站内签名代理只是透传，直连不通时才会用到。
  */
-import { isLineDirty, markLocalDirtySource, sourceKeyOfLineId, unmarkLocalDirtySource } from './line-cleanliness'
+import { isLineDirty, isLineVerifiedClean, markLocalDirtySource, sourceKeyOfLineId, unmarkLocalDirtySource } from './line-cleanliness'
+
+const VERSION_MISMATCH_KEY = 'only-us-line-version-mismatch-v1'
 
 export type LinePath = 'direct' | 'proxy'
 export type LineFailReason = 'timeout' | 'blocked' | 'cors' | 'network' | 'empty'
@@ -493,7 +495,7 @@ export function isLineLocked(lineId: string): boolean {
   return lineLockOf(lineId) !== null
 }
 
-/** 测速结果写账本：成功清零 fail、按速度累计 slow；失败累计 fail，连续两次锁线。 */
+/** 测速结果只作排序参考：失败累计 fail，但绝不在预检阶段锁线或禁用播放，真正播不了交给播放器兜底。 */
 export function noteLineResult(lineId: string, speed: LineSpeed): void {
   if (!lineId) return
   const map = readHealth()
@@ -519,7 +521,6 @@ export function noteLineResult(lineId: string, speed: LineSpeed): void {
       at: Date.now(),
       lastReason: failureLabel(speed),
     }
-    if (fail >= BAD_AFTER) lockLine(lineId, `连续 ${fail} 次测速失败`)
   }
   writeHealth(map)
 }
@@ -663,12 +664,15 @@ export function setLineWatermarked(lineId: string, marked: boolean, sourceName?:
  * 没有账本记录的线给 0 分（未知），排在已证明能放的线之后、明显坏线之前。
  */
 export function linePreferenceScore(lineId: string): number {
+  // 排序权重：干净度 > 可播 > 速度。已验证干净站整体压在未抽检站之上；
+  // 未抽检站即使很快也不冒充干净，只按本机真实账本排在同级里。
   if (isLineWatermarked(lineId)) return -5000
   if (isLineLocked(lineId)) return -10000
+  const cleanlinessBase = (isLineVerifiedClean(lineId) ? 2000 : 0) - (isLineVersionMismatch(lineId) ? 150 : 0)
   const health = lineHealthOf(lineId)
-  if (!health) return 0
-  if (isLineBad(lineId)) return -1000 - health.fail * 100 - health.slow * 50
-  let score = 100
+  if (!health) return cleanlinessBase
+  if (isLineBad(lineId)) return cleanlinessBase - 1000 - health.fail * 100 - health.slow * 50
+  let score = cleanlinessBase + 100
   if ((health.ok ?? 0) > 0) {
     score += 400 + Math.min(health.ok ?? 0, 6) * 15 - Math.min(Math.max(health.ms ?? 3000, 0), 10000) / 20
   }
@@ -711,4 +715,28 @@ export function lineLedger(): Array<{
       health: health[id] ?? null,
       lock: lineLockOf(id),
     }))
+}
+
+function versionMismatchSet(): string[] {
+  const storage = (() => { try { return window.localStorage } catch { return null } })()
+  if (!storage) return []
+  try {
+    const parsed = JSON.parse(storage.getItem(VERSION_MISMATCH_KEY) ?? '[]') as unknown
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/** 记录“版本不同”的线路（时长与主版本差 >5 秒），排序时轻度降权，避免每次默认又踩回不一致版本。 */
+export function markLineVersionMismatch(lineId: string): void {
+  if (!lineId) return
+  const storage = (() => { try { return window.localStorage } catch { return null } })()
+  if (!storage) return
+  const next = [...new Set([...versionMismatchSet(), lineId])].slice(-40)
+  try { storage.setItem(VERSION_MISMATCH_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+}
+
+export function isLineVersionMismatch(lineId: string): boolean {
+  return versionMismatchSet().includes(lineId)
 }

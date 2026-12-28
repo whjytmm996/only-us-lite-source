@@ -19,6 +19,7 @@ import {
   sourceRouteOf,
 } from '../lib/line-probe'
 import { reportPlaybackEvent } from '../lib/playback-report'
+import { lineCleanlinessOf } from '../lib/line-cleanliness'
 import type { FilmSource } from '../lib/library'
 import type { ReactionKind, ReactionPayload, RoomState, SyncEvent } from '../lib/types'
 import type { PartnerView } from '../lib/use-room'
@@ -158,6 +159,15 @@ type PlayerProps = {
   onNextEpisode?: () => void
   /** 本机连不上刚切过去的线路时，让上层把房间也切到备用源，别让两端各看各的。 */
   onSourceFallback?: (source: FilmSource) => void
+  /** 双人房里非房主端：失败只上报房间，不自己偷偷换线，等房主统一决策。 */
+  deferLineFailover?: boolean
+  onLineFailure?: (reason: string, sourceId?: string) => void
+  /** 当前干净线失败、只剩未抽检/脏线时，不静默换线：交给上层让房主选“等干净线恢复 / 切未抽检线”。 */
+  onCleanFallbackChoice?: (from: FilmSource, next: FilmSource) => void
+  /** 房主已记住的换线偏好：fast 允许直接切；clean/空 需要先问。 */
+  cleanFailoverPref?: 'clean' | 'fast' | ''
+  /** 所有线路都试完仍失败：上层展示兜底推荐与返回选片。 */
+  onAllSourcesFailed?: (reason: string) => void
   sources?: FilmSource[]
   partnerReaction?: ReactionPayload | null
   partnerBuffering?: boolean
@@ -482,6 +492,11 @@ export function Player({
   nextEpisodeAuto = false,
   onNextEpisode,
   onSourceFallback,
+  deferLineFailover = false,
+  onLineFailure,
+  onCleanFallbackChoice,
+  cleanFailoverPref = '',
+  onAllSourcesFailed,
   sources = [],
   partnerReaction = null,
   partnerBuffering = false,
@@ -624,6 +639,8 @@ export function Player({
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
   const [failoverNotice, setFailoverNotice] = useState('')
   const [swapNote, setSwapNote] = useState<{ filmId: string; text: string } | null>(null)
+  const [remoteSeekNotice, setRemoteSeekNotice] = useState('')
+  const remoteSeekTimerRef = useRef<number | null>(null)
   const lineName = (source: FilmSource) => source.name.split(' · ')[0]?.trim() || source.name
   const describeSwap = (from: FilmSource, to: FilmSource) => {
     const list = sourcesRef.current
@@ -659,12 +676,32 @@ export function Player({
   const [autoNextLeft, setAutoNextLeft] = useState(0)
   const onNextEpisodeRef = useRef(onNextEpisode)
   const onSourceFallbackRef = useRef(onSourceFallback)
+  const deferLineFailoverRef = useRef(deferLineFailover)
+  const onLineFailureRef = useRef(onLineFailure)
+  const onCleanFallbackChoiceRef = useRef(onCleanFallbackChoice)
+  const cleanFailoverPrefRef = useRef(cleanFailoverPref)
+  const onAllSourcesFailedRef = useRef(onAllSourcesFailed)
   useEffect(() => {
     onNextEpisodeRef.current = onNextEpisode
   }, [onNextEpisode])
   useEffect(() => {
     onSourceFallbackRef.current = onSourceFallback
   }, [onSourceFallback])
+  useEffect(() => {
+    deferLineFailoverRef.current = deferLineFailover
+  }, [deferLineFailover])
+  useEffect(() => {
+    onLineFailureRef.current = onLineFailure
+  }, [onLineFailure])
+  useEffect(() => {
+    onCleanFallbackChoiceRef.current = onCleanFallbackChoice
+  }, [onCleanFallbackChoice])
+  useEffect(() => {
+    cleanFailoverPrefRef.current = cleanFailoverPref
+  }, [cleanFailoverPref])
+  useEffect(() => {
+    onAllSourcesFailedRef.current = onAllSourcesFailed
+  }, [onAllSourcesFailed])
   // 播完 5 秒自动下一集：只给房主看倒计时，加入者跟着房间状态走。
   useEffect(() => {
     if (!episodeEnded || !nextEpisodeLabel || !nextEpisodeAuto || !onNextEpisodeRef.current) {
@@ -1062,6 +1099,15 @@ export function Player({
     return true
   }
 
+  /** 当前是抽检干净线、候选却不是干净线时，必须让房主选，禁止静默跳到未抽检/脏线。 */
+  const shouldAskCleanFallback = (from: FilmSource, next: FilmSource): boolean => {
+    if (cleanFailoverPrefRef.current === 'fast') return false
+    const fromLine = cmsLineIdOf(from.id)
+    const nextLine = cmsLineIdOf(next.id)
+    if (!fromLine || !nextLine) return false
+    return lineCleanlinessOf(fromLine) === 'clean' && lineCleanlinessOf(nextLine) !== 'clean'
+  }
+
   const failover = (source: FilmSource, diagnostic: Diagnostic) => {
     if (failureDoneRef.current) return
     failureDoneRef.current = true
@@ -1073,10 +1119,26 @@ export function Player({
     })
     recordAttemptFailure(source, diagnostic.reason, diagnostic.httpStatus)
 
+    // P0-4：双人房非房主端不自行换线，失败先上报房间，由房主统一决定；否则两端各换各的必然分叉。
+    if (deferLineFailoverRef.current && onLineFailureRef.current) {
+      onLineFailureRef.current(diagnostic.reason || '线路加载失败', source.id)
+      setSourcePhase('loading')
+      setSwapNote({ filmId: state.filmId, text: '已上报房间，等待两边一起换线…' })
+      showFailoverNotice('这条线路在你这台设备没加载成功，正在等房间统一换线', 7000)
+      return
+    }
+
     const video = videoRef.current
     const list = sourcesRef.current
     // 试过的线路排后面；预算用完就彻底停手，绝不无限轮询。起播探活成功的线优先。
     const next = pickFallbackSource(source, list, triedSourceIdsRef.current, warmVerifiedRef.current)
+    if (next && shouldAskCleanFallback(source, next)) {
+      setSourcePhase('ready')
+      setSwapNote({ filmId: state.filmId, text: '干净线路暂时没恢复：等它恢复，或切到未抽检线路' })
+      showFailoverNotice('这条干净线路暂时没恢复，已停下等你选择：等它恢复，或切到未抽检线路', 9000)
+      onCleanFallbackChoiceRef.current?.(source, next)
+      return
+    }
     const resumeTime = pendingTimeRef.current ?? (video?.currentTime ?? state.time)
     const shouldPlay = pendingPlayRef.current || Boolean(video && !video.paused)
 
@@ -1105,6 +1167,7 @@ export function Player({
     // 走到这里只有两种可能：只剩一条线，或者自动换线预算已经烧完。
     // 后者必须给出人话和出口——继续一条条跳只会让界面永远在「正在切换」。
     const exhausted = Boolean(next)
+    onAllSourcesFailedRef.current?.(exhausted ? '所有线路都没加载成功' : '线路加载失败')
     setNeedsGesture(false)
     setPlaying(false)
     setBuffering(false)
@@ -2076,6 +2139,12 @@ export function Player({
       return
     }
 
+    if (state.event === 'seek') {
+      setRemoteSeekNotice(`TA 拖到了 ${formatTime(target)}`)
+      if (remoteSeekTimerRef.current !== null) window.clearTimeout(remoteSeekTimerRef.current)
+      remoteSeekTimerRef.current = window.setTimeout(() => setRemoteSeekNotice(''), 3200)
+    }
+
     if (state.event === 'pause') {
       video.pause()
       if (Math.abs(video.currentTime - state.time) > 0.4) video.currentTime = state.time
@@ -2395,11 +2464,26 @@ export function Player({
           setLoadError('这些线路暂时连不上。换手机流量或换个网络再试。')
           return
         }
+        if (deferLineFailoverRef.current && onLineFailureRef.current && cur) {
+          autoSwappedLinesRef.current.add(swapKey)
+          onLineFailureRef.current('8 秒未出首帧', cur.id)
+          setSwapNote({ filmId: liveStateRef.current.filmId, text: '已上报房间，等待两边一起换线…' })
+          showFailoverNotice('这条线路有点慢，正在等房间统一换线', 7000)
+          return
+        }
         autoSwappedLinesRef.current.add(swapKey)
         setSourcingSeconds(0)
         const swap = onSwapSourceRef.current
         if (swap) {
           const warmFallback = pickFallbackSource(cur, sourcesRef.current, triedSourceIdsRef.current, warmVerifiedRef.current)
+          if (warmFallback && shouldAskCleanFallback(cur, warmFallback)) {
+            window.clearTimeout(longTimer)
+            setSourcePhase('ready')
+            setSwapNote({ filmId: liveStateRef.current.filmId, text: '干净线路有点慢：等它恢复，或切到未抽检线路' })
+            showFailoverNotice('这条干净线路有点慢，已停下等你选择：等它恢复，或切到未抽检线路', 9000)
+            onCleanFallbackChoiceRef.current?.(cur, warmFallback)
+            return
+          }
           const warmId = warmFallback && warmVerifiedRef.current.has(warmFallback.id) ? warmFallback.id : undefined
           window.clearTimeout(longTimer)
           setSourcePhase('loading')
@@ -3201,6 +3285,10 @@ export function Player({
 
       {(failoverNotice || castNotice) && !isEmpty && (
         <div className="player-toast">{castNotice || failoverNotice}</div>
+      )}
+
+      {remoteSeekNotice && !solo && !isEmpty && !loadError && (
+        <div className="player-toast player-seek-toast" role="status">{remoteSeekNotice}</div>
       )}
 
       {stallTip && !isEmpty && !loadError && onSwapSource && (

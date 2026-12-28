@@ -58,6 +58,12 @@ export type CatalogFilm = {
   isAdult?: boolean
   /** 由本机片库匹配出来的可播源，只在前端计算，不进入 API 响应。 */
   localSources?: PlaybackSource[]
+  /** 采集站可播条目的分类与元数据来源（前端首页/分类用）。 */
+  category?: '电影' | '剧集' | '综艺' | '动漫'
+  moods?: string[]
+  voteSource?: 'tmdb' | 'cms' | 'none'
+  posterHd?: boolean
+  lineCount?: number
 }
 
 export type CatalogDetail = CatalogFilm & {

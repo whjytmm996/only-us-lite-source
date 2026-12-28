@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
 import { DiagnosticsPanel } from './DiagnosticsPanel'
+import { AdminTitlesPanel } from './AdminTitlesPanel'
+import { AdminTicketsPanel } from './AdminTicketsPanel'
 import { APP_VERSION } from '../version'
 import { lineLedger, unlockLine } from '../lib/line-probe'
 import {
@@ -9,6 +11,7 @@ import {
   getAdminToken,
   setAdminToken,
   type AdminInsights,
+  type AdminLineCheck,
   type AdminOverview,
   type AdminRoom,
   type AdminSource,
@@ -19,13 +22,14 @@ import {
   type PlaybackStats,
   type ProbeLogRow,
   type ProbeStatRow,
+  type SourceDuplicateGroup,
   type SecurityEvent,
   type SourceTestResult,
   type VisitRow,
   type WhoAmI,
 } from '../lib/admin-client'
 
-type Tab = 'sources' | 'lines' | 'rooms' | 'release' | 'audit' | 'security' | 'access' | 'overview' | 'diagnostics'
+type Tab = 'sources' | 'lines' | 'rooms' | 'release' | 'audit' | 'security' | 'access' | 'overview' | 'titles' | 'tickets' | 'diagnostics'
 type TestState = SourceTestResult | 'loading'
 
 function isRecordWithItems(value: unknown): value is { items: unknown[] } {
@@ -57,6 +61,8 @@ function fmtClock(sec: number): string {
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'overview', label: '总览' },
+  { id: 'titles', label: '片目库' },
+  { id: 'tickets', label: '反馈工单' },
   { id: 'rooms', label: '房间' },
   { id: 'sources', label: '片源' },
   { id: 'lines', label: '线路' },
@@ -234,7 +240,8 @@ export function AdminPanel() {
   const [editing, setEditing] = useState<AdminSource | null>(null)
   const [message, setMessage] = useState('')
   const [maxLen, setMaxLen] = useState('40')
-  const [dirtySources, setDirtySources] = useState('')
+  const [duplicates, setDuplicates] = useState<SourceDuplicateGroup[]>([])
+  const [dupLoading, setDupLoading] = useState(false)
   const [blocked, setBlocked] = useState<BlockRow[]>([])
   const [visits, setVisits] = useState<VisitRow[]>([])
   const [visitsLoading, setVisitsLoading] = useState(false)
@@ -249,6 +256,17 @@ export function AdminPanel() {
   const [roomsLoading, setRoomsLoading] = useState(false)
   const [probeLog, setProbeLog] = useState<{ rows: ProbeLogRow[]; stats: ProbeStatRow[] }>({ rows: [], stats: [] })
   const [audit, setAudit] = useState<{ report: AuditReport | null; at: number | null }>({ report: null, at: null })
+  const [lineChecks, setLineChecks] = useState<AdminLineCheck[]>([])
+  const [checkBusy, setCheckBusy] = useState(false)
+  const [checkForm, setCheckForm] = useState<{ titleName: string; lineId: string; sourceName: string; checkpoint: 'start' | 'mid' | 'end'; result: 'clean' | 'dirty'; note: string }>({ titleName: '', lineId: '', sourceName: '', checkpoint: 'start', result: 'clean', note: '' })
+
+  useEffect(() => {
+    const meta = document.createElement('meta')
+    meta.name = 'robots'
+    meta.content = 'noindex, nofollow'
+    document.head.appendChild(meta)
+    return () => { meta.remove() }
+  }, [])
   const [release, setRelease] = useState<ReleaseInfo | null>(null)
   const [quick, setQuick] = useState<Array<{ name: string; ok: boolean; ms: number; note: string }>>([])
   const [quickBusy, setQuickBusy] = useState(false)
@@ -279,6 +297,38 @@ export function AdminPanel() {
       setProbeLog({ rows: [], stats: [] })
     }
   }, [])
+
+  const loadLineChecks = useCallback(async () => {
+    try {
+      const result = await adminApi.listLineChecks({ limit: '40' })
+      setLineChecks(result.checks)
+    } catch {
+      setLineChecks([])
+    }
+  }, [])
+
+  const submitLineCheck = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!checkForm.lineId.trim()) return
+    setCheckBusy(true)
+    setError('')
+    try {
+      const result = await adminApi.recordLineCheck({
+        titleName: checkForm.titleName.trim() || undefined,
+        lineId: checkForm.lineId.trim(),
+        sourceName: checkForm.sourceName.trim() || undefined,
+        checkpoint: checkForm.checkpoint,
+        result: checkForm.result,
+        note: checkForm.note.trim() || undefined,
+      })
+      setNotice(`抽检已记录：${checkForm.lineId} → ${result.state}（该片干净线 ${result.clean_line_count} 条）`)
+      await loadLineChecks()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '记录抽检失败')
+    } finally {
+      setCheckBusy(false)
+    }
+  }
 
   const loadPlayback = useCallback(async () => {
     setPlaybackLoading(true)
@@ -420,7 +470,6 @@ export function AdminPanel() {
     setData(overview)
     setMessage(overview.config.maintenance_message ?? '')
     setMaxLen(overview.config.cms_max_query_len ?? '80')
-    setDirtySources(overview.config.cms_dirty_sources ?? '')
     setRlContent(overview.config.rl_content_per_min ?? '60')
     setRlHls(overview.config.rl_hls_per_min ?? '600')
     setRlRoom(overview.config.rl_room_per_min ?? '120')
@@ -440,6 +489,7 @@ export function AdminPanel() {
     if (tab === 'overview') void loadInsights()
     if (tab === 'rooms') void loadRooms()
     if (tab === 'sources') void loadProbes()
+    if (tab === 'lines') { void loadLineChecks(); void loadPlayback() }
     if (tab === 'release') {
       void loadRelease()
       void loadAudit()
@@ -514,8 +564,20 @@ export function AdminPanel() {
     event.preventDefault()
     if (!editing) return
     const target = editing
+    const previous = data?.sources.find(item => item.id === target.id)
+    const cleanlinessChanged = (target.cleanliness ?? 'unknown') !== (previous?.cleanliness ?? 'unknown')
+    if (cleanlinessChanged && !(target.cleanliness_note ?? '').trim()) {
+      setError('改干净度必须填写备注')
+      return
+    }
     void run(
-      () => adminApi.updateSource(target.id, { name: target.name, api: target.api, sort: target.sort }),
+      () => adminApi.updateSource(target.id, {
+        name: target.name,
+        api: target.api,
+        sort: target.sort,
+        is_adult: target.is_adult ? 1 : 0,
+        ...(cleanlinessChanged ? { cleanliness: target.cleanliness ?? 'unknown', cleanliness_note: target.cleanliness_note ?? '' } : {}),
+      }),
       '已保存',
     ).then(() => setEditing(null))
   }
@@ -524,8 +586,8 @@ export function AdminPanel() {
     void run(() => adminApi.updateSource(source.id, { enabled: source.enabled ? 0 : 1 }), source.enabled ? '已停用' : '已启用')
 
   const remove = (source: AdminSource) => {
-    if (!window.confirm(`删除源站「${source.name}」？停用可恢复，删除不可。`)) return
-    void run(() => adminApi.deleteSource(source.id), '已删除')
+    if (!window.confirm(`停用源站「${source.name}」并标记 blocked？记录会保留，可恢复。`)) return
+    void run(() => adminApi.deleteSource(source.id), '已停用并标记 blocked')
   }
 
   const test = async (source: AdminSource) => {
@@ -687,6 +749,9 @@ export function AdminPanel() {
           <div className="admin-source-title">
             <SourceLight grade={grade} />
             <strong>{source.name}</strong>
+            {source.is_adult === 1 && <em className="admin-priority-tag">成人</em>}
+            <em className="admin-priority-tag">干净度：{({ clean: '已验证干净', unknown: '未抽检', dirty: '已知脏源', blocked: '已屏蔽' } as Record<string, string>)[source.cleanliness ?? 'unknown'] ?? '未抽检'}</em>
+            {source.merged_into_id && <em className="admin-priority-tag">已合并 → {source.merged_into_id}</em>}
             {alive && index === 0 && <em className="admin-priority-tag">优先</em>}
             <code>{source.api}</code>
           </div>
@@ -832,6 +897,9 @@ export function AdminPanel() {
       {error && <div className="admin-error banner">{error}</div>}
       {notice && <div className="admin-notice banner">{notice}</div>}
 
+      {tab === 'titles' && <AdminTitlesPanel />}
+      {tab === 'tickets' && <AdminTicketsPanel />}
+
       {tab === 'sources' && (
         <section className="admin-panel">
           <div className="admin-panel-head">
@@ -889,6 +957,49 @@ export function AdminPanel() {
                   .map((source, index, list) => renderSourceRow(source, index, list.length))}
               </ul>
             </details>
+          )}
+
+          <div className="admin-subhead">
+            <h3>重复片源检查</h3>
+            <button
+              type="button"
+              disabled={busy || dupLoading}
+              onClick={() => {
+                setDupLoading(true)
+                adminApi.listDuplicates().then(result => setDuplicates(result.groups)).catch(() => setDuplicates([])).finally(() => setDupLoading(false))
+              }}
+            >
+              {dupLoading ? '检查中…' : '扫描疑似重复'}
+            </button>
+          </div>
+          {duplicates.length > 0 && (
+            <ul className="admin-sources">
+              {duplicates.map(group => {
+                const [primary, ...rest] = group.sources
+                return (
+                  <li key={group.key}>
+                    <div className="admin-source-main">
+                      <strong>疑似重复（{group.reason}）</strong>
+                      <span className="admin-muted-inline">{group.sources.map(item => `${item.name}[${item.id}]`).join(' · ')}</span>
+                    </div>
+                    {rest.length > 0 && (
+                      <div className="admin-source-actions">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            if (!window.confirm(`把 ${rest.map(item => item.name).join('、')} 合并进 ${primary.name}？旧条目会禁用并保留可回滚。`)) return
+                            void run(() => adminApi.mergeSources(primary.id, rest.map(item => item.id)), '已合并重复源站')
+                          }}
+                        >
+                          以 {primary.name} 为主合并
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
           )}
 
           <div className="admin-subhead">
@@ -985,6 +1096,44 @@ export function AdminPanel() {
                   </td>
                 </tr>
               )}
+            </tbody>
+          </table>
+
+          <div className="admin-subhead">
+            <h3>三点抽检记录</h3>
+            <span>片头 / 中段 / 片尾都 clean 才算「已验证·画面干净」；任一点 dirty 整线降为脏线</span>
+          </div>
+          <form className="admin-add" onSubmit={submitLineCheck}>
+            <input value={checkForm.titleName} onChange={event => setCheckForm(prev => ({ ...prev, titleName: event.target.value }))} placeholder="片名（如 蜡笔小新第二季）" maxLength={120} />
+            <input value={checkForm.lineId} onChange={event => setCheckForm(prev => ({ ...prev, lineId: event.target.value }))} placeholder="lineId（源站id:0:线路）" maxLength={240} />
+            <input value={checkForm.sourceName} onChange={event => setCheckForm(prev => ({ ...prev, sourceName: event.target.value }))} placeholder="源站名（可选）" maxLength={80} />
+            <select value={checkForm.checkpoint} onChange={event => setCheckForm(prev => ({ ...prev, checkpoint: event.target.value as 'start' | 'mid' | 'end' }))}>
+              <option value="start">片头 0-2 分钟</option>
+              <option value="mid">中段</option>
+              <option value="end">片尾</option>
+            </select>
+            <select value={checkForm.result} onChange={event => setCheckForm(prev => ({ ...prev, result: event.target.value as 'clean' | 'dirty' }))}>
+              <option value="clean">无推广/水印</option>
+              <option value="dirty">有推广/水印</option>
+            </select>
+            <input value={checkForm.note} onChange={event => setCheckForm(prev => ({ ...prev, note: event.target.value }))} placeholder="备注（可选）" maxLength={300} />
+            <button type="submit" disabled={checkBusy || !checkForm.lineId.trim()}>{checkBusy ? '记录中…' : '记录抽检'}</button>
+          </form>
+          <table className="admin-table">
+            <thead><tr><th>片名</th><th>线路</th><th>源站</th><th>位置</th><th>结果</th><th>备注</th><th>时间</th></tr></thead>
+            <tbody>
+              {lineChecks.map(row => (
+                <tr key={row.id}>
+                  <td>{row.title_name || row.title_id || '—'}</td>
+                  <td title={row.line_id}>{row.line_id}</td>
+                  <td>{row.source_name || row.source_id || '—'}</td>
+                  <td>{row.checkpoint === 'start' ? '片头' : row.checkpoint === 'mid' ? '中段' : '片尾'}</td>
+                  <td className={row.result === 'clean' ? 'admin-ok' : 'admin-bad'}>{row.result === 'clean' ? '无推广' : '有推广'}</td>
+                  <td>{row.note || '—'}</td>
+                  <td>{new Date(row.checked_at).toLocaleString()}</td>
+                </tr>
+              ))}
+              {lineChecks.length === 0 && <tr><td colSpan={7} className="admin-empty">还没有抽检记录。前台「已验证·画面干净」只会在三点抽检都 clean 后出现。</td></tr>}
             </tbody>
           </table>
 
@@ -1350,17 +1499,8 @@ export function AdminPanel() {
           </div>
 
           <div className="admin-row column">
-            <strong>低干净度片源站</strong>
-            <p>已知带博彩 / 推广水印的采集站，逗号分隔源站 ID 或名称；默认排在干净线路之后，详情页和房间都生效。</p>
-            <div className="admin-inline">
-              <input
-                value={dirtySources}
-                maxLength={200}
-                placeholder="例如 smxk5u7xq9gpl,艾旦资源站"
-                onChange={event => setDirtySources(event.target.value)}
-              />
-              <button type="button" disabled={busy} onClick={() => setConfig('cms_dirty_sources', dirtySources, '已保存低干净度片源站')}>保存</button>
-            </div>
+            <strong>干净度改由片源页结构化维护</strong>
+            <p>旧黑名单/白名单文本框已下线；每条源站在「片源」页单独设置 已验证干净 / 未抽检 / 已知脏源 / 已屏蔽（改干净度必须写备注并记审计）。</p>
           </div>
         </section>
       )}
@@ -1645,6 +1785,16 @@ export function AdminPanel() {
             <label>名称<input value={editing.name} maxLength={40} onChange={event => setEditing(prev => prev && ({ ...prev, name: event.target.value }))} /></label>
             <label>api<input value={editing.api} maxLength={500} onChange={event => setEditing(prev => prev && ({ ...prev, api: event.target.value }))} /></label>
             <label>排序<input type="number" min={0} max={9999} value={editing.sort} onChange={event => setEditing(prev => prev && ({ ...prev, sort: Number(event.target.value) }))} /></label>
+            <label>干净度
+              <select value={editing.cleanliness ?? 'unknown'} onChange={event => setEditing(prev => prev && ({ ...prev, cleanliness: event.target.value }))}>
+                <option value="clean">已验证干净</option>
+                <option value="unknown">未抽检</option>
+                <option value="dirty">已知脏源</option>
+                <option value="blocked">已屏蔽</option>
+              </select>
+            </label>
+            <label>干净度备注（改干净度必填）<input value={editing.cleanliness_note ?? ''} maxLength={200} onChange={event => setEditing(prev => prev && ({ ...prev, cleanliness_note: event.target.value }))} /></label>
+            <label><input type="checkbox" checked={editing.is_adult === 1} onChange={event => setEditing(prev => prev && ({ ...prev, is_adult: event.target.checked ? 1 : 0 }))} /> 成人源（默认不进前台）</label>
             <div className="admin-modal-actions">
               <button type="button" className="admin-ghost" onClick={() => setEditing(null)}>取消</button>
               <button type="submit" disabled={busy}>保存</button>
