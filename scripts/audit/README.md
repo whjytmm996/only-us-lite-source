@@ -61,3 +61,5 @@ node scripts/audit/prod-audit.mjs --deep               # 仅主链路深度：�
 - 生产探测经代理，`open()` 已带 4 次重试抗 `ERR_TUNNEL_CONNECTION_FAILED`；仍失败说明代理挂了，先查环境再怀疑站点。
 
 - 旧契约测试（18+ 默认隐藏、adultFilms 独立分桶）已归档到 `scripts/audit/archive/`，原因与复核到期日见该目录 README；不要再把它们加回日常门禁。
+
+- `scripts/audit/room-host-takeover-audit.mjs`：第 0 批补丁回归（纯决策 + room API expectedVersion CAS + 房主断线 10 秒重连双端浏览器），覆盖 30 秒宽限期、host 在场禁止接管、CAS 409 不覆盖状态、接管审计可查；需先启动本地 `wrangler pages dev` 后以 `BASE=http://127.0.0.1:8788` 运行。

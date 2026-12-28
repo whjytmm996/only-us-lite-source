@@ -91,8 +91,9 @@ printf '%s  %s\n' "$SHA256" "$ASSET" > "$SUMS"
 
 if [ "${ROLLBACK_DRY_RUN:-0}" = "1" ]; then
   echo "[dry-run] 回滚包：$ASSET · SHA256 $SHA256"
-  echo "[dry-run] 内容清单："
-  tar tzf "$ASSET" | sed -n '1,40p'
+  echo "[dry-run] 总条目：$(tar tzf "$ASSET" | wc -l)"
+  echo "[dry-run] 必需路径抽查："
+  tar tzf "$ASSET" | grep -E '/(ROLLBACK\.md|wrangler\.jsonc|dist/build\.json)$|/(functions/api/|db/migrations/)' | head -10
   rm -f "$ASSET" "$SUMS"
   exit 0
 fi
