@@ -80,8 +80,8 @@ try {
   check('host-never-seen-allowed', neverSeen.allowed && neverSeen.reason === 'host-never-seen', JSON.stringify(neverSeen))
   const solo = guestTakeoverDecision({ ...base, solo: true, peerCount: 1 })
   check('solo-allowed', solo.allowed && solo.reason === 'solo', JSON.stringify(solo))
-  const host = guestTakeoverDecision({ ...base, isHost: true })
-  check('host-allowed', host.allowed && host.reason === 'host', JSON.stringify(host))
+  const hostDecision = guestTakeoverDecision({ ...base, isHost: true })
+  check('host-allowed', hostDecision.allowed && hostDecision.reason === 'host', JSON.stringify(hostDecision))
 
   // ---------- B. room API CAS + 审计字段 ----------
   console.log(`\n=== API CAS · BASE=${BASE} ===`)
@@ -153,15 +153,13 @@ try {
   const bHost = `grace-host-${Date.now().toString(36)}`
   const bGuest = `grace-guest-${Date.now().toString(36)}`
   const videoUrl = `${BASE}/__host-grace-test.webm?room=${code}`
+  // 用非 cms 的直链片（与 room-join-sync 同款测试片），避免 hls.js 把 webm 当 m3u8 解析。
   const seedState = {
     ...baseState,
-    filmId: 'cms-host-grace',
+    filmId: 'host-grace-probe',
     url: videoUrl,
-    sourceId: 'grace-src-a',
-    sourceList: [
-      { id: 'grace-src-a', name: '测试线路 A', url: videoUrl },
-      { id: 'grace-src-b', name: '测试线路 B', url: `${videoUrl}&b=1` },
-    ],
+    sourceId: 'host-grace-src',
+    sourceList: undefined,
     by: bHost,
     clock: 200,
     seq: 1,
@@ -227,6 +225,17 @@ try {
 
   let host = await openPage(bHost, true)
   let guest = await openPage(bGuest, false)
+  // 暂停态房间不会主动给 video 设 src；按 k 起播一次，让两端都真正加载测试片后再模拟房主断线。
+  await host.page.locator('.solo-wait-dismiss').first().click({ timeout: 1200 }).catch(() => {})
+  await host.page.keyboard.press('k')
+  await host.page.waitForFunction(() => {
+    const v = document.querySelector('video')
+    return Boolean(v && v.readyState >= 1)
+  }, null, { timeout: 10000 }).catch(() => {})
+  await guest.page.waitForFunction(() => {
+    const v = document.querySelector('video')
+    return Boolean(v && v.readyState >= 1)
+  }, null, { timeout: 10000 }).catch(() => {})
   // 等 guest 真正观察到房主（presence + 本机 sessionStorage 时间戳）
   let observedHost = null
   const observeDeadline = Date.now() + 8000
@@ -254,7 +263,7 @@ try {
     return { hasVideo: Boolean(v), rs: v?.readyState ?? 0 }
   }).catch(() => ({ hasVideo: false, rs: 0 }))
   const guestSeenPersisted = await guest.page.evaluate(c => Number(sessionStorage.getItem(`onlyus.host-last-seen.${c}`) || 0), code).catch(() => 0)
-  check('grace-10s-no-takeover', !during.body.state?.takeover && during.body.state?.sourceId === 'grace-src-a' && guest.roomEvents.every(ev => !ev.takeover), JSON.stringify({ offlineMs: Date.now() - offlineAt, sourceId: during.body.state?.sourceId, takeover: during.body.state?.takeover || null, guestTakeoverPosts: guest.roomEvents.filter(ev => ev.takeover).length, guestSeenPersisted, guestStateDuring }))
+  check('grace-10s-no-takeover', !during.body.state?.takeover && during.body.state?.sourceId === 'host-grace-src' && guest.roomEvents.every(ev => !ev.takeover), JSON.stringify({ offlineMs: Date.now() - offlineAt, sourceId: during.body.state?.sourceId, takeover: during.body.state?.takeover || null, guestTakeoverPosts: guest.roomEvents.filter(ev => ev.takeover).length, guestSeenPersisted, guestStateDuring }))
 
   // 房主 10 秒后重连（同一 clientId + 房主标记）
   const reconnectAt = Date.now()
@@ -270,7 +279,7 @@ try {
     return v ? { rs: v.readyState, paused: v.paused, time: Math.round(v.currentTime * 10) / 10 } : null
   }).catch(() => null)
   const hostAfterReconnect = host.roomEvents
-  check('host-10s-reconnect-aligned', !after.body.state?.takeover && after.body.state?.sourceId === 'grace-src-a' && Boolean(hostVideo && hostVideo.rs >= 1) && Boolean(guestVideo && guestVideo.rs >= 1) && host.pageErrors.length === 0 && guest.pageErrors.length === 0 && guest.roomEvents.every(ev => !ev.takeover) && hostAfterReconnect.every(ev => !ev.takeover), JSON.stringify({ offlineToReconnectMs: reconnectAt - offlineAt, sourceId: after.body.state?.sourceId, takeover: after.body.state?.takeover || null, owner: after.body.owner, hostVideo, guestVideo, hostErrors: host.pageErrors.slice(0, 2), guestErrors: guest.pageErrors.slice(0, 2), guestTakeoverPosts: guest.roomEvents.filter(ev => ev.takeover).length }))
+  check('host-10s-reconnect-aligned', !after.body.state?.takeover && after.body.state?.sourceId === 'host-grace-src' && Boolean(hostVideo && hostVideo.rs >= 1) && Boolean(guestVideo && guestVideo.rs >= 1) && guestStateDuring.rs >= 1 && host.pageErrors.length === 0 && guest.pageErrors.length === 0 && guest.roomEvents.every(ev => !ev.takeover) && hostAfterReconnect.every(ev => !ev.takeover), JSON.stringify({ offlineToReconnectMs: reconnectAt - offlineAt, sourceId: after.body.state?.sourceId, takeover: after.body.state?.takeover || null, owner: after.body.owner, hostVideo, guestVideo, hostErrors: host.pageErrors.slice(0, 2), guestErrors: guest.pageErrors.slice(0, 2), guestTakeoverPosts: guest.roomEvents.filter(ev => ev.takeover).length }))
 
   await host.page.screenshot({ path: `${SHOTS}/${TAG}-host-reconnected.png` }).catch(() => {})
   await guest.page.screenshot({ path: `${SHOTS}/${TAG}-guest-10s.png` }).catch(() => {})
