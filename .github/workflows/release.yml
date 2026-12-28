@@ -2,7 +2,9 @@ name: release
 
 # 唯一自动发布入口：
 # - pull_request：只做构建 + 静态门禁（不部署、不携带任何 Cloudflare / 后台凭据），绝不触碰生产 D1。
-# - push main / 手动触发：构建 + 静态门禁 → Cloudflare Pages 生产部署（最小权限 API Token）→ 300 项生产实测 → 回滚包 Release（只保留最近 3 个）。
+# - push main / 手动触发：单次构建 + 发布前 lint → 保存上一个成功 deployment → Cloudflare Pages 生产部署（最小权限 API Token）
+#   → 300 项生产实测（同一份 dist，build.json 含 distSha256）→ verify 失败自动回滚到上一个成功 deployment（含回滚包降级重部署）
+#   → 显式失败告警；全过后发布完整回滚包 Release（dist + functions + wrangler.jsonc + migrations，只保留最近 3 个）。
 # 生产 D1 只会在 release-production job 中通过生产域名被访问；PR preview 不创建 Pages 预览部署，避免共享 wrangler.jsonc 里的生产 ROOM_DB。
 
 on:
@@ -49,7 +51,7 @@ jobs:
           echo "Preview gate 只在本地构建与静态检查，不部署、不访问生产 D1。"
 
   release-production:
-    name: Build → Deploy → 300 production gates → Rollback release
+    name: Build once → Deploy → 300 production gates → Auto rollback / Rollback release
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment: production
@@ -72,27 +74,50 @@ jobs:
             git status --short
             exit 1
           fi
-      - name: Pre-deploy gate (build + lint)
-        run: |
-          npm run build
-          npm run lint
-      - name: Deploy with production gates
+      - name: Save previous successful production deployment
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/ci-pages-rollback.mjs save --state "$RUNNER_TEMP/only-us-previous-deployment.json"
+      - name: Build once, deploy the same dist, run 300 production gates
+        id: deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
           CHROME_PATH: /usr/bin/google-chrome
+          ONLY_US_DEPLOY_MARKER: ${{ runner.temp }}/only-us-deployed.json
         run: npm run deploy:verify
-      - name: Publish rollback bundle (keep latest 3)
-        if: always()
+      - name: Auto rollback to previous successful deployment on verify failure
+        id: rollback
+        if: failure() && steps.deploy.outcome == 'failure'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          node scripts/ci-pages-rollback.mjs rollback \
+            --state "$RUNNER_TEMP/only-us-previous-deployment.json" \
+            --marker "$RUNNER_TEMP/only-us-deployed.json" \
+            --base https://only-us-lite.pages.dev
+      - name: Explicit release failure alert
+        if: failure()
+        run: |
+          echo "::error title=Only Us release failed::发布或 300 项生产实测失败；若已部署则已触发自动回滚（见 rollback 步骤结果与日志）。请立刻检查 audit-reports artifact、回滚状态和线上 /build.json。"
+          exit 1
+      - name: Publish complete rollback bundle (keep latest 3)
+        if: steps.deploy.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: bash scripts/ci-rollback-release.sh
-      - name: Upload audit reports
+      - name: Upload audit reports and artifact fingerprint
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: audit-reports-${{ github.run_id }}
-          path: ~/audit-reports
+          path: |
+            ~/audit-reports
+            dist/build.json
           if-no-files-found: ignore

@@ -5,6 +5,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { computeDistHash } from './dist-hash.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
@@ -70,9 +71,12 @@ if (!version || version === 'unknown') {
   console.error('[build] dist/version.json 缺失或没有 version 字段，拒绝生成发布指纹。')
   process.exit(1)
 }
+// distSha256 覆盖除 build.json 外的整棵 dist 树（含 _worker.js 与 stamp 后的 sw.js），
+// 部署、生产 /build.json 对齐和回滚包都以它证明“线上就是这一次构建的同一份产物”。
+const distSha256 = computeDistHash(dist)
 writeFileSync(
   join(dist, 'build.json'),
-  `${JSON.stringify({ version, commit, sw: rev, builtAt: new Date().toISOString(), dirty: false }, null, 2)}\n`,
+  `${JSON.stringify({ version, commit, sw: rev, builtAt: new Date().toISOString(), dirty: false, distSha256 }, null, 2)}\n`,
 )
-console.log(`构建指纹 → ${commit.slice(0, 7)} · ${version} · clean`)
+console.log(`构建指纹 → ${commit.slice(0, 7)} · ${version} · clean · distSha256 ${distSha256.slice(0, 12)}…`)
 
