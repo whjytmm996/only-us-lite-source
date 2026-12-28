@@ -66,16 +66,16 @@ export type CmsBrowseResponse = {
   query: string
   sources: CmsSourceStatus[]
   films: CmsBrowseFilm[]
-  /** 18+ 条目单列返回，避免混进普通片源；旧版缓存可能没有这个字段。 */
+  /** 兼容旧结构保留；18+ 已不再分区，正常返回为空数组。 */
   adultFilms?: CmsBrowseFilm[]
 }
 
-/** 首页「今晚可看」：普通与成人条目分开返回；前端默认只渲染 films，成人区需用户主动点开。 */
+/** 首页「今晚可看」：所有采集站最新条目合并返回，18+ 与普通条目都放在 films。 */
 export type CmsHomeResponse = {
   updatedAt: number
   sources: CmsSourceStatus[]
   films: CmsBrowseFilm[]
-  /** 成人条目单列返回，默认不渲染；旧版缓存可能没有这个字段。 */
+  /** 兼容旧结构保留；18+ 已不再分区，正常返回为空数组。 */
   adultFilms?: CmsBrowseFilm[]
 }
 
@@ -165,7 +165,7 @@ export async function browseCms(query: string, signal?: AbortSignal): Promise<Cm
 }
 
 /** 首页可播片单缓存：服务端已缓存 10 分钟，前端再兜一层，刷新页面先秒出上次片单。 */
-const HOME_CACHE_KEY = 'only-us-cms-home-v2'
+const HOME_CACHE_KEY = 'only-us-cms-home-v3'
 const HOME_CACHE_TTL = 10 * 60 * 1000
 let homeMemoryCache: { at: number; value: CmsHomeResponse } | null = null
 
@@ -193,7 +193,7 @@ export function writeCachedCmsHome(value: CmsHomeResponse): void {
   }
 }
 
-/** 首页片单：服务端把所有采集站最新列表合并成有线路的条目并分普通/成人两桶，前端默认只渲染普通桶。 */
+/** 首页片单：服务端把所有采集站最新列表合并成有线路的条目，18+ 与普通条目一起返回。 */
 export async function browseCmsHome(signal?: AbortSignal): Promise<CmsHomeResponse> {
   const value = await requestCms<CmsHomeResponse>(new URLSearchParams(), signal, '/cms/home')
   writeCachedCmsHome(value)

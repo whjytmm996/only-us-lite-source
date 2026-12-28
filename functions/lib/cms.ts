@@ -11,7 +11,6 @@ import type {
 import { createSigner, type HlsEnv, type HlsSigner } from './hls'
 import type { RoomEnv } from './room'
 import cmsSources from './cms-sources.json'
-import curatedFilms from './home-curated.json'
 
 /**
  * 苹果CMS 采集站聚合（Pages Functions 侧）。
@@ -506,149 +505,102 @@ function toBrowseFilm(film: CollectedFilm): CmsBrowseFilm {
 /** 首页搜索用摘要：只保留海报/年份/类型/线路与站点数，不带任何剧集地址或签名，体积只有几 KB。 */
 export async function browseCms(rawQuery: string, env: RoomEnv): Promise<CmsBrowseResponse> {
   const collected = await collectCms(rawQuery, env, true)
-  const normal: CmsBrowseFilm[] = []
-  const adult: CmsBrowseFilm[] = []
-  // 普通区与 18+ 区各自最多 30 部：避免成人源排得靠前时把普通在线片源的名额挤掉。
-  for (const film of collected.films) {
-    const bucket = film.adultOnly || film.adultMeta ? adult : normal
-    if (bucket.length >= MAX_BROWSE_FILMS) continue
-    bucket.push(toBrowseFilm(film))
-  }
-  return { query: collected.query, sources: collected.sources, films: normal, adultFilms: adult }
+  // 18+ 不再单独过滤：普通与成人条目一起按相关度/来源顺序返回，只保留 18+ 标记供界面提示。
+  const films = collected.films.slice(0, MAX_BROWSE_FILMS).map(toBrowseFilm)
+  return { query: collected.query, sources: collected.sources, films, adultFilms: [] }
 }
 
 const HOME_FILM_LIMIT = 60
-const HOME_ADULT_LIMIT = 30
 const HOME_TRAILER_RE = /(预告|花絮|特辑|彩蛋|解说|片段|抢先看|幕后)/
 
 /**
  * 首页片单：所有启用采集站的最新列表各取第一页，合并同名后保留至少一条 .m3u8 线路的条目。
- * 不按 TMDB 热播榜推未上映片：这里每条都来自正在更新的采集站，点进详情就能选源开播。
- * 普通条目进 films，成人条目（成人源或类型/标题命中）单列 adultFilms；
- * 前端默认只渲染 films，用户在页面上主动点开后才渲染 adultFilms。
- */
-type CuratedTmdb = {
-  tmdbId: number
-  tmdbMediaType: 'movie' | 'tv'
-  title?: string
-  poster?: string
-  backdrop?: string
-  overview?: string
-  voteAverage?: number
-  genres?: string[]
-}
-
-type CuratedFilmSummary = {
-  key?: string
-  name: string
-  year?: string
-  type?: string
-  remarks?: string
-  poster?: string
-  lineCount?: number
-  siteCount?: number
-  episodeCount?: number
-  tmdb?: CuratedTmdb
-}
-
-/**
- * 首页精选片单（P0-3 数据层修复）：首页不再用采集站「最新列表」——那里面 99% 是当日综艺
- * 与 AI 漫剧，TMDB 查不到简介/评分/横图。改为内置经典/高分/热门片单（scripts/build-home-curated.mjs
- * 离线确认各站有可播线路，scripts/enrich-home-curated.mjs 离线补齐 TMDB 海报/横图/简介/评分/类型），
- * 运行时零上游请求、毫秒返回；搜索仍走实时全站聚合，不受影响。
- * 成人区从成人标记源实时取，默认隐藏，用户主动点开才展示。
+ * 18+ 不再隐藏/分区，与普通条目一起按更新时间倒序进入首页，保留 isAdult 标记供界面提示。
  */
 export async function browseCmsHome(env: RoomEnv): Promise<CmsHomeResponse> {
   const sources = await loadSources(env)
-  const curated = curatedFilms as CuratedFilmSummary[]
-  const films: CmsBrowseFilm[] = []
-  for (const item of curated) {
-    const tmdb = item.tmdb
-    if (!tmdb?.poster || !tmdb.overview) continue
-    const enrich: CmsEnrichment = {
-      tmdbId: tmdb.tmdbId,
-      tmdbMediaType: tmdb.tmdbMediaType,
-      poster: tmdb.poster,
-      ...(tmdb.backdrop ? { backdrop: tmdb.backdrop } : {}),
-      overview: tmdb.overview,
-      ...(tmdb.voteAverage ? { voteAverage: Math.round(tmdb.voteAverage * 10) / 10 } : {}),
-      genres: tmdb.genres ?? [],
-      title: tmdb.title || item.name,
-    }
-    const pseudo: CollectedFilm = {
-      key: item.key || `${normalizeName(item.name)}|${item.year || ''}`,
-      name: item.name,
-      year: item.year || '',
-      type: item.type || '',
-      remarks: item.remarks || '',
-      poster: item.poster || '',
-      lines: [],
-      adultOnly: false,
-      adultMeta: false,
-      enrich,
-    }
-    const genres = standardGenres(pseudo)
-    const episodes = item.episodeCount || 1
-    const category = categoryOf(pseudo, genres, episodes)
-    films.push({
-      key: `${normalizeName(item.name)}|${item.year || ''}`,
-      name: item.name,
-      year: item.year || '',
-      type: item.type || '',
-      remarks: item.remarks || '',
-      poster: enrich.poster,
-      lineCount: item.lineCount || 1,
-      siteCount: item.siteCount || 1,
-      episodeCount: episodes,
-      genres,
-      ...(category ? { category } : {}),
-      moods: moodsOf(genres),
-      ...(enrich.backdrop ? { backdrop: enrich.backdrop } : {}),
-      overview: enrich.overview,
-      ...(enrich.voteAverage ? { voteAverage: enrich.voteAverage } : {}),
-      voteSource: enrich.voteAverage ? ('tmdb' as const) : ('none' as const),
-      tmdbId: enrich.tmdbId,
-      tmdbMediaType: enrich.tmdbMediaType,
-      posterHd: true,
-    })
-  }
+  const results = await Promise.all(sources.map(source => fetchSource(source, '', SOURCE_TIMEOUT_MS, 1)))
+  const byKey = new Map<string, CollectedFilm & { sites: Set<string>; latest: string }>()
 
-  // 成人区：只拉成人标记源，默认隐藏，用户主动点开后才会渲染。
-  const adultSources = sources.filter(source => sourceIsAdult(source))
-  const adultResults = await Promise.all(adultSources.map(source => fetchSource(source, '', SOURCE_TIMEOUT_MS, 1)))
-  const adultByKey = new Map<string, CollectedFilm & { sites: Set<string>; latest: string }>()
-  for (let index = 0; index < adultResults.length; index += 1) {
-    const source = adultSources[index]
-    for (const vod of adultResults[index].vods) {
+  for (let index = 0; index < results.length; index += 1) {
+    const source = sources[index]
+    const sourceAdult = sourceIsAdult(source)
+    for (const vod of results[index].vods) {
       const name = text(vod.vod_name)
       if (!name || HOME_TRAILER_RE.test(name)) continue
       const lines = parsePlayUrl(source, vod.vod_play_from, vod.vod_play_url)
       if (lines.length === 0) continue
       const year = normalizeYear(text(vod.vod_year))
+      const type = text(vod.type_name)
+      const adultMeta = isAdultMeta(name, type)
       const key = filmKey(name, year)
-      const existing = adultByKey.get(key)
+      const score = Math.max(0, Math.min(10, Number.parseFloat(text(vod.vod_score)) || 0))
+      const latest = text(vod.vod_time)
+      const existing = byKey.get(key)
       if (!existing) {
-        adultByKey.set(key, {
-          key, name, year, type: text(vod.type_name), remarks: text(vod.vod_remarks),
-          poster: text(vod.vod_pic), lines, adultOnly: true, adultMeta: true,
-          score: Math.max(0, Math.min(10, Number.parseFloat(text(vod.vod_score)) || 0)),
-          sites: new Set([source.id]), latest: text(vod.vod_time),
+        byKey.set(key, {
+          key,
+          name,
+          year,
+          type,
+          remarks: text(vod.vod_remarks),
+          poster: text(vod.vod_pic),
+          lines,
+          adultOnly: sourceAdult,
+          adultMeta,
+          score,
+          sites: new Set([source.id]),
+          latest,
         })
-      } else {
-        existing.sites.add(source.id)
-        existing.lines.push(...lines)
+        continue
       }
+      existing.sites.add(source.id)
+      existing.adultOnly = existing.adultOnly && sourceAdult
+      existing.adultMeta = existing.adultMeta || adultMeta
+      existing.score = Math.max(existing.score ?? 0, score)
+      if (latest > existing.latest) existing.latest = latest
+      for (const line of lines) {
+        const head = line.episodes[0]?.url
+        const tail = line.episodes[line.episodes.length - 1]?.url
+        const duplicated = existing.lines.some(
+          item => item.episodes[0]?.url === head && item.episodes[item.episodes.length - 1]?.url === tail && item.episodes.length === line.episodes.length,
+        )
+        if (!duplicated) existing.lines.push(line)
+      }
+      if (!existing.poster && text(vod.vod_pic)) existing.poster = text(vod.vod_pic)
+      if (!existing.year && year) existing.year = year
+      if (!existing.type && type) existing.type = type
+      if (!existing.remarks && text(vod.vod_remarks)) existing.remarks = text(vod.vod_remarks)
     }
   }
-  const adultRank = (film: CollectedFilm & { sites: Set<string> }) => film.sites.size * 100 + Math.min(film.lines.length, 12) * 8
-  const adult = [...adultByKey.values()]
-    .sort((a, b) => adultRank(b) - adultRank(a))
-    .slice(0, HOME_ADULT_LIMIT)
+
+  // 普通条目只保留普通线路；成人条目的线路全部保留。
+  const all = [...byKey.values()].map(film =>
+    film.adultOnly || film.adultMeta ? film : { ...film, lines: film.lines.filter(line => !line.isAdult) },
+  )
+  const rankOf = (film: CollectedFilm & { sites: Set<string> }) => {
+    const episodes = film.lines.reduce((max, line) => Math.max(max, line.episodes.length), 0)
+    return (
+      film.sites.size * 100 +
+      Math.min(film.lines.length, 12) * 8 +
+      (episodes === 1 ? 260 : 0) +
+      (film.score ?? 0) * 3
+    )
+  }
+  // 满分/接近满分但没海报或没年份的条目数据不可信，不进首页推荐池（搜索仍可按名命中）。
+  const reliableForHome = (film: CollectedFilm) => !((film.score ?? 0) >= 9.9 && (!film.poster || !film.year))
+  // 沿用旧版综合权重：多站收录、线路多、单集电影优先、评分高，再以更新时间兜底；
+  // 不直接按 vod_time 字符串排，避免把某站刚改过时间的老综艺顶到首屏。
+  const films = all
+    .filter(reliableForHome)
+    .sort((a, b) => rankOf(b) - rankOf(a) || (b.latest || '').localeCompare(a.latest || ''))
+    .slice(0, HOME_FILM_LIMIT)
     .map(item => toBrowseFilm(item))
 
-  const sourceStatuses: CmsSourceStatus[] = [
-    { id: 'curated', name: '精选片库', ok: true, count: films.length },
-    ...adultResults.map(result => result.status),
-  ]
-  return { updatedAt: Date.now(), sources: sourceStatuses, films, adultFilms: adult }
+  return {
+    updatedAt: Date.now(),
+    sources: results.map(result => result.status),
+    films,
+    adultFilms: [],
+  }
 }
