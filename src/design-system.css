@@ -8706,3 +8706,21 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
     scroll-behavior: auto !important;
   }
 }
+
+/* 1.9.14：评分角统一深色底衬，无评分卡显示「暂无评分」占位，和未加载骨架区分。 */
+.discover-panel .home-cms-grid .catalog-rating {
+  height: 22px;
+  padding: 0 var(--s-2);
+  border-radius: var(--r-xs);
+  background: var(--scrim-a72);
+  color: var(--gold);
+  text-shadow: none;
+}
+.discover-panel .catalog-rating.is-empty {
+  background: var(--scrim-a72);
+  color: var(--ink-2);
+  font-weight: 600;
+}
+.discover-panel :is(.catalog-grid, .rail-track, .home-rails) .catalog-card .catalog-rating {
+  background: var(--scrim-a72);
+}

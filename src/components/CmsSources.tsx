@@ -28,6 +28,7 @@ import { prefetchHls } from '../lib/hls-prefetch'
 import { warmSourceHosts } from '../lib/preconnect'
 import { isLineBlocked, lineCleanlinessOf, refreshLineCleanliness, registerLineSource, sourceKeyOfLineId, type LineCleanliness } from '../lib/line-cleanliness'
 import { submitFeedback } from '../lib/feedback'
+import { friendlyStorageError } from '../lib/user-error'
 
 type Props = {
   /** 详情页片名；聚合接口按这个名字查。 */
@@ -678,7 +679,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       if (solo && onPlaySolo) onPlaySolo(saved, source)
       else onPlay(saved, source)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '片源保存失败，未开始播放')
+      setError(friendlyStorageError(err, '片源保存失败，未开始播放'))
     } finally {
       setBusy(false)
     }
@@ -1163,7 +1164,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
         </>
       )}
 
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && <p className="form-error" role="alert">{error}<button type="button" className="ghost" onClick={() => window.location.reload()}>刷新重试</button></p>}
     </div>
   )
 }
