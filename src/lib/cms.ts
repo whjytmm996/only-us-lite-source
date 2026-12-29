@@ -75,6 +75,9 @@ export type CmsRecognitionInput = {
   name: string
   year: string
   episodeCount: number
+  type?: string
+  lineCount?: number
+  siteCount?: number
 }
 
 export type CmsRecognition = {
@@ -114,6 +117,8 @@ export type CmsHomeResponse = {
   updatedAt: number
   sources: CmsSourceStatus[]
   films: CmsBrowseFilm[]
+  /** 已核对评分池（TMDB / 豆瓣真实评分 ≥ 7.0），不随采集站最新列表漂移消失。 */
+  verifiedFilms?: CmsBrowseFilm[]
   fallbackFilms?: CmsBrowseFilm[]
   /** 前端完成识别后写入缓存的时间戳；服务端不返回，仅用于判断本地缓存可直接展示。 */
   recognizedAt?: number
@@ -207,7 +212,7 @@ export async function browseCms(query: string, signal?: AbortSignal): Promise<Cm
 }
 
 /** 首页可播片单缓存：服务端已缓存 10 分钟，前端只缓存完成 TMDB/豆瓣识别后的最终结果。 */
-const HOME_CACHE_KEY = 'only-us-cms-home-v5'
+const HOME_CACHE_KEY = 'only-us-cms-home-v6'
 const HOME_CACHE_TTL = 10 * 60 * 1000
 let homeMemoryCache: { at: number; value: CmsHomeResponse } | null = null
 

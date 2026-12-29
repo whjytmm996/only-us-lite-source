@@ -9,7 +9,7 @@ import type {
   CmsSourceStatus,
 } from '../../src/lib/cms'
 import { createSigner, type HlsEnv, type HlsSigner } from './hls'
-import type { CmsEnrichment } from './cms-enrich'
+import { readRatedPool, type CmsEnrichment, type RatedPoolEntry } from './cms-enrich'
 import type { RoomEnv } from './room'
 import cmsSources from './cms-sources.json'
 
@@ -435,7 +435,7 @@ function genreKeywordInCmsType(type: string): string[] {
   return hits
 }
 
-function standardGenres(film: CollectedFilm): string[] {
+function standardGenres(film: { type?: string; enrich?: CmsEnrichment }): string[] {
   const merged = new Set<string>()
   for (const genre of film.enrich?.genres ?? []) {
     if (STANDARD_GENRES.has(genre)) merged.add(genre)
@@ -448,11 +448,11 @@ function standardGenres(film: CollectedFilm): string[] {
       merged.add('奇幻')
     }
   }
-  for (const genre of genreKeywordInCmsType(film.type)) merged.add(genre)
+  for (const genre of genreKeywordInCmsType(film.type || '')) merged.add(genre)
   return [...merged]
 }
 
-function categoryOf(film: CollectedFilm, genres: string[], episodes: number): CmsBrowseFilm['category'] {
+function categoryOf(film: { type?: string; enrich?: CmsEnrichment }, genres: string[], episodes: number): CmsBrowseFilm['category'] {
   const type = film.type || ''
   if (/综艺|真人秀|脱口秀|晚会|相声|小品/.test(type) || (film.enrich?.genres ?? []).some(name => /真人秀|脱口秀|新闻/.test(name))) return '综艺'
   if (/动漫|动画|番剧|漫剧|日漫|国漫/.test(type) || genres.includes('动画')) return '动漫'
@@ -508,6 +508,50 @@ function toBrowseFilm(film: CollectedFilm, options: { includeRawScore?: boolean 
         }
       : { posterHd: false, voteSource: 'none' as const }),
     ...(options.includeRawScore !== false && film.score && !enrich?.voteAverage ? { score: film.score } : {}),
+  }
+}
+
+/** 已核对评分池条目 → 首页卡片数据：只保留真实 TMDB / 豆瓣评分，不补采集站分。 */
+function poolEntryToBrowseFilm(entry: RatedPoolEntry): CmsBrowseFilm | null {
+  const enrich = entry.enrichment
+  const voteAverage = Number(enrich.voteAverage) || 0
+  if (voteAverage < 7.0) return null
+  const poster = enrich.poster || ''
+  const name = (enrich.title || entry.name || '').trim()
+  const sourceName = (entry.sourceName || entry.name || name).trim()
+  const type = (entry.type || '').trim()
+  if (!name || !sourceName || !poster) return null
+  if (isAdultMeta(name, type) || isAdultMeta(sourceName, type)) return null
+  if (isLiveEventFilm({ name: sourceName, type } as CollectedFilm)) return null
+  const genres = standardGenres({ type, enrich })
+  const episodes = Math.max(1, Number(entry.episodeCount) || 1)
+  const category = categoryOf({ type, enrich }, genres, episodes)
+  const runtime = enrich.runtime
+  return {
+    key: entry.key,
+    name,
+    year: String(enrich.year || entry.year || ''),
+    type,
+    remarks: '',
+    poster,
+    lineCount: Math.max(1, Number(entry.lineCount) || 1),
+    siteCount: Math.max(1, Number(entry.siteCount) || 1),
+    episodeCount: episodes,
+    genres,
+    category,
+    moods: moodsOf(genres),
+    ...(enrich.backdrop ? { backdrop: enrich.backdrop } : {}),
+    ...(enrich.overview ? { overview: enrich.overview } : {}),
+    ...(runtime ? { runtime } : {}),
+    voteAverage,
+    voteSource: enrich.source,
+    ...(enrich.tmdbId ? { tmdbId: enrich.tmdbId } : {}),
+    ...(enrich.tmdbMediaType ? { tmdbMediaType: enrich.tmdbMediaType } : {}),
+    ...(enrich.doubanId ? { doubanId: enrich.doubanId } : {}),
+    ...(enrich.region ? { region: enrich.region } : {}),
+    verifiedBy: enrich.source,
+    posterHd: true,
+    sourceTitle: sourceName,
   }
 }
 
@@ -663,10 +707,16 @@ export async function browseCmsHome(env: RoomEnv): Promise<CmsHomeResponse> {
     .sort(orderByRank)
     .slice(0, HOME_FALLBACK_LIMIT)
 
+  // 高分推荐保底：已核对评分池里的真实高分片（TMDB / 豆瓣 ≥ 7.0）不随采集站最新列表换池消失。
+  const verifiedFilms = (await readRatedPool(env, 7.0, 24))
+    .map(poolEntryToBrowseFilm)
+    .filter((film): film is CmsBrowseFilm => Boolean(film))
+
   return {
     updatedAt: Date.now(),
     sources: results.map(result => result.status),
     films: candidates.map(item => toBrowseFilm(item, { includeRawScore: false })),
+    verifiedFilms,
     fallbackFilms: fallback.map(item => toBrowseFilm(item, { includeRawScore: false })),
     /** @deprecated since 1.9.2 — 兼容旧客户端字段，固定为空；新逻辑不要消费。 */
     adultFilms: [],

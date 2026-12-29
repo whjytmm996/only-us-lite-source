@@ -19039,6 +19039,31 @@ body:has(.catalog-modal) .first-hint {
   cursor: pointer;
 }
 
+.home-high-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-3);
+  margin: var(--s-4) 0 var(--s-2);
+  padding: var(--s-6) var(--s-5);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-1);
+  color: var(--ink-2);
+  text-align: center;
+}
+
+.home-high-empty strong {
+  color: var(--ink);
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.home-high-empty span {
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
 /* P0-4/P0-5：房间统一换线遮罩 + 全线路失败兜底 */
 .room-stage-main {
   position: relative;

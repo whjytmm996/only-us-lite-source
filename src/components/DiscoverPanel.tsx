@@ -1918,6 +1918,52 @@ function sanitizeHomeUnknown(list: CmsBrowseFilm[], recognized: CmsBrowseFilm[])
   return out
 }
 
+/** 把服务端已核对评分池（TMDB / 豆瓣）合并进首页已识别列表：同片合并评分，补回被上游换池挤掉的高分片。 */
+function mergeVerifiedPool(base: CmsBrowseFilm[], pool: CmsBrowseFilm[]): CmsBrowseFilm[] {
+  const out = [...base]
+  const byKey = new Map(out.map((film, index) => [film.key, index]))
+  const byTitle = new Map<string, number>()
+  const titleKey = (film: CmsBrowseFilm) => `${homeTitleKey(film.name || film.sourceTitle || '')}|${film.year || ''}`
+  out.forEach((film, index) => {
+    byTitle.set(titleKey(film), index)
+    if (film.sourceTitle) byTitle.set(`${homeTitleKey(film.sourceTitle)}|${film.year || ''}`, index)
+  })
+  for (const item of pool) {
+    if (item.verifiedBy !== 'tmdb' && item.verifiedBy !== 'douban') continue
+    const index = byKey.get(item.key) ?? byTitle.get(titleKey(item))
+    if (index == null) {
+      byKey.set(item.key, out.length)
+      byTitle.set(titleKey(item), out.length)
+      if (item.sourceTitle) byTitle.set(`${homeTitleKey(item.sourceTitle)}|${item.year || ''}`, out.length)
+      out.push(item)
+      continue
+    }
+    const prev = out[index]
+    const merged: CmsBrowseFilm = { ...prev }
+    if (!(typeof prev.voteAverage === 'number' && prev.voteAverage > 0) && typeof item.voteAverage === 'number' && item.voteAverage > 0) {
+      merged.voteAverage = item.voteAverage
+      merged.voteSource = item.voteSource ?? item.verifiedBy
+    }
+    if (!prev.verifiedBy) merged.verifiedBy = item.verifiedBy
+    if (!prev.poster && item.poster) merged.poster = item.poster
+    if (!prev.backdrop && item.backdrop) merged.backdrop = item.backdrop
+    if (!prev.overview && item.overview) merged.overview = item.overview
+    if (!(prev.genres?.length) && item.genres?.length) merged.genres = item.genres
+    if (!prev.category && item.category) merged.category = item.category
+    if (!(prev.moods?.length) && item.moods?.length) merged.moods = item.moods
+    if (!prev.posterHd && item.posterHd) merged.posterHd = item.posterHd
+    if (!prev.sourceTitle && item.sourceTitle) merged.sourceTitle = item.sourceTitle
+    if (!prev.tmdbId && item.tmdbId) {
+      merged.tmdbId = item.tmdbId
+      merged.tmdbMediaType = item.tmdbMediaType
+    }
+    if (!prev.doubanId && item.doubanId) merged.doubanId = item.doubanId
+    if (!prev.region && item.region) merged.region = item.region
+    out[index] = merged
+  }
+  return out
+}
+
 const RECENT_SEARCH_KEY = 'only-us-recent-searches-v1'
 function readRecentSearches(): string[] {
   try {
@@ -2353,6 +2399,9 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
           name: film.name,
           year: film.year,
           episodeCount: film.episodeCount,
+          ...(film.type ? { type: film.type } : {}),
+          ...(film.lineCount ? { lineCount: film.lineCount } : {}),
+          ...(film.siteCount ? { siteCount: film.siteCount } : {}),
         }))
         let lastError: unknown = null
         for (let round = 0; round < 3 && pendingInputs.length > 0 && !cancelled; round += 1) {
@@ -2376,10 +2425,14 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
           // 识别接口整体失败：不把未核对的原始候选当推荐位展示；沿用已有缓存或 TMDB 热门兜底。
           return
         }
-        const recognizedFilms = candidates
+        const recognizedFromCandidates = candidates
           .filter(film => matches.has(film.key))
           .map(film => applyCmsRecognition(film, matches.get(film.key)!))
           .filter(film => film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban')
+        const verifiedPool = (response.verifiedFilms ?? []).filter(
+          film => film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban',
+        )
+        const recognizedFilms = mergeVerifiedPool(recognizedFromCandidates, verifiedPool)
         const recognizedKeys = new Set(recognizedFilms.flatMap(film => [film.key, homeTitleKey(film.sourceTitle || film.name), homeTitleKey(film.name)]))
         // 未收录区先挡掉成人/无海报，再对已核对条目与未收录条目做近重复去重。
         const unknownFilms = sanitizeHomeUnknown([...candidates, ...rawFallback].filter(film => !recognizedKeys.has(film.key)), recognizedFilms).slice(0, 60)
@@ -2992,6 +3045,9 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
           name: film.name,
           year: film.year,
           episodeCount: film.episodeCount,
+          ...(film.type ? { type: film.type } : {}),
+          ...(film.lineCount ? { lineCount: film.lineCount } : {}),
+          ...(film.siteCount ? { siteCount: film.siteCount } : {}),
         }))
         if (recognizeItems.length > 0) {
           void recognizeCmsFilms(recognizeItems, cmsController.signal)
@@ -3790,7 +3846,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
           </RevealRail>
           )}
 
-          {isAllGenre && topRatedRail.length > 0 && (
+          {isAllGenre && (useCmsHome ? (homeCmsCatalog.length > 0 || topRatedRail.length > 0) : topRatedRail.length > 0) && (
             <RevealRail className="home-rail">
               <div className="rail-head">
                 <div>
@@ -3813,17 +3869,24 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
                 </div>
               </div>
               {useCmsHome ? (
-                <div className="catalog-grid rail-grid home-cms-grid home-high-grid" role="list" aria-label="高分推荐影片">
-                  {topRatedRail.map((item, index) => (
-                    <CatalogResultCard
-                      key={item.id}
-                      item={item}
-                      index={index}
-                      onOpen={trigger => void openDetail(item, trigger)}
-                      onPrefetch={() => prefetchDetail(item)}
-                    />
-                  ))}
-                </div>
+                topRatedRail.length > 0 ? (
+                  <div className="catalog-grid rail-grid home-cms-grid home-high-grid" role="list" aria-label="高分推荐影片">
+                    {topRatedRail.map((item, index) => (
+                      <CatalogResultCard
+                        key={item.id}
+                        item={item}
+                        index={index}
+                        onOpen={trigger => void openDetail(item, trigger)}
+                        onPrefetch={() => prefetchDetail(item)}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="home-high-empty" role="status">
+                    <strong>暂无 TMDB / 豆瓣评分 ≥ 7.0 的已核对影视剧</strong>
+                    <span>当前片单评分还没出来，不拿 6.x 或未核对条目凑数；有真实评分后会自动补上。</span>
+                  </div>
+                )
               ) : (
                 <div
                   className="rail-track"
