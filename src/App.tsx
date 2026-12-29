@@ -1788,6 +1788,7 @@ function App() {
         <main className="landing">
           <DiscoverPanel
             films={films}
+            progress={progress}
             onPlay={startFilm}
             onPlaySolo={startSoloFilm}
             onSaveFilm={upsertFilm}

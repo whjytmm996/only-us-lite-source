@@ -11,6 +11,14 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.9.3',
+    date: '2026-12-29',
+    items: [
+      '多集剧详情默认从第 1 集开始；有观看进度时自动续看最近一集，并保留「看最新集」入口，点到最新集会自动滚进可见位置',
+      '未抽检或已标水印的线路开播前先确认：可「换一条线路」回到线路列表，或「继续播放」；已验证画面干净的线路直接起播，不重复打扰',
+    ],
+  },
+  {
     version: '1.9.2',
     date: '2026-12-28',
     items: [

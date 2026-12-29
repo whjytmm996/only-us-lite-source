@@ -7,7 +7,7 @@
 | 触发 | Job | 行为 | 生产 D1 |
 |---|---|---|---|
 | `pull_request` | `preview-gate` | 干净工作区校验 → `npm run build` → `npm run lint` | **不访问**：不部署、不读取 Cloudflare / ADMIN 密钥、不跑写库门禁 |
-| `push main` / `workflow_dispatch` | `release-production` | `npm ci` → clean 校验 → 保存上一个成功 production deployment → `npm run deploy:verify`（只构建一次并校验 distSha256 → 发布前 lint → 部署同一份 dist → 生产 300 项实测）→ 失败自动回滚并显式告警；全过后发布完整回滚包 Release（保留最近 3 个） | 仅通过生产域名执行发布后门禁 |
+| `push main` / `workflow_dispatch` | `release-production` | `npm ci` → clean 校验 → 保存上一个成功 production deployment → `npm run deploy:verify`（只构建一次并校验 distSha256 → 发布前 lint → 部署同一份 dist → 生产 312 项实测）→ 失败自动回滚并显式告警；全过后发布完整回滚包 Release（保留最近 3 个） | 仅通过生产域名执行发布后门禁 |
 
 ### 同一产物（只构建一次）
 
@@ -29,7 +29,7 @@
 
 ### 完整回滚包（dist + functions + wrangler.jsonc + migrations）
 
-- 只有 `deploy` 步骤成功（部署 + 300 项实测全过）才允许发布回滚包；失败构建不会进入 Release。
+- 只有 `deploy` 步骤成功（部署 + 312 项实测全过）才允许发布回滚包；失败构建不会进入 Release。
 - `scripts/ci-rollback-release.sh` 生成 `only-us-<version>-<short>-rollback.tar.gz`，包含：
   `dist/`（含已编译 `_worker.js`）、`functions/`、`wrangler.jsonc`、`db/`（含 `db/migrations/`）、`package.json`、`package-lock.json`、`ROLLBACK.md`。
 - Release 附 `.sha256`、标注真实 commit，`rollback-*` Release 按创建时间只保留最近 3 个。

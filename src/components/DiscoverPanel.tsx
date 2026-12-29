@@ -15,6 +15,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import type { Film, PlaybackSource } from '../lib/library'
+import type { PlaybackProgress } from '../lib/db'
 import { inferSourceKind, sourceUsableOnThisDevice, sourcesOf } from '../lib/library'
 import {
   attachLocalSources,
@@ -41,12 +42,15 @@ import { isCmsApi, parseHttpUrl } from '../lib/sources'
 import { lastLineOf } from '../lib/last-line'
 import { warmSourceHosts } from '../lib/preconnect'
 import { CmsSources } from './CmsSources'
+import { LineGateDialog } from './LineGateDialog'
+import { ackLinePlay, cmsLinePlayRisk, isLinePlayAcked, type LinePlayRisk } from '../lib/line-gate'
 import { useNativeDialog } from '../lib/use-native-dialog'
 import {
   applyCmsRecognition,
   browseCms,
   browseCmsHome,
   readCachedCmsHome,
+  parseCmsSourceId,
   recognizeCmsFilms,
   writeCachedCmsHome,
   type CmsBrowseFilm,
@@ -88,6 +92,7 @@ function regionLabel(code: string): string {
 
 type Props = {
   films: Film[]
+  progress?: PlaybackProgress[]
   onPlay: (film: Film, source?: PlaybackSource) => void
   /** 详情页「自己先看」：不进入双人邀请流程。 */
   onPlaySolo?: (film: Film, source?: PlaybackSource) => void
@@ -1000,6 +1005,7 @@ function moodTagsFor(detail: CatalogDetail, episodeCount: number): string[] {
 function CatalogDetailPanel({
   detail,
   films,
+  progress = [],
   douban,
   onPlay,
   onPlaySolo,
@@ -1008,6 +1014,7 @@ function CatalogDetailPanel({
 }: {
   detail: CatalogDetail
   films: Film[]
+  progress?: PlaybackProgress[]
   douban: DoubanSubject | null
   onPlay: (film: Film, source?: PlaybackSource) => void
   onPlaySolo?: (film: Film, source?: PlaybackSource) => void
@@ -1030,14 +1037,31 @@ function CatalogDetailPanel({
   const [catalogRecommendedState, setCatalogRecommendedState] = useState<'clean' | 'unknown' | 'dirty'>('unknown')
   const [catalogEpisodeCount, setCatalogEpisodeCount] = useState(0)
   const [catalogUpdateStatus, setCatalogUpdateStatus] = useState('')
+  const [lineGate, setLineGate] = useState<{
+    film: Film
+    source: PlaybackSource
+    risk: LinePlayRisk
+    solo: boolean
+  } | null>(null)
+
+  const launch = (film: Film, source: PlaybackSource | undefined, solo: boolean) => {
+    if (source) {
+      const risk = cmsLinePlayRisk(source)
+      if (risk && !isLinePlayAcked(risk.ackKey)) {
+        setLineGate({ film, source, risk, solo: solo && Boolean(onPlaySolo) })
+        return
+      }
+    }
+    if (solo && onPlaySolo) onPlaySolo(film, source)
+    else onPlay(film, source)
+  }
 
   const play = (source?: PlaybackSource, solo = false) => {
     const sourceFilm = source
       ? films.find(film => sourcesOf(film).some(candidate => candidate.id === source.id))
       : undefined
     const film = sourceFilm ?? local ?? catalogToFilm(catalogWithSources, source)
-    if (solo && onPlaySolo) onPlaySolo(film, source)
-    else onPlay(film, source)
+    launch(film, source, solo)
   }
 
   const submitSource = async (event: FormEvent) => {
@@ -1102,7 +1126,7 @@ function CatalogDetailPanel({
     try {
       const saved = await onSaveFilm(nextFilm)
       setSourceUrl('')
-      onPlay(saved, source)
+      launch(saved, source, false)
     } catch (err) {
       setSourceError(err instanceof Error ? err.message : '片源保存失败，未开始播放')
     } finally {
@@ -1111,14 +1135,17 @@ function CatalogDetailPanel({
   }
 
   const sortedLocal = sortedSources(localSources)
+  // 采集站线路可能带着旧 cmsEpisode（上一集）或旧线序，不能再由顶部主按钮直接绕过 CmsSources 的默认集与线路确认。
+  // 顶部主按钮只负责本机/手动直链，采集站线路统一交给下方 CmsSources 的真按钮。
+  const localOnlySources = sortedLocal.filter(source => !parseCmsSourceId(source.id))
   // 上次在这台设备真出过帧的线路优先，剩下的才按健康/画质排序。
   const rememberedLine = local ? lastLineOf(local.id) : null
-  const rememberedSource = rememberedLine ? sortedLocal.find(source => source.id === rememberedLine) : undefined
+  const rememberedSource = rememberedLine ? localOnlySources.find(source => source.id === rememberedLine) : undefined
   // 上次看过的线后来被锁/判坏，就别再让它当默认按钮：跳过它，优先选本机还能用的线。
   const primarySource =
     (rememberedSource && sourceUsableOnThisDevice(rememberedSource) ? rememberedSource : undefined) ??
-    sortedLocal.find(sourceUsableOnThisDevice) ??
-    sortedLocal[0]
+    localOnlySources.find(sourceUsableOnThisDevice) ??
+    localOnlySources[0]
   const sourceAnchorRef = useRef<HTMLDivElement>(null)
   // 顶部大按钮和片源区那颗真按钮之间只隔一次点击：没有本地片源时直接顶上真按钮，
   // 别再让用户「点一下 → 页面滚一下 → 再点一次」。
@@ -1162,6 +1189,29 @@ function CatalogDetailPanel({
       return
     }
     jumpToSources(catalogCandidates > 0)
+  }
+  const confirmLineGate = () => {
+    if (!lineGate) return
+    const { film, source, risk, solo } = lineGate
+    ackLinePlay(risk.ackKey)
+    setLineGate(null)
+    if (solo && onPlaySolo) onPlaySolo(film, source)
+    else onPlay(film, source)
+  }
+  const switchLineFromGate = () => {
+    if (!lineGate) return
+    const { source } = lineGate
+    setLineGate(null)
+    window.setTimeout(() => {
+      sourceAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      const currentLine = parseCmsSourceId(source.id)?.lineId
+      const chips = Array.from(sourceAnchorRef.current?.querySelectorAll<HTMLButtonElement>('.cms-line-chip') ?? [])
+      const next =
+        chips.find(chip => chip.dataset.lineId !== currentLine && !chip.disabled) ??
+        chips.find(chip => chip.getAttribute('aria-checked') !== 'true' && !chip.disabled)
+      if (next) next.focus({ preventScroll: true })
+      else sourceAnchorRef.current?.querySelector<HTMLButtonElement>('.cms-src-more')?.focus({ preventScroll: true })
+    }, 0)
   }
   const primaryLabel = primarySource
     ? '和 TA 一起看'
@@ -1390,8 +1440,9 @@ function CatalogDetailPanel({
           <CmsSources
             title={detail.sourceTitle || detail.title}
             year={detail.year}
-            onPlay={onPlay}
-            onPlaySolo={onPlaySolo}
+            progress={progress}
+            onPlay={(film, source) => launch(film, source, false)}
+            onPlaySolo={onPlaySolo ? (film, source) => launch(film, source, true) : undefined}
             onSaveFilm={onSaveFilm}
             onCatalogState={handleCatalogState}
             goButtonRef={cmsGoRef}
@@ -1627,6 +1678,15 @@ function CatalogDetailPanel({
           </button>
         )}
       </div>
+      {lineGate && (
+        <LineGateDialog
+          sourceName={lineGate.risk.sourceName}
+          cleanliness={lineGate.risk.cleanliness}
+          onConfirm={confirmLineGate}
+          onSwitch={switchLineFromGate}
+          onClose={() => setLineGate(null)}
+        />
+      )}
     </section>
   )
 }
@@ -1634,6 +1694,7 @@ function CatalogDetailPanel({
 function CatalogDetailModal({
   detail,
   films,
+  progress = [],
   douban,
   onPlay,
   onPlaySolo,
@@ -1647,6 +1708,7 @@ function CatalogDetailModal({
 }: {
   detail: CatalogDetail
   films: Film[]
+  progress?: PlaybackProgress[]
   douban: DoubanSubject | null
   onPlay: (film: Film, source?: PlaybackSource) => void
   onPlaySolo?: (film: Film, source?: PlaybackSource) => void
@@ -1715,7 +1777,7 @@ function CatalogDetailModal({
             <button type="button" onClick={onRetry}>重试读取详情</button>
           </div>
         )}
-        <CatalogDetailPanel detail={detail} films={films} douban={douban} onPlay={onPlay} onPlaySolo={onPlaySolo} onSaveFilm={onSaveFilm} onOpenFilm={onOpenFilm} />
+        <CatalogDetailPanel detail={detail} films={films} progress={progress} douban={douban} onPlay={onPlay} onPlaySolo={onPlaySolo} onSaveFilm={onSaveFilm} onOpenFilm={onOpenFilm} />
       </div>
     </dialog>,
     document.body,
@@ -1887,7 +1949,7 @@ function writeRecentSearches(list: string[]) {
   }
 }
 
-export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySlot, recentCount = 0, onJoinRoom, onOpenSettings }: Props) {
+export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSaveFilm, librarySlot, recentCount = 0, onJoinRoom, onOpenSettings }: Props) {
   const [query, setQuery] = useState('')
   const [submitted, setSubmitted] = useState('')
   const [mode, setMode] = useState<SearchMode>('idle')
@@ -3982,6 +4044,7 @@ export function DiscoverPanel({ films, onPlay, onPlaySolo, onSaveFilm, librarySl
         <CatalogDetailModal
           detail={detail}
           films={allFilms}
+          progress={progress}
           douban={doubanDetail}
           onPlay={(film, source) => {
             // 从详情直接开播：先把地址栏还原成首页，进房时才不会写成 /m/x?room=…
