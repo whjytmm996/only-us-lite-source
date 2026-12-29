@@ -1870,6 +1870,8 @@ function homeTitleKey(name: string): string {
 const HOME_LIVE_TYPE_RE = /(足球|篮球|体育|赛事|直播|录像|集锦|回放|NBA|CBA|英超|西甲|意甲|德甲|法甲|欧冠|中超|世界杯|奥运|网球|羽毛球|乒乓球|排球|斯诺克|台球|赛车|F1|电竞|LPL|KPL)/i
 const HOME_LIVE_TITLE_RE = /(?:vs\.?|V\.?S|对阵|赛季|联赛|总决赛|决赛|半决赛|1\/?4决赛|常规赛|季后赛|小组赛|第\d+轮|锦标赛|公开赛|大奖赛|冠军赛)/i
 const HOME_EVENT_TITLE_RE = /(?:歌谣大战|演唱会|音乐会|跨年晚会|春晚|颁奖礼|颁奖典礼|盛典|音乐节|粉丝见面会|直播回放|全程直播|晚会)/i
+// 采集站会把未标记 isAdult 的成人条目混进普通分类；首页任何区块按标题/类型再兜底一层。
+const HOME_ADULT_TEXT_RE = /(?:探花|麻豆|无码|有码|无套|内射|中出|颜射|口交|足交|口活|吞精|后入|自慰|约炮|爆操|猛插|被操|做爱|性爱|性交|乱伦|强奸|迷奸|嫩穴|小穴|骚穴|骚逼|骚货|骚母狗|母狗|淫妻|淫水|调教|女优|成人|三级片|情色|色情|伦理片|里番|人妻|换脸|偷拍|泄密|巨乳|爆乳|大奶|鸡巴|巨屌|裸舞|露点|下药|破处|送炮|玩弄|挑逗|勾引|偷情|出轨|激情碰撞|灵与肉|高潮|痉挛|肛塞|下流|屁股|私拍|国模|AVSA|AV[- ]?\d{2,}|番号|学生妹|美女服务|SWAG)/i
 
 function sanitizeHomeUnknown(list: CmsBrowseFilm[], recognized: CmsBrowseFilm[]): CmsBrowseFilm[] {
   const seen = new Set<string>()
@@ -1880,6 +1882,7 @@ function sanitizeHomeUnknown(list: CmsBrowseFilm[], recognized: CmsBrowseFilm[])
   const out: CmsBrowseFilm[] = []
   for (const film of list) {
     if (film.isAdult || !film.poster || isCmsTrailerName(film.name)) continue
+    if (HOME_ADULT_TEXT_RE.test(`${film.name || ''} ${film.type || ''}`)) continue
     if (HOME_LIVE_TYPE_RE.test(film.type || '')) continue
     if (HOME_EVENT_TITLE_RE.test(film.name)) continue
     if (/(月\d+日|\d{2}-\d{2}赛季|足球|篮球)/.test(film.name) && HOME_LIVE_TITLE_RE.test(film.name)) continue
