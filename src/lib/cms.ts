@@ -105,7 +105,7 @@ export type CmsBrowseResponse = {
   query: string
   sources: CmsSourceStatus[]
   films: CmsBrowseFilm[]
-  /** @deprecated since 1.9.2 — 兼容旧结构保留，服务端固定返回 []；新代码不要再消费。 */
+  /** 成人条目单独分桶，默认折叠不展示；普通 films 不混入成人条目。 */
   adultFilms?: CmsBrowseFilm[]
 }
 
@@ -117,7 +117,7 @@ export type CmsHomeResponse = {
   fallbackFilms?: CmsBrowseFilm[]
   /** 前端完成识别后写入缓存的时间戳；服务端不返回，仅用于判断本地缓存可直接展示。 */
   recognizedAt?: number
-  /** @deprecated since 1.9.2 — 兼容旧结构保留，服务端固定返回 []；新代码不要再消费。 */
+  /** 成人条目单独分桶，默认折叠不展示；普通 films 不混入成人条目。 */
   adultFilms?: CmsBrowseFilm[]
 }
 
@@ -207,7 +207,7 @@ export async function browseCms(query: string, signal?: AbortSignal): Promise<Cm
 }
 
 /** 首页可播片单缓存：服务端已缓存 10 分钟，前端只缓存完成 TMDB/豆瓣识别后的最终结果。 */
-const HOME_CACHE_KEY = 'only-us-cms-home-v4'
+const HOME_CACHE_KEY = 'only-us-cms-home-v5'
 const HOME_CACHE_TTL = 10 * 60 * 1000
 let homeMemoryCache: { at: number; value: CmsHomeResponse } | null = null
 

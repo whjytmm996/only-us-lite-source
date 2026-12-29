@@ -70,34 +70,6 @@ function matchLabel(film: CmsFilm, title: string): string {
   return score === 3 ? '同名' : score > 0 ? '相近' : '不同名'
 }
 
-/**
- * 已测出速度的线路里挑推荐线：干净度 > 可播 > 速度。
- * 只要还有干净线，脏线再快也不参与自动选中；只有全部线路都脏时才允许脏线兜底。
- */
-function fastestLine(lines: CmsLine[], speeds: Record<string, LineSpeed>): string {
-  const playable = lines.filter(line => {
-    const speed = speeds[line.id]
-    // 连续两次超时/爬得慢的线路不再自动选中；被锁的线（硬拒绝/连续失败）直接不参与，
-    // 免得每次进来都踩同一个坑。锁有 30 分钟自愈期，到点自动重开。
-    return Boolean(speed?.ok) && !isLineBad(line.id) && !isLineLocked(line.id)
-  })
-  const clean = playable.filter(line => !isLineWatermarked(line.id))
-  const verified = clean.filter(line => lineCleanlinessOf(line.id, line.sourceName) === 'clean')
-  // 干净度 > 可播 > 速度：有抽检干净的线就先在已验证线里比速度，绝不拿未抽检的快线冒充干净。
-  const pool = verified.length > 0 ? verified : clean.length > 0 ? clean : playable
-  let best = ''
-  let bestScore = Number.POSITIVE_INFINITY
-  for (const line of pool) {
-    const speed = speeds[line.id]
-    if (!speed) continue
-    const score = speed.ms + (speed.path === 'proxy' ? 30 : 0)
-    if (score >= bestScore) continue
-    bestScore = score
-    best = line.id
-  }
-  return best
-}
-
 /** 采集站的 remarks 多数是「正片」这种废话，只有真画质标签才值得占一行位置。 */
 function qualityLabel(remarks: string): string {
   const hit = /(2160p|1080p|720p|480p|4k|8k|hd|高清|超清|蓝光|原画)/i.exec(remarks)
@@ -119,6 +91,8 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
   const [lineId, setLineId] = useState('')
   // null = 没手选过：优先续看进度，否则第 1 集；手选（含「看最新集」）后保留，换片/换线清空重算。
   const [episodeChoice, setEpisodeChoice] = useState<number | null>(null)
+  const [episodeGroup, setEpisodeGroup] = useState(0)
+  const [episodeJump, setEpisodeJump] = useState('')
   const [busy, setBusy] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   // 同一采集站的线路折成一组：默认只看每组最快的一条，想看镜像线路再展开。
@@ -243,29 +217,30 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
   const allLinesDirty = Boolean(film && allOrderedLines.length > 0 && cleanLines.length === 0)
   // 脏线不删：排序时放到干净线后面，默认折叠进「展开全部线路」，点开仍可主动选。
   const orderedLines = allOrderedLines
-  const recommendedLine = useMemo(() => {
-    const nonDirty = cleanLines.length > 0 ? cleanLines : allOrderedLines
-    const verified = nonDirty.filter(item => lineCleanlinessOf(item.id, item.sourceName) === 'clean')
-    // 优先已验证·画面干净；没有验证记录时退回未抽检线路，但标签必须诚实写「未抽检」。
-    const pool = verified.length > 0 ? verified : nonDirty
-    if (pool.length === 0) return undefined
-    const playable = pool.filter(item => speeds[item.id]?.ok && !isLineBad(item.id) && !isLineLocked(item.id))
-    if (playable.length > 0) {
-      return playable.toSorted((a, b) => {
-        const sa = speeds[a.id]?.ms ?? Number.POSITIVE_INFINITY
-        const sb = speeds[b.id]?.ms ?? Number.POSITIVE_INFINITY
-        return sa - sb
-      })[0]
-    }
-    const notBad = pool.filter(item => !isLineBad(item.id) && !isLineLocked(item.id))
-    return notBad[0] ?? pool[0]
-  }, [cleanLines, allOrderedLines, speeds])
+  // P0-2 稳定推荐：只从「已验证·画面干净 + 未标水印 + 未封禁 + 未被健康账本判坏/锁定」的线路里，
+  // 按条目原始顺序取第一条。不依赖瞬时测速回包，刷新/重开详情页不会跳线；无干净线时不给推荐。
+  const verifiedCleanLines = film
+    ? film.lines.filter(
+        item =>
+          !isLineBlocked(item.id) &&
+          !watermarkedIds.has(item.id) &&
+          !isLineLocked(item.id) &&
+          !isLineBad(item.id) &&
+          lineCleanlinessOf(item.id, item.sourceName) === 'clean',
+      )
+    : []
+  const recommendedLine = verifiedCleanLines[0]
   const recommendedLineId = recommendedLine?.id ?? ''
-  // 没测出速度时也别默认第一条：优先起没被判坏的线（orderedLines 已把坏/锁后置）。
-  // 全部线都脏时，回退到可用脏线（带明确提示），不再让整页无线路可选。
+  const baseSelectableLines = film ? film.lines.filter(item => !isLineBlocked(item.id)) : []
+  // 没有已验证干净线时，默认选一条稳定、没坏且没水印的线；若它未抽检/脏，开播前由线路确认弹窗让用户选「换线 / 继续」。
+  const stableFallbackLine =
+    baseSelectableLines.find(item => !isLineLocked(item.id) && !isLineBad(item.id) && !watermarkedIds.has(item.id)) ??
+    baseSelectableLines.find(item => !isLineLocked(item.id) && !isLineBad(item.id)) ??
+    baseSelectableLines[0]
   const line =
     orderedLines.find(item => item.id === lineId) ??
     recommendedLine ??
+    stableFallbackLine ??
     orderedLines[0]
   const episodes = line?.episodes ?? []
   // 集序治理：按集号数值排序，预告/花絮/解说等衍生不进正片网格；默认续看，否则第 1 集。
@@ -313,12 +288,35 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       ? episodeChoice
       : Math.min(defaultEpisodeIndex, Math.max(0, episodes.length - 1))
   const autoResume = episodeChoice === null && Boolean(resumeEpisode) && safeIndex === resumeEpisode?.index
+  // 选集按每 50 集分组：长剧不再把 256 个按钮平铺，当前集所在组自动展开并滚动可见。
+  const EPISODE_GROUP_SIZE = 50
+  const episodeGroupCount = Math.max(1, Math.ceil(mainEpisodeIndices.length / EPISODE_GROUP_SIZE))
+  const activeEpisodeGroup = Math.min(Math.max(episodeGroup, 0), episodeGroupCount - 1)
+  const episodeGroupStart = activeEpisodeGroup * EPISODE_GROUP_SIZE
+  const visibleEpisodeIndices = mainEpisodeIndices.slice(episodeGroupStart, episodeGroupStart + EPISODE_GROUP_SIZE)
   const episodeGridRef = useRef<HTMLDivElement>(null)
   const revealEpisodeRef = useRef<number | null>(null)
   const chooseEpisode = (index: number) => {
+    const position = mainEpisodeIndices.indexOf(index)
+    if (position >= 0) setEpisodeGroup(Math.floor(position / EPISODE_GROUP_SIZE))
     setEpisodeChoice(index)
     revealEpisodeRef.current = index
   }
+  const jumpToEpisode = () => {
+    const raw = Number.parseInt(episodeJump.trim(), 10)
+    if (!Number.isFinite(raw) || mainEpisodeIndices.length === 0) return
+    const wanted = Math.min(Math.max(raw, 1), mainEpisodeIndices.length)
+    let position = mainEpisodeIndices.findIndex(index => episodeNumber(episodes[index]?.name ?? '', 0) === wanted)
+    if (position < 0) position = wanted - 1
+    chooseEpisode(mainEpisodeIndices[Math.min(Math.max(position, 0), mainEpisodeIndices.length - 1)])
+    setEpisodeJump('')
+  }
+  useEffect(() => {
+    const position = mainEpisodeIndices.indexOf(safeIndex)
+    setEpisodeGroup(position >= 0 ? Math.floor(position / EPISODE_GROUP_SIZE) : 0)
+    // 只在当前集/线路/条目变化时把分组跟到当前集；用户主动切分组标签时不被重置。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [safeIndex, line?.id, film?.key])
   useEffect(() => {
     const reveal = revealEpisodeRef.current
     if (reveal === null || reveal !== safeIndex) return
@@ -329,7 +327,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       grid.querySelector<HTMLElement>(`[data-episode-index="${reveal}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [safeIndex, line?.id])
+  }, [safeIndex, line?.id, activeEpisodeGroup])
   const selectedProxyNeeded = Boolean(speeds[line?.id ?? '']?.ok && speeds[line?.id ?? '']?.path === 'proxy')
   const playable = useMemo(
     () => (film && line ? buildCmsPlayable(film, line.id, safeIndex, { preferProxy: selectedProxyNeeded }) : null),
@@ -393,8 +391,8 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       unmatchedCount: film ? 0 : films.length,
       allLinesFailed,
       recommendedLineName: recommendedLine?.sourceName,
-      recommendedLineClean: Boolean(recommendedLine && lineCleanlinessOf(recommendedLine.id, recommendedLine.sourceName) === 'clean'),
-      recommendedLineState: recommendedLine ? lineCleanlinessOf(recommendedLine.id, recommendedLine.sourceName) : undefined,
+      recommendedLineClean: Boolean(recommendedLine),
+      recommendedLineState: recommendedLine ? 'clean' : undefined,
       episodeCount,
       updateStatus,
     })
@@ -422,7 +420,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
     warmSourceHosts(urls)
   }, [film])
 
-  // 线路测速：全量测，5 并发。首条测通就立刻自动选中，之后陆续回来的更快线路继续替换——
+  // 线路测速：全量测，5 并发，只用于标签展示和排序参考，不再用测速回包自动改默认选中线路（避免推荐/选中来回跳）。
   // 只测前几条的话后面永远是盲区，坏线也等不到被重测解锁；5 路并行把 25 条线路的最坏等待从 ~42s 压到 ~25s。
   // 量的是「这台设备此刻拉这条线首个分片」的耗时，结果落 localStorage，进房直接复用。
   useEffect(() => {
@@ -455,8 +453,6 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
         if (!speed.fromCache) noteLineResult(item.id, speed)
         speedsRef.current = { ...speedsRef.current, [item.id]: speed }
         setSpeedState({ film: film.key, map: speedsRef.current })
-        const best = fastestLine(film.lines, speedsRef.current)
-        if (best && !userPickedRef.current) setLineId(best)
       }
     }
     void Promise.all(Array.from({ length: Math.min(5, queue.length) }, worker))
@@ -507,21 +503,24 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       note: `片名：${film.name} · 线路：${sourceGroupName(line)} · 水印位置：${checkpointLabel}`,
     }).then(result => setFeedbackNotice(result.ok ? '水印已反馈到后台工单' : ''))
     const currentSourceId = line.id.split(':')[0]
-    const next = allOrderedLines.find(
+    // 只自动换到已验证·画面干净且同站之外的第一条；没有就停手，让用户手动选线，不拿未抽检线凑数。
+    const next = film.lines.find(
       item =>
         item.id !== line.id &&
         item.id.split(':')[0] !== currentSourceId &&
+        !isLineBlocked(item.id) &&
         !watermarkedIds.has(item.id) &&
         !isLineLocked(item.id) &&
-        !isLineBad(item.id),
+        !isLineBad(item.id) &&
+        lineCleanlinessOf(item.id, item.sourceName) === 'clean',
     )
     if (next) {
       setLineId(next.id)
       setEpisodeChoice(null)
       userPickedRef.current = true
-      setWatermarkNotice(`已记录「${sourceGroupName(line)}」有水印，自动换到「${sourceGroupName(next)}」`)
+      setWatermarkNotice(`已记录「${sourceGroupName(line)}」有水印，自动换到已验证干净的「${sourceGroupName(next)}」`)
     } else {
-      setWatermarkNotice('已记录水印；目前没有其他干净线路可选，建议换一部片')
+      setWatermarkNotice('已记录水印；目前没有其他已验证干净线路可选，请手动换线或换一部片')
     }
   }
 
@@ -720,7 +719,8 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                                 <strong>{mirror ? `镜像 ${index}` : group.name}</strong>
                                 <span className="cms-line-tags">
                                   {recommended && cleanState === 'clean' && <span className="cms-line-clean">推荐 · 已验证·画面干净</span>}
-                                  {recommended && cleanState === 'unknown' && <span className="cms-line-unknown">推荐 · 未抽检</span>}
+                                  {active && !recommended && !marked && cleanState === 'unknown' && <span className="cms-line-unknown">未抽检 · 开播前确认</span>}
+                                  {active && !recommended && !marked && cleanState === 'dirty' && <span className="cms-line-dirty">已标水印 · 开播前确认</span>}
                                   {marked && <span className="cms-line-dirty">可能有推广水印</span>}
                                   {quality && <span className="cms-line-quality">{quality}</span>}
                                   {episodeLabel && <span>{episodeLabel}</span>}
@@ -799,16 +799,17 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                   >
                     播不了？反馈
                   </button>
-                  {recommendedLine && (
+                  {recommendedLine ? (
                     <span className="cms-line-recommend">
-                      推荐线路 · {sourceGroupName(recommendedLine)}
-                      {watermarkedIds.has(recommendedLine.id)
-                        ? '（仅有脏线可用，可能有推广水印）'
-                        : lineCleanlinessOf(recommendedLine.id, recommendedLine.sourceName) === 'clean'
-                          ? ' · 已验证·画面干净'
-                          : ' · 未抽检'}
+                      推荐线路 · {sourceGroupName(recommendedLine)} · 已验证·画面干净（按干净且可播 + 原始顺序选第一条，不随测速跳线）
                     </span>
-                  )}
+                  ) : line ? (
+                    <span className="cms-line-recommend is-unknown">
+                      暂无已验证干净推荐线 · 当前默认 {sourceGroupName(line)}
+                      {lineCleanlinessOf(line.id, line.sourceName) === 'clean' ? '（已验证·画面干净）' : lineCleanlinessOf(line.id, line.sourceName) === 'dirty' ? '（已标可能有水印）' : '（未抽检）'}
+                      ，开播前会请你确认换线或继续
+                    </span>
+                  ) : null}
                   {(watermarkNotice || feedbackNotice) && (
                     <span className="cms-line-notice" role="status">
                       {watermarkNotice || feedbackNotice}
@@ -830,7 +831,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                 <summary>线路信息</summary>
                 <p>
                   {allLineGroups.length} 个站点 · {film.lines.length} 条线路 · 已验证·画面干净 {allOrderedLines.filter(item => lineCleanlinessOf(item.id, item.sourceName) === 'clean').length} 条 · 未抽检 {allOrderedLines.filter(item => lineCleanlinessOf(item.id, item.sourceName) === 'unknown').length} 条 ·{' '}
-                  {orderedLines.filter(item => speeds[item.id]?.ok).length} 条可以播；按干净度 &gt; 可播 &gt; 实测速度排序。
+                  {orderedLines.filter(item => speeds[item.id]?.ok).length} 条可以播；列表按干净度 &gt; 可播 &gt; 实测速度排序，推荐线固定选已验证干净线路中按原始顺序的第一条。
                 </p>
               </details>
             </div>
@@ -850,8 +851,56 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                     </button>
                   )}
                 </div>
+                <div className="cms-episode-tools">
+                  {episodeGroupCount > 1 && (
+                    <div className="cms-episode-groups" role="tablist" aria-label="选集分组">
+                      {Array.from({ length: episodeGroupCount }, (_, group) => {
+                        const start = group * EPISODE_GROUP_SIZE
+                        const end = Math.min(mainEpisodeIndices.length, start + EPISODE_GROUP_SIZE)
+                        const active = group === activeEpisodeGroup
+                        return (
+                          <button
+                            key={group}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            className={`cms-episode-group-btn${active ? ' is-active' : ''}`}
+                            onClick={() => setEpisodeGroup(group)}
+                          >
+                            {start + 1}–{end}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                  <div className="cms-episode-jump">
+                    <label>
+                      <span>跳集</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={mainEpisodeIndices.length}
+                        inputMode="numeric"
+                        value={episodeJump}
+                        placeholder={`1–${mainEpisodeIndices.length}`}
+                        aria-label={`跳转到第几集，共 ${mainEpisodeIndices.length} 集`}
+                        onChange={event => setEpisodeJump(event.target.value)}
+                        onKeyDown={event => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault()
+                            jumpToEpisode()
+                          }
+                        }}
+                      />
+                    </label>
+                    <button type="button" className="cms-episode-jump-btn" onClick={jumpToEpisode}>
+                      跳转
+                    </button>
+                    <em>共 {mainEpisodeIndices.length} 集 · 每 {EPISODE_GROUP_SIZE} 集一组</em>
+                  </div>
+                </div>
                 <div className="cms-episode-grid" role="listbox" aria-label="选择集数" ref={episodeGridRef}>
-                  {mainEpisodeIndices.map(index => {
+                  {visibleEpisodeIndices.map(index => {
                     const episode = episodes[index]
                     const active = index === safeIndex
                     return (

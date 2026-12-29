@@ -151,6 +151,10 @@ export function cmsSearchQuery(rawQuery: string): string {
 export function baseTitleName(name: string): string {
   return normalizeName(name)
     .replace(/(?:第[0-9一二三四五六七八九十百]+(?:季|部)|season[0-9]+|s[0-9]{1,2})$/i, '')
+    // 同剧国语/粤语两版只留一条，避免同剧占首屏多格。
+    .replace(/^(.{2,}?)(?:国语|粤语|普通话|原声版?)$/u, '$1')
+    // 「家在澳门」与「家在澳门2026」这类把年份写进片名的近重复合并。
+    .replace(/^(.{2,}?)(?:19|20)\d{2}$/u, '$1')
     .replace(/^(?:电视剧|电影|大电影|动画|剧场版|后宫|新)(?=.)/, '')
 }
 
@@ -165,9 +169,9 @@ function normalizeYear(year: string): string {
  * 混合采集站会把成人条目混在普通分类里，单靠片源标记会漏进首页与搜索。
  */
 const ADULT_TYPE_RE =
-  /(情色|色情|伦理|福利|写真|萝莉|少女|国产视频|国产传媒|传媒|探花|素人|自拍|偷拍|主播|麻豆|91|成人|三级|理论|微拍|直播|网红|黑料|av|人妻|制服|诱惑|cosplay|换脸|国产专区|抖音视频|抖音|网曝|泄密|流出|无码|有码|女优|中文字幕|精品|御姐|女同|同性|熟女|少妇|学生|空姐|护士|丝袜|美腿|巨乳|大奶|爆乳|童颜|嫩模|激情|偷情|出轨|约会|里番|辣妹|古装扮演|瑜伽裤|欧美系列|网爆黑料|绿帽|国产大制作|淫妻|自拍偷拍|主播女网红|深夜视频)/i
+  /(情色|色情|伦理|福利|写真|萝莉|少女|国产视频|国产传媒|传媒|探花|素人|自拍|偷拍|主播|麻豆|91|成人|三级|理论|微拍|直播|网红|黑料|av|片商|人妻|制服|诱惑|cosplay|换脸|国产专区|抖音视频|抖音|网曝|泄密|流出|无码|有码|女优|中文字幕|精品|御姐|女同|同性|熟女|少妇|学生|空姐|护士|丝袜|美腿|巨乳|大奶|爆乳|童颜|嫩模|激情|偷情|出轨|约会|里番|辣妹|古装扮演|瑜伽裤|欧美系列|网爆黑料|绿帽|国产大制作|淫妻|自拍偷拍|主播女网红|深夜视频|强奸|乱伦|嫖娼|约啪|裸舞)/i
 const ADULT_TITLE_RE =
-  /(探花|麻豆|无码|有码|无套|内射|中出|颜射|口交|自慰|潮吹|约炮|嫖娼|爆操|猛插|性交|乱伦|迷奸|嫩妹|少萝|淫妻|淫水|调教|女优|成人|流出|里番|人妻|制服|诱惑|cosplay|换脸|自拍|偷拍|网曝|泄密)/i
+  /(探花|麻豆|无码|有码|无套|内射|中出|颜射|口交|自慰|潮吹|约炮|约啪|嫖娼|爆操|猛插|性交|乱伦|强奸|迷奸|嫩妹|少萝|淫妻|淫水|调教|女优|成人|流出|里番|人妻|制服|诱惑|cosplay|换脸|自拍|偷拍|网曝|泄密|小穴|屁眼|巨乳|爆乳|骚逼|骚货|鸡巴|裸舞|露点|下药)/i
 
 function isAdultMeta(name: string, type: string): boolean {
   return ADULT_TYPE_RE.test(type) || ADULT_TITLE_RE.test(name)
@@ -510,14 +514,19 @@ function toBrowseFilm(film: CollectedFilm, options: { includeRawScore?: boolean 
 /** 首页搜索用摘要：只保留海报/年份/类型/线路与站点数，不带任何剧集地址或签名，体积只有几 KB。 */
 export async function browseCms(rawQuery: string, env: RoomEnv): Promise<CmsBrowseResponse> {
   const collected = await collectCms(rawQuery, env, true)
-  // 18+ 不再单独过滤：普通与成人条目一起按相关度/来源顺序返回，只保留 18+ 标记供界面提示。
-  const films = collected.films.slice(0, MAX_BROWSE_FILMS).map(toBrowseFilm)
+  const normal: CmsBrowseFilm[] = []
+  const adult: CmsBrowseFilm[] = []
+  // 普通区与 18+ 区各自最多 30 部：成人源再多也不会把普通在线片源挤出前 12 条。
+  for (const film of collected.films) {
+    const bucket = film.adultOnly || film.adultMeta ? adult : normal
+    if (bucket.length >= MAX_BROWSE_FILMS) continue
+    bucket.push(toBrowseFilm(film))
+  }
   return {
     query: collected.query,
     sources: collected.sources,
-    films,
-    // @deprecated since 1.9.2 — 兼容旧客户端字段，固定为空；新逻辑不要消费。
-    adultFilms: [],
+    films: normal,
+    adultFilms: adult,
   }
 }
 
@@ -640,13 +649,16 @@ export async function browseCmsHome(env: RoomEnv): Promise<CmsHomeResponse> {
     b: CollectedFilm & { sites: Set<string> },
   ) => rankOf(b) - rankOf(a) || (b.latest || '').localeCompare(a.latest || '')
 
+  // 首页任何区块都不收成人、体育/直播、无海报占位；未收录区也不是垃圾桶。
+  const homeEligible = reliable.filter(film => catalogCandidateTier(film) > 0 && Boolean(film.poster))
   // 候选池先看类型是否像正经电影/剧集，再按原综合权重排；保证短剧/体育不挤掉真正的影视剧。
-  const candidates = reliable
-    .filter(film => catalogCandidateTier(film) > 0)
+  const candidates = homeEligible
+    .filter(film => catalogCandidateTier(film) === 2)
+    .concat(homeEligible.filter(film => catalogCandidateTier(film) === 1))
     .sort((a, b) => catalogCandidateTier(b) - catalogCandidateTier(a) || orderByRank(a, b))
     .slice(0, HOME_CANDIDATE_LIMIT)
   const candidateKeys = new Set(candidates.map(film => film.key))
-  const fallback = reliable
+  const fallback = homeEligible
     .filter(film => !candidateKeys.has(film.key))
     .sort(orderByRank)
     .slice(0, HOME_FALLBACK_LIMIT)

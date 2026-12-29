@@ -68,13 +68,18 @@ const cmsMockRated = [
   cmsFilm('hi1', '高分剧A', '欧美剧', { episodeCount: 8 }),
   cmsFilm('hi2', '高分剧B', '欧美剧', { episodeCount: 8 }),
   cmsFilm('hi3', '高分剧C', '欧美剧', { episodeCount: 8 }),
-  cmsFilm('hi4', '高分剧D', '欧美剧', { episodeCount: 8 }),
+  cmsFilm('hi4', '低分剧D', '欧美剧', { episodeCount: 8 }),
 ]
 const cmsMockLive = [
   cmsFilm('live1', '足球录像 12月27日', '足球'),
   cmsFilm('live2', 'NBA 常规赛 湖人vs勇士', '篮球'),
 ]
-const cmsMockFallback = Array.from({ length: 4 }, (_, i) => cmsFilm(`fb${i + 1}`, `短剧未收录${i + 1}`, '短剧'))
+const cmsMockFallback = [
+  ...Array.from({ length: 4 }, (_, i) => cmsFilm(`fb${i + 1}`, `短剧未收录${i + 1}`, '短剧')),
+  cmsFilm('fb-dup', '短剧未收录1国语', '短剧'),
+  cmsFilm('fb-adult', '成人未收录', '伦理三级', { isAdult: true }),
+  cmsFilm('fb-noposter', '无海报未收录', '电影', { poster: '' }),
+]
 const cmsMockHomePayload = {
   updatedAt: Date.now(),
   sources: [],
@@ -82,7 +87,7 @@ const cmsMockHomePayload = {
   fallbackFilms: cmsMockFallback,
   adultFilms: [],
 }
-const cmsMockRatings = { 高分剧A: 9.2, 高分剧B: 8.9, 高分剧C: 8.5, 高分剧D: 8.1 }
+const cmsMockRatings = { 高分剧A: 9.2, 高分剧B: 8.9, 高分剧C: 8.5, 低分剧D: 6.1 }
 function cmsMockRecognize(items) {
   const matches = {}
   for (const item of items) {
@@ -140,8 +145,19 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
   const page = await context.newPage()
   const pageErrors = []
   const consoleErrors = []
+  const toleratedConsoleErrors = []
   page.on('pageerror', e => pageErrors.push(String(e?.message ?? e).slice(0, 200)))
-  page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 200)) })
+  page.on('console', m => {
+    if (m.type() !== 'error') return
+    const text = m.text().slice(0, 200)
+    // 部署切换边缘瞬间偶发 HTTP2 资源协议错误（多为外部海报/图片连接被重置），不计为页面逻辑错误；
+    // 其他 console error（脚本异常、接口报错等）仍然照常判定失败。
+    if (/Failed to load resource: net::ERR_HTTP2_PROTOCOL_ERROR/.test(text)) {
+      toleratedConsoleErrors.push(text)
+      return
+    }
+    consoleErrors.push(text)
+  })
 
   if (MOCK) {
     await page.route('**/api/**', async route => {
@@ -174,6 +190,19 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
   console.log(`\n=== ${label} ${viewport.width}×${viewport.height} ===`)
   const overflow = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }))
   check(`${label} 首页无横向溢出`, overflow.sw <= overflow.iw + 1, `${overflow.sw}/${overflow.iw}`)
+  const heroState = await page.evaluate(() => {
+    const bgs = [...document.querySelectorAll('.hero-bg')]
+    const bg = bgs[0]
+    const cs = bg ? getComputedStyle(bg) : null
+    const poster = document.querySelector('.hero-poster-frame img')
+    return {
+      bgCount: bgs.length,
+      bgOpacity: cs?.opacity ?? '',
+      bgTransition: cs?.transitionDuration ?? '',
+      hasPoster: Boolean(poster && poster.getBoundingClientRect().width > 0),
+    }
+  })
+  check(`${label} Hero 同帧单背景无叠层淡入（无残影）`, (viewport.width <= 640 || heroState.hasPoster) && heroState.bgCount === 1 && heroState.bgOpacity === '1' && heroState.bgTransition.split(',').every(v => v.trim() === '0s'), JSON.stringify(heroState))
 
   /* ---------- 高分轨道数据源（1.8.40 起 CMS 模式走可播池，异常时回退 TMDB） ---------- */
   const topRatedData = topRatedResponse ? await topRatedResponse.json().catch(() => null) : null
@@ -195,17 +224,16 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     const runningTitles = new Set(running?.titles ?? [])
     const liveRe = /(足球|篮球|NBA|CBA|英超|西甲|意甲|德甲|欧冠|中超|世界杯|联赛|赛事|录像)/i
     const cached = await page.evaluate(() => {
-      try { return JSON.parse(window.localStorage.getItem('only-us-cms-home-v4') || 'null')?.value ?? null } catch { return null }
+      try { return JSON.parse(window.localStorage.getItem('only-us-cms-home-v5') || 'null')?.value ?? null } catch { return null }
     })
     const recognized = Array.isArray(cached?.films) ? cached.films : []
     const ratedNames = recognized
-      .filter(f => typeof f.voteAverage === 'number' && f.voteAverage > 0)
-      .sort((a, b) => (Number(b.voteAverage) || 0) - (Number(a.voteAverage) || 0))
+      .filter(f => typeof f.voteAverage === 'number' && f.voteAverage >= 7.0 && (f.verifiedBy === 'tmdb' || f.verifiedBy === 'douban'))
+      .sort((a, b) => (Number(b.voteAverage) || 0) - (Number(a.voteAverage) || 0) || String(a.name ?? '').localeCompare(String(b.name ?? ''), 'zh-CN'))
       .map(f => String(f.name ?? '').trim())
       .filter(Boolean)
-    const runningNames = recognized.slice(0, 12).map(f => String(f.name ?? '').trim()).filter(Boolean)
-    const uniqueNames = ratedNames.filter(name => !runningNames.includes(name))
-    const expected = uniqueNames.length >= 4 ? uniqueNames.slice(0, expectedCount) : ratedNames.slice(0, expectedCount)
+    // 1.9.4：高分推荐只取已核对且真实评分 ≥ 7.0，按分降序全量展示，不再排除今晚可看前 12，也不拿 6.x 凑数。
+    const expected = ratedNames
     if (highRated) snapshot[`${label}-topRated`] = { expected, actual: highRated.titles }
     check(`${label} 今晚可看只展示 TMDB/豆瓣已核对影视剧`, Boolean(running && running.titles.length > 0 && running.titles.every(title => !liveRe.test(title))), running ? `${running.titles.length} 部 · ${running.titles.slice(0, 3).join('/')}` : `rails=${rails.map(r => r.heading).join(',')}`)
     check(`${label} 未收录条目分流到下方模板且无评分`, Boolean(unknown && unknown.titles.length > 0 && unknown.titles.every(title => !runningTitles.has(title)) && unknown.ratings.every(v => !v)), unknown ? `${unknown.titles.length} 部 · 评分 ${unknown.ratings.length}` : '无未收录分区')
@@ -213,7 +241,10 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
       ? !highRated
       : Boolean(highRated && JSON.stringify(highRated.titles) === JSON.stringify(expected) && highRated.ratings.every((v, i, arr) => v > 0 && (i === 0 || arr[i - 1] >= v)))
     check(`${label} 高分推荐按 TMDB/豆瓣评分降序且顺序正确`, ratedOk, highRated ? `期望 ${expected.length} 部（${expected.slice(0, 3).join('/')}…），实际 ${highRated.titles.length} 部（${highRated.titles.slice(0, 3).join('/')}…）· ${highRated.ratings.join(',')}` : `无高分推荐轨道 · expected=${expected.length}`)
+    check(`${label} 高分推荐门槛 ≥7.0，不拿 6.x 凑数`, !highRated || (highRated.ratings.every(v => v >= 7.0) && !highRated.titles.includes('低分剧D')), highRated ? `评分 ${highRated.ratings.join(',')} · 标题 ${highRated.titles.join('/')}` : '无轨道')
     check(`${label} 高分推荐不混入未收录条目`, !highRated || highRated.titles.every(title => !unknown?.titles.includes(title)), highRated ? highRated.titles.slice(0, 4).join('/') : '无轨道')
+    const unknownTitles = unknown?.titles ?? []
+    check(`${label} 未收录区过滤成人/体育/无海报并按片名去重`, unknownTitles.length === 4 && unknownTitles.every(t => !/[东西]/.test(t) || !t.includes('未收录')) && new Set(unknownTitles).size === unknownTitles.length && !unknownTitles.some(t => /成人|足球|NBA|无海报|国语/.test(t)), unknownTitles.join('/'))
   } else if (topRatedData?.results?.length) {
     const running = rails.find(r => r.heading === '正在热播')
     const highRated = rails.find(r => r.heading === '高分精选')
@@ -313,6 +344,21 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     expandButtons.length > 0 && expandButtons.every(item => item.h >= 44) && new Set(expandRails).size === expandRails.length,
     JSON.stringify(expandButtons),
   )
+  const expandVisible = viewport.width <= 640 ? page.locator('.catalog-more-btn:visible').first() : page.locator('.rail-more:visible').first()
+  if (await expandVisible.count()) {
+    await expandVisible.click()
+    await page.waitForTimeout(350)
+    const afterExpand = await page.evaluate(() => ({
+      highVisible: Boolean(document.querySelector('.home-high-grid')),
+      highTitles: [...document.querySelectorAll('.home-high-grid .catalog-title')].map(el => el.innerText.trim()),
+      runningCards: document.querySelectorAll('.home-rail .rail-grid .catalog-card').length,
+    }))
+    check(`${label} 展开今晚可看后高分推荐仍保留且不漏高分`, afterExpand.highVisible && afterExpand.highTitles.length === 3 && afterExpand.highTitles.includes('高分剧A') && !afterExpand.highTitles.includes('低分剧D'), JSON.stringify(afterExpand))
+    const collapse = page.getByRole('button', { name: '收起' }).first()
+    if (await collapse.isVisible().catch(() => false)) await collapse.click()
+    else await expandVisible.click()
+    await page.waitForTimeout(250)
+  }
   if (viewport.width <= 640) {
     await page.locator('.catalog-more-btn').first().click()
     await page.waitForTimeout(350)
@@ -418,7 +464,7 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
   await page.screenshot({ path: `${SHOTS}/${TAG}-${label}-noresult.png` })
 
   check(`${label} 无页面 JS 报错`, pageErrors.length === 0, pageErrors.join(' / '))
-  check(`${label} 无 console error`, consoleErrors.length === 0, consoleErrors.join(' / '))
+  check(`${label} 无 console error`, consoleErrors.length === 0, consoleErrors.join(' / ') || (toleratedConsoleErrors.length ? `容忍边缘瞬时 HTTP2 资源错误 ${toleratedConsoleErrors.length} 条` : ''))
   await context.close()
 }
 

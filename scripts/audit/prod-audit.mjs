@@ -233,10 +233,21 @@ let fatal = null
 const perfSummary = { order: 'mobile-first-then-desktop', mobile: null, desktop: null }
 try {
   // ---------- 1. 版本 / SW 一致性 ----------
-  const ver = await httpGet(`/version.json?t=${Date.now()}`)
-  let onlineVer = null
-  try { onlineVer = JSON.parse(ver.text).version } catch {}
+  // 以 /build.json 为准（包含 version / commit / builtAt）；部署切换后边缘可能短暂返回旧缓存，
+  // 做几次短重试等版本对齐，避免把部署竞态误判成发布失败。
   const localVer = (readFileSync(join(REPO, 'src/version.ts'), 'utf8').match(/['"](1\.[0-9.]+)['"]/) ?? [])[1] ?? null
+  let buildBody = null
+  let buildRaw = ''
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const buildRes = await httpGet(`/build.json?t=${Date.now()}`)
+    buildRaw = buildRes.text
+    try { buildBody = JSON.parse(buildRes.text) } catch { buildBody = null }
+    if (buildBody && String(buildBody.version || '') === localVer) break
+    if (attempt < 5) await sleep(1500)
+  }
+  const onlineVer = buildBody && buildBody.version ? String(buildBody.version) : null
+  const onlineCommit = buildBody && buildBody.commit ? String(buildBody.commit) : ''
+  check('build-json', '线上 /build.json 返回 JSON（含版本/commit/构建时间）', Boolean(buildBody && onlineVer && buildBody.builtAt), buildBody ? `v${onlineVer} · ${String(onlineCommit).slice(0, 7)} · ${buildBody.builtAt ?? '?'}` : `返回非 JSON：${buildRaw.slice(0, 80)}`)
   check('version', `线上版本 ${onlineVer ?? '未取到'}`, Boolean(onlineVer), `仓库 ${localVer}`)
   if (onlineVer && localVer && onlineVer !== localVer) {
     check('version-sync', '线上版本与仓库一致', false, `线上 ${onlineVer} ≠ 仓库 ${localVer}（疑似忘记发布或回滚）`)

@@ -8,9 +8,9 @@
  *   3) 发布前 lint（0 errors 才能部署）
  *   4) wrangler pages deploy dist --project-name only-us-lite --branch main（部署这份 dist，不再二次构建）
  *   5) 等生产 /build.json 与本地 version + commit + builtAt + distSha256 四项一致
- *   6) node scripts/audit/prod-audit.mjs      （主链路 + 房间 + 播放 + 换线 + 搜索缓存，20 项）
+ *   6) node scripts/audit/prod-audit.mjs      （主链路 + 房间 + 播放 + 换线 + 搜索缓存，21 项）
  *   5) node scripts/audit/push-report.mjs     （把 latest.json 回传生产后台「发布与体检」）
- *   6) node scripts/audit/ux-state-audit.mjs  （正常界面首页状态，45 项）
+ *   6) node scripts/audit/ux-state-audit.mjs  （正常界面首页状态，55 项）
  *   7) node scripts/audit/room-mobile-ui.mjs  （房间移动端顶栏/加载叠层/等待态，19 项）
  *   8) node scripts/audit/player-immersion-audit.mjs（播放器沉浸式交互，28 项）
  *   9) node scripts/audit/room-join-sync-audit.mjs（播放中加入房间同步回归，7 项）
@@ -20,7 +20,7 @@
  *  13) node scripts/audit/admin-prod-smoke.mjs（后台桌面+手机全 tab，26 项）
  *  14) node scripts/audit/copy-prod-smoke.mjs （生产文案契约，10 项）
  *  15) node scripts/audit/solo-viewing-audit.mjs（单人观看 B 方案回归，43 项）
- *  16) node scripts/audit/p1-episode-line-gate.mjs（多集默认选集 + 未抽检线路确认回归，12 项）
+ *  16) node scripts/audit/p1-episode-line-gate.mjs（多集默认选集 + 默认线路干净/稳定 + 续播询问回归，19 项）
  *   任一步失败 → 退出码非 0，不得宣称发布成功。
  *
  * 只做实测、不部署：

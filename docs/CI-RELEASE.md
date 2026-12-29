@@ -7,7 +7,7 @@
 | 触发 | Job | 行为 | 生产 D1 |
 |---|---|---|---|
 | `pull_request` | `preview-gate` | 干净工作区校验 → `npm run build` → `npm run lint` | **不访问**：不部署、不读取 Cloudflare / ADMIN 密钥、不跑写库门禁 |
-| `push main` / `workflow_dispatch` | `release-production` | `npm ci` → clean 校验 → 保存上一个成功 production deployment → `npm run deploy:verify`（只构建一次并校验 distSha256 → 发布前 lint → 部署同一份 dist → 生产 312 项实测）→ 失败自动回滚并显式告警；全过后发布完整回滚包 Release（保留最近 3 个） | 仅通过生产域名执行发布后门禁 |
+| `push main` / `workflow_dispatch` | `release-production` | `npm ci` → clean 校验 → 保存上一个成功 production deployment → `npm run deploy:verify`（只构建一次并校验 distSha256 → 发布前 lint → 部署同一份 dist → 生产 330 项实测）→ 失败自动回滚并显式告警；全过后发布完整回滚包 Release（保留最近 3 个） | 仅通过生产域名执行发布后门禁 |
 
 ### 同一产物（只构建一次）
 
@@ -29,7 +29,7 @@
 
 ### 完整回滚包（dist + functions + wrangler.jsonc + migrations）
 
-- 只有 `deploy` 步骤成功（部署 + 312 项实测全过）才允许发布回滚包；失败构建不会进入 Release。
+- 只有 `deploy` 步骤成功（部署 + 330 项实测全过）才允许发布回滚包；失败构建不会进入 Release。
 - `scripts/ci-rollback-release.sh` 生成 `only-us-<version>-<short>-rollback.tar.gz`，包含：
   `dist/`（含已编译 `_worker.js`）、`functions/`、`wrangler.jsonc`、`db/`（含 `db/migrations/`）、`package.json`、`package-lock.json`、`ROLLBACK.md`。
 - Release 附 `.sha256`、标注真实 commit，`rollback-*` Release 按创建时间只保留最近 3 个。
@@ -82,3 +82,9 @@ node scripts/deploy-verified.mjs --verify-only
 
 - `home-motion` 3 项：`hero-actions-fit` 改为检查真实圆点包围盒与按钮无重叠 + 2px 几何容差；`nav-top-bar` / `nav-scroll-bar` 背景统一读取 `--bg-0` token，RGB ±2 容差；CSS 注释同步改为 `--bg-0`。
 - 死代码：删除 `functions/lib/home-curated.json`、`scripts/build-home-curated.mjs`、`scripts/enrich-home-curated.mjs` 及后台 `titles/seed` 回填入口；旧 18+ 契约测试移到 `scripts/audit/archive/`；`adultFilms` 标注 `@deprecated since 1.9.2`。
+
+## 1.9.4（2026-12-29）
+
+- 生产门禁合计更新为 330 项：`prod-audit` 21 项（新增 `/build.json` 直接返回 JSON 且 version/commit/builtAt 可核对）、`ux-state-audit` 55 项（三轨口径、未收录过滤、展开保留高分、Hero 同帧单背景）、`p1-episode-line-gate` 19 项（选集分组/跳集、续播询问、默认线路干净与稳定）。
+- 部署后版本核对改读 `/build.json`，最多 6 次×1.5s 重试等生产对齐，避免部署瞬间读到旧版本误判。
+- UI 门禁对 `Failed to load resource: net::ERR_HTTP2_PROTOCOL_ERROR` 瞬时控制台报错单独记录为 tolerated，不计入失败。

@@ -28,10 +28,10 @@ export function LineGateDialog({ sourceName, cleanliness, onConfirm, onSwitch, o
     >
       <section className="line-gate-card" role="alertdialog" aria-labelledby="line-gate-title" aria-describedby="line-gate-desc">
         <strong id="line-gate-title" className="line-gate-title">
-          {dirty ? '这条线路已被标记可能有水印' : '这条线路还没抽检'}
+          {dirty ? '这条线路可能有水印，首帧可能含水印' : '这条线路还没抽检，首帧可能含水印'}
         </strong>
         <p id="line-gate-desc" className="line-gate-desc">
-          「{sourceName}」{dirty ? '之前被标记过画面水印，' : '没有抽检记录，'}片头可能带博彩或推广水印。可以换一条线路，或继续播放。
+          「{sourceName}」{dirty ? '之前被标记过画面水印，' : '没有抽检记录，'}首帧可能带博彩或推广水印。没有已验证干净的线路时，请先选择换线或继续。
         </p>
         <div className="line-gate-actions">
           <button type="button" className="line-gate-switch" onClick={onSwitch}>
