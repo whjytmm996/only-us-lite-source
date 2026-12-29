@@ -146,7 +146,15 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
   const pageErrors = []
   const consoleErrors = []
   const toleratedConsoleErrors = []
+  const imageServerErrors = []
+  const otherServerErrors = []
   page.on('pageerror', e => pageErrors.push(String(e?.message ?? e).slice(0, 200)))
+  page.on('response', res => {
+    if (res.status() < 500) return
+    const entry = { status: res.status(), url: res.url().slice(0, 180) }
+    if (res.request().resourceType() === 'image') imageServerErrors.push(entry)
+    else otherServerErrors.push(entry)
+  })
   page.on('console', m => {
     if (m.type() !== 'error') return
     const text = m.text().slice(0, 200)
@@ -158,6 +166,25 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     }
     consoleErrors.push(text)
   })
+  const classifyConsoleErrors = () => {
+    const real = []
+    const tolerated = [...toleratedConsoleErrors]
+    for (const text of consoleErrors) {
+      const match = text.match(/Failed to load resource: the server responded with a status of (\d+)/)
+      if (match) {
+        const code = Number(match[1])
+        const apiHit = otherServerErrors.find(item => item.status === code)
+        const imageHit = imageServerErrors.find(item => item.status === code)
+        // 只容忍纯图片资源的 5xx（外部图床/海报偶发 502，页面有兜底）；任何接口 5xx 仍判失败。
+        if (!apiHit && imageHit) {
+          tolerated.push(`${text} @ ${imageHit.url}`)
+          continue
+        }
+      }
+      real.push(text)
+    }
+    return { real, tolerated }
+  }
 
   if (MOCK) {
     await page.route('**/api/**', async route => {
@@ -484,8 +511,14 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
   check(`${label} 无结果提示位于热门上方且文案指向下方`, empty.railsBelow && empty.text.includes('没有找到「zzzz不存在zzzz」') && empty.text.includes('下面'), `${empty.top} < ${empty.railsTop} · ${empty.text}`)
   await page.screenshot({ path: `${SHOTS}/${TAG}-${label}-noresult.png` })
 
+  const classifiedConsole = classifyConsoleErrors()
   check(`${label} 无页面 JS 报错`, pageErrors.length === 0, pageErrors.join(' / '))
-  check(`${label} 无 console error`, consoleErrors.length === 0, consoleErrors.join(' / ') || (toleratedConsoleErrors.length ? `容忍边缘瞬时 HTTP2 资源错误 ${toleratedConsoleErrors.length} 条` : ''))
+  check(
+    `${label} 无 console error`,
+    classifiedConsole.real.length === 0,
+    classifiedConsole.real.join(' / ') ||
+      (classifiedConsole.tolerated.length ? `容忍图片/HTTP2 资源偶发错误 ${classifiedConsole.tolerated.length} 条` : ''),
+  )
   await context.close()
 }
 
