@@ -5,6 +5,7 @@
  *   期望不重试三轮，A 最多请求 3 次以内就切到线路 B 并出帧。
  * 场景 B（hang）：线路 A 的代理一直不回（首帧永远不来）——
  *   期望 8 秒自动换线到 B 并出帧（不依赖上层 cms 换线回调）。
+ * 1.9.13：默认线失败后不再停在旧「未抽检确认」，直接按可用顺序自动切下一条，无需人工确认。
  *
  * 用法：BASE=http://127.0.0.1:8788 CHROME_PATH=/usr/local/bin/chromium node scripts/audit/hard-fail-failover.mjs
  */
@@ -106,14 +107,12 @@ async function run(mode) {
   })
 
   const context = await browser.newContext({ viewport: { width: 430, height: 932 }, isMobile: true, hasTouch: true })
+  // 房主端才会在 8 秒超时后本地自动换线；加入者走房间统一换线，这里按房主身份测播放器主路径。
+  await context.addInitScript(c => { try { sessionStorage.setItem(`only-us-host-${c}`, '1') } catch {} }, code)
   const page = await context.newPage()
   let hitsA = 0
   let hitsB = 0
-  let sawNotice = ''
-  let confirmed = false
-  let confirmAt = 0
-  let confirmText = ''
-  let silentBeforeConfirm = 0
+  let oldConfirmShown = false
   await page.route('**/api/hls**', async route => {
     const u = new URL(route.request().url())
     // 两种代理格式都要认：签名部署是 ?h=host&sig=...，未配密钥的部署是 ?url=<encoded>。
@@ -139,7 +138,6 @@ async function run(mode) {
     }
     if (h === B.host) {
       hitsB += 1
-      if (!confirmed) silentBeforeConfirm += 1
     }
     return route.continue()
   })
@@ -147,26 +145,23 @@ async function run(mode) {
   const t0 = Date.now()
   await page.goto(`${BASE}/?room=${code}`, { waitUntil: 'domcontentloaded', timeout: 30000 })
 
+  let notices = new Set()
   let firstFrameAt = 0
   for (let i = 0; i < 80; i += 1) {
     const snap = await page.evaluate(() => {
       const v = document.querySelector('video')
       const text = document.body.innerText.replace(/\s+/g, ' ')
-      const notice = (text.match(/已自动换线|已换到「[^」]+」|已切到「[^」]+」|没加载成功，已切到备用源「[^」]+」|首帧可能含水印/) || [''])[0]
+      const notice = (text.match(/已自动换线|已自动换到「[^」]+」|已换到「[^」]+」|已切到「[^」]+」|没加载成功，已切到备用源「[^」]+」|没出帧，自动换到「[^」]+」|首帧可能含水印/g) || [])
       const overlay = document.querySelector('.room-failure-veil')
-      const btn = overlay ? [...overlay.querySelectorAll('button')].find(b => /换到未抽检线路|换到可能有水印线路/.test(b.innerText)) : null
-      return { rs: v ? v.readyState : 0, notice, overlay: (overlay?.innerText || '').replace(/\s+/g, ' ').trim(), btnText: btn?.innerText?.trim() || '' }
+      return {
+        rs: v ? v.readyState : 0,
+        notice,
+        oldConfirm: Boolean(overlay && /首帧可能含水印/.test(overlay.innerText || '')),
+      }
     })
-    if (snap.notice) sawNotice = snap.notice
-    if (snap.overlay && snap.btnText) confirmText = snap.overlay
-    if (snap.btnText && !confirmed) {
-      confirmed = true
-      confirmAt = Date.now() - t0
-      await page.getByRole('button', { name: /换到(?:未抽检|可能有水印)线路/ }).first().click().catch(() => {})
-      await sleep(300)
-      continue
-    }
-    if (snap.rs >= 2 && confirmed) {
+    for (const n of snap.notice) notices.add(n)
+    if (snap.oldConfirm) oldConfirmShown = true
+    if (snap.rs >= 2) {
       firstFrameAt = Date.now() - t0
       break
     }
@@ -178,21 +173,19 @@ async function run(mode) {
     .catch(() => {})
   await context.close()
 
-  // 1.9.4 P0-2：A 死线后不许静默跳到未抽检/已标水印的 B；停在确认层「首帧可能含水印」，
-  // 用户点「换到未抽检/可能有水印线路」后才真正请求 B 并出帧。
-  const pass = firstFrameAt > 0 && hitsB > 0 && confirmed && silentBeforeConfirm === 0 && /首帧可能含水印/.test(confirmText)
+  // 1.9.13：A 死线后自动按可用顺序切 B 并出帧；不能再弹旧「首帧可能含水印」确认挡住起播。
+  const sawNotice = [...notices].find(n => /自动换|已自动换到|备用源|已换到|已切到/.test(n)) || ''
+  const pass = firstFrameAt > 0 && hitsB > 0 && !oldConfirmShown && Boolean(sawNotice)
   return {
     mode,
     pass,
     firstFrameAt,
-    confirmAt,
     hitsA,
     hitsB,
     sawNotice,
-    confirmText,
-    silentBeforeConfirm,
-    rule: 'A 失败后不静默切未抽检/脏线，先确认「首帧可能含水印」，确认后 25 秒内出帧',
-    budgetOk: pass && firstFrameAt - confirmAt <= 25000,
+    oldConfirmShown,
+    rule: 'A 失败后不弹旧确认，自动切到下一条可用线路并在 25 秒内出帧',
+    budgetOk: pass && firstFrameAt <= 25000,
   }
 }
 
@@ -203,7 +196,7 @@ const results = []
 for (const mode of modes) results.push(await run(mode))
 for (const r of results) {
   console.log(
-    `\n[${r.pass && r.budgetOk ? 'PASS' : 'FAIL'}] ${r.mode}：首帧 ${r.firstFrameAt || '-'}ms（确认时点 ${r.confirmAt || '-'}ms），A 请求 ${r.hitsA} 次，B 请求 ${r.hitsB} 次（确认前静默 ${r.silentBeforeConfirm} 次），确认块「${r.confirmText || '无'}」，提示「${r.sawNotice || '无'}」`,
+    `\n[${r.pass && r.budgetOk ? 'PASS' : 'FAIL'}] ${r.mode}：首帧 ${r.firstFrameAt || '-'}ms，A 请求 ${r.hitsA} 次，B 请求 ${r.hitsB} 次，旧确认层=${r.oldConfirmShown}，提示「${r.sawNotice || '无'}」`,
   )
 }
 await browser.close()

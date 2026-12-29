@@ -1178,6 +1178,43 @@ input:focus-visible {
   line-height: 1.6;
 }
 
+.player-error-lines,
+.room-failure-lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  max-width: 460px;
+  margin: var(--s-3) 0 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+
+.player-error-lines li,
+.room-failure-lines li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s-4);
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-sm);
+  background: var(--surface-a8);
+  font-size: var(--text-xs);
+}
+
+.player-error-lines b,
+.room-failure-lines b {
+  flex-shrink: 0;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.player-error-lines span,
+.room-failure-lines span {
+  color: var(--ink-2);
+  text-align: right;
+  word-break: break-word;
+}
+
 .player-error-actions {
   display: flex;
   flex-wrap: wrap;

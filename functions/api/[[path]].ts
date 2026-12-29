@@ -196,6 +196,7 @@ async function cachedCmsSearch(
   keyUrl: URL,
   producer: () => Promise<unknown>,
   fresh: boolean,
+  ttlMs: number = CMS_SEARCH_CACHE_TTL,
 ): Promise<Response> {
   const db = ctx.env.ROOM_DB
   const cacheKey = keyUrl.toString()
@@ -229,7 +230,7 @@ async function cachedCmsSearch(
 
   const data = await producer()
   const body = JSON.stringify(data)
-  const expiresAt = now + CMS_SEARCH_CACHE_TTL
+  const expiresAt = now + ttlMs
   memorySetCmsSearch(cacheKey, body, expiresAt)
   if (db) {
     try {
@@ -579,11 +580,17 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
     }
 
     if (path === '/cms/home') {
-      // 缓存键只保留路径 + 版本号：忽略外部附加 query，避免带不同参数的请求各建一份池子导致首页来回变。
+      // 缓存键只保留路径 + 版本号 + 上海自然日：同一天所有 worker/请求共用一份首页快照，
+      // TTL 到次日 00:00（UTC+8），避免 10 分钟一换池子让首页数量来回跳。
       const cacheUrl = new URL(url.pathname, url.origin)
-      cacheUrl.searchParams.set('v', '10')
+      const nowMs = Date.now()
+      const shanghaiNow = nowMs + 8 * 60 * 60 * 1000
+      const dayKey = new Date(shanghaiNow).toISOString().slice(0, 10)
+      const nextShanghaiMidnight = (Math.floor(shanghaiNow / 86_400_000) + 1) * 86_400_000 - 8 * 60 * 60 * 1000
+      cacheUrl.searchParams.set('v', '11')
+      cacheUrl.searchParams.set('day', dayKey)
       const fresh = url.searchParams.get('fresh') === '1'
-      return await cachedCmsSearch(ctx, cacheUrl, () => browseCmsHome(ctx.env), fresh)
+      return await cachedCmsSearch(ctx, cacheUrl, () => browseCmsHome(ctx.env), fresh, Math.max(60_000, nextShanghaiMidnight - nowMs))
     }
 
     // 首页候选片的 TMDB / 豆瓣身份核对：独立路由把外网 fetch 控制在 38 次以内，

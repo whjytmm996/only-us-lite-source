@@ -108,3 +108,8 @@ node scripts/deploy-verified.mjs --verify-only
 - 生产门禁合计更新为 330 项：`prod-audit` 21 项（新增 `/build.json` 直接返回 JSON 且 version/commit/builtAt 可核对）、`ux-state-audit` 55 项（三轨口径、未收录过滤、展开保留高分、Hero 同帧单背景）、`p1-episode-line-gate` 19 项（选集分组/跳集、续播询问、默认线路干净与稳定）。
 - 部署后版本核对改读 `/build.json`，最多 6 次×1.5s 重试等生产对齐，避免部署瞬间读到旧版本误判。
 - UI 门禁对 `Failed to load resource: net::ERR_HTTP2_PROTOCOL_ERROR` 瞬时控制台报错单独记录为 tolerated，不计入失败。
+
+## 1.9.13（2026-12-29）
+
+- 仍走 `.github/workflows/release.yml` 唯一流水线：PR clean-worktree preview-gate → push main 触发 `deploy:verify`（构建一次 + 生产门禁 + build.json 指纹校验 + 失败自动回滚）。
+- `scripts/audit/hard-fail-failover.mjs` 同步 1.9.13 口径：默认死线不再弹旧「首帧可能含水印」确认，自动切换下一条可用线路并在 25 秒内出帧。

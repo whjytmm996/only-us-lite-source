@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.9.13 · 2026-12-29
+
+- P0-1 自建房码一次直达：`resetRoomState()` 清空 `code` / `creatingRoom`，退房、解散、浏览器回退后详情页再次建房不会复用已回收旧房码；`browseForFilm()` 仍保留房码供空房挑片。
+- P0-2 默认线路自动换线：`Player` 自动换线不再被干净线确认弹窗阻断，按真实测速/可用顺序依次尝试未失败线路，最多自动尝试 3 条（含当前）；换线瞬间 `sourcePhase=loading` 并清空旧 `loadError`；全失败时错误卡逐条列出线路名与失败原因（`onAllSourcesFailed(reason, attempts)`）。`App` 顶部状态 / 错误卡 / 右栏「当前片源」统一由 `playingSourceName` 派生。
+- P0-3 Hero 背景图兜底：Hero 增加 `.hero-bg-fallback` 海报模糊铺底，主背景图 `onError` 退场后仍保留海报/渐变，不再透出纯黑。
+- P1 首页一致性：`homeTitleKey` 剥离零宽字符及「完结季/完结篇/全集」等后缀，跨轨去重覆盖《一念永恒》；`continueFilms` 按归一化片名归并继续看；高分推荐改为默认 12（手机 6）+「展开全部」；`/api/cms/home` 缓存键 `v=11` + 上海自然日、TTL 到次日 00:00，前端缓存 `only-us-cms-home-v9` 当日命中直接展示不重拉。
+
 ## 1.9.12 · 2026-12-29
 
 - 首页三轨去重（P0）：`mergeVerifiedPool` / `homeCmsCatalog` 统一经 `dedupeHomeFilms` 按 TMDB ID / 豆瓣 ID / 片名+年份合并，同片不再跨「今晚可看」「高分推荐」重复占位；`今晚可看` 全量无筛选时剔除 ≥7.0 已核对条目（归高分推荐），《偏爱之恋2》不再出现两次。
