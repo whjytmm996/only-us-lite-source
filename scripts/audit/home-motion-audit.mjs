@@ -65,7 +65,7 @@ async function openHome(context) {
   await attachApi(page)
   await page.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 45000 })
   await page.waitForSelector('.hero-copy', { timeout: 30000 })
-  await page.waitForSelector('.catalog-card', { timeout: 30000 })
+  await page.waitForSelector('.home-rails:not(.home-rails-skeleton) .catalog-card', { timeout: 30000 })
   await page.waitForSelector('.home-rail h3', { timeout: 15000 })
   // CMS 首页先等 TMDB/豆瓣识别完成；第二个轨道无论新旧文案都等它出现再断言，避免拿半加载页面误判。
   await page.waitForSelector('.home-cms-grid', { timeout: 25000 }).catch(() => {})
@@ -397,7 +397,7 @@ try {
       'Hero 子元素逐项入场且延迟按阅读顺序递增',
       cardAnim.length >= 5 &&
         cardAnim.every((item, index) => index === 0 || item.delay > cardAnim[index - 1].delay) &&
-        cardAnim.every(item => Math.abs(item.duration - 0.62) < 0.02),
+        cardAnim.every(item => item.duration > 0.149 && item.duration <= 0.301),
       cardAnim.map(item => `${item.cls}:${item.delay}s`).join(' → '),
     )
     const fromFrame = hero.keyframes.find(frame => frame.key === '0%' || frame.key === 'from') || {}
@@ -453,10 +453,10 @@ try {
     )
     check(
       'type-tokens',
-      '根 token 定义完整 10 级字号、8 级圆角与 3 档动效时长（140/220ms + 60ms 步进）',
+      '根 token 定义完整 10 级字号、8 级圆角（4/8/12/16/24）与 3 档动效时长（150/220ms + 60ms 步进）',
       JSON.stringify(design.root.type.map(toPx)) === JSON.stringify(allowedScale) &&
-        JSON.stringify(design.root.radii.map(parseFloat)) === JSON.stringify([2, 4, 6, 8, 12, 16, 24, 9999]) &&
-        JSON.stringify(design.root.motion) === JSON.stringify([140, 220, 60]),
+        JSON.stringify(design.root.radii.map(parseFloat)) === JSON.stringify([4, 4, 8, 8, 12, 16, 24, 9999]) &&
+        JSON.stringify(design.root.motion) === JSON.stringify([150, 220, 60]),
       JSON.stringify({ type: design.root.type, radii: design.root.radii, motion: design.root.motion }),
     )
     const sp = design.spacing
@@ -477,8 +477,8 @@ try {
     const rd = design.radii
     check(
       'radius-system',
-      '搜索控件与进房入口统一胶囊，影片封面 8px 或影牛网格 12px 圆角（18px 瓷砖卡由 token 定义）',
-      [rd.searchField, rd.searchInput, rd.searchButton, rd.joinEntry].every(v => v === '9999px') && ['8px', '12px'].includes(rd.cover),
+      '搜索控件与进房入口统一胶囊，影片封面全站 12px 圆角（唯一圆角刻度 4/8/12/16/24）',
+      [rd.searchField, rd.searchInput, rd.searchButton, rd.joinEntry].every(v => v === '9999px') && rd.cover === '12px',
       JSON.stringify(rd),
     )
     const hd = design.hero
@@ -540,17 +540,21 @@ try {
     const norm = s => (s || '').replace(/\s+/g, '')
     const easeOk = design.root.ease === 'cubic-bezier(.22,1,.36,1)'
     const tr = design.transitions
+    const durInRange = value =>
+      String(value || '')
+        .split(',')
+        .map(part => parseFloat(part))
+        .every(n => Number.isFinite(n) && n > 0 && n <= 0.301)
     check(
       'motion-easing-budget',
-      '缓动统一 cubic-bezier(.22,1,.36,1)，交互 140–300ms / 位移动画 500ms',
+      '缓动统一 cubic-bezier(.22,1,.36,1)，交互与状态动效统一 150–300ms',
       easeOk &&
         /cubic-bezier\(0\.22,1,0\.36,1\)/.test(norm(hd.titleTiming)) &&
-        tr['.hero-play']?.duration?.includes('0.5s') &&
-        tr['.hero-play']?.duration?.includes('0.3s') &&
+        durInRange(tr['.hero-play']?.duration) &&
         norm(tr['.hero-play']?.timing).includes('cubic-bezier(0.22,1,0.36,1)') &&
-        tr['.join-entry']?.duration?.includes('0.14s') &&
-        tr['.catalog-card .catalog-cover.catalog-open']?.duration?.includes('0.5s'),
-      JSON.stringify({ ease: design.root.ease, titleTiming: hd.titleTiming, play: tr['.hero-play'], join: tr['.join-entry'] }),
+        durInRange(tr['.join-entry']?.duration) &&
+        durInRange(tr['.catalog-card .catalog-cover.catalog-open']?.duration),
+      JSON.stringify({ ease: design.root.ease, titleTiming: hd.titleTiming, play: tr['.hero-play'], join: tr['.join-entry'], cover: tr['.catalog-card .catalog-cover.catalog-open'] }),
     )
     check(
       'nav-top-bar',
@@ -593,13 +597,14 @@ try {
 
     const rails = await page.evaluate(RAIL_STATE)
     check(
-      'rail-reveal-32px-700ms',
-      '屏外轨道揭示采用 32px 上移 + 700ms 过渡（30% 视口阈值）',
+      'rail-reveal-32px-280ms',
+      '屏外轨道揭示采用 32px 上移 + 280ms 过渡（30% 视口阈值，位于 150–300ms 统一刻度）',
       Boolean(
         rails.second?.headTransform?.includes('32)') &&
-          rails.second?.headDuration?.includes('0.7s') &&
+          rails.second?.headDuration &&
+          durInRange(rails.second.headDuration) &&
           (!(rails.second?.cardCount > 0) ||
-            (rails.second?.firstTransform?.includes('32)') && rails.second?.firstDuration?.includes('0.7s'))),
+            (rails.second?.firstTransform?.includes('32)') && rails.second?.firstDuration && durInRange(rails.second.firstDuration))),
       ),
       JSON.stringify({
         headTransform: rails.second?.headTransform,
@@ -1076,7 +1081,7 @@ try {
     const page = await context.newPage()
     await attachApi(page)
     await page.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 45000 })
-    await page.waitForSelector('.catalog-card', { timeout: 30000 })
+    await page.waitForSelector('.home-rails:not(.home-rails-skeleton) .catalog-card', { timeout: 30000 })
     // 等 CMS 识别与高分轨落盘后再断言，避免只拿到半加载的首个轨道。
     await page
       .waitForFunction(

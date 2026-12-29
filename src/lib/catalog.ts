@@ -133,11 +133,11 @@ export function catalogFilmId(tmdbId: number, mediaType: CatalogMediaType): stri
 }
 
 const TONES: Array<[string, string]> = [
-  ['#8b7cff', '#5b8def'],
-  ['#4cc9f0', '#4361ee'],
-  ['#f7b267', '#f4845f'],
-  ['#43aa8b', '#90be6d'],
-  ['#e07a5f', '#3d405b'],
+  ['var(--accent-violet)', 'var(--info)'],
+  ['var(--accent-2)', 'var(--info)'],
+  ['var(--gold)', 'var(--primary)'],
+  ['var(--ok)', 'var(--accent-2)'],
+  ['var(--danger)', 'var(--accent-violet)'],
 ]
 
 function toneForId(id: string): [string, string] {

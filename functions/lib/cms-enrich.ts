@@ -110,7 +110,12 @@ const REGION_BY_LANGUAGE: Record<string, string> = {
 const CACHE_KEY_PREFIX = 'v3:'
 const CACHE_POSITIVE_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const CACHE_MISS_TTL_MS = 3 * 24 * 60 * 60 * 1000
-const RATING_POOL_TTL_MS = 180 * 24 * 60 * 60 * 1000
+const RATING_POOL_STALE_MS = 180 * 24 * 60 * 60 * 1000
+const RATING_POOL_STALE_DAYS = 180
+const RATING_POOL_RECHECK_MS = 24 * 60 * 60 * 1000
+const RATING_POOL_MIN_RATING = 7.0
+const RATING_POOL_REFRESH_DEFAULT_BATCH = 8
+const RATING_POOL_REFRESH_MAX_BATCH = 12
 const RATING_POOL_BACKFILL_LIMIT = 80
 const SEARCH_TIMEOUT_MS = 5000
 // 单次请求预算：候选最多 32 部，24 次 TMDB 搜索 + 至多 8 次豆瓣建议 + 8 次豆瓣条目 = 40 次，一轮可结算完且低于 Workers 50 次上限。
@@ -281,43 +286,132 @@ function toPoolEntry(
   }
 }
 
-async function ensureRatingPoolTable(env: { ROOM_DB?: unknown }): Promise<void> {
-  const db = env.ROOM_DB as CacheDb | undefined
+type SqlStmt = {
+  bind: (...args: unknown[]) => SqlStmt
+  all: <T>() => Promise<{ results?: T[] }>
+  run: () => Promise<unknown>
+  first: <T>() => Promise<T | null>
+}
+type SqlDb = { prepare: (sql: string) => SqlStmt }
+type PoolRow = { pool_key: string; rating: number; data: string; updated_at: number }
+
+export type RatingPoolStats = {
+  total: number
+  qualifying: number
+  fresh: number
+  stale: number
+  staleDays: number
+  minRating: number
+}
+
+export type RatingPoolRefreshResult = RatingPoolStats & {
+  lastRefreshAt: number
+  startedAt: number
+  durationMs: number
+  added: number
+  checked: number
+  refreshed: number
+  kept: number
+  failed: number
+  batchSize: number
+  scanCache: boolean
+  cacheScanned: number
+}
+
+export type RatingPoolStatus = RatingPoolStats & {
+  lastRefreshAt: number | null
+  lastRefresh: Record<string, unknown> | null
+  policy: string
+}
+
+function asSqlDb(env: { ROOM_DB?: unknown }): SqlDb | undefined {
+  return env.ROOM_DB as unknown as SqlDb | undefined
+}
+
+async function ensureRatingPoolTables(env: { ROOM_DB?: unknown }): Promise<void> {
+  const db = asSqlDb(env)
+  if (!db) return
   try {
     await db
-      ?.prepare?.('CREATE TABLE IF NOT EXISTS cms_rating_pool (pool_key TEXT PRIMARY KEY, rating REAL NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL)')
-      ?.run?.()
+      .prepare('CREATE TABLE IF NOT EXISTS cms_rating_pool (pool_key TEXT PRIMARY KEY, rating REAL NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL)')
+      .run()
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_cms_rating_pool_rating ON cms_rating_pool(rating DESC, updated_at DESC)').run()
+    await db
+      .prepare('CREATE TABLE IF NOT EXISTS cms_rating_pool_checks (pool_key TEXT PRIMARY KEY, checked_at INTEGER NOT NULL, status TEXT NOT NULL, rating REAL)')
+      .run()
+    await db.prepare('CREATE TABLE IF NOT EXISTS cms_rating_pool_meta (meta_key TEXT PRIMARY KEY, meta_value TEXT NOT NULL)').run()
   } catch {
-    /* ignore */
+    /* 表已存在或 D1 临时失败：后续查询各自兜底 */
   }
 }
 
+async function upsertPoolCheck(env: { ROOM_DB?: unknown }, poolKey: string, checkedAt: number, status: string, rating: number | null): Promise<void> {
+  const db = asSqlDb(env)
+  if (!db) return
+  try {
+    await db
+      .prepare(
+        'INSERT INTO cms_rating_pool_checks (pool_key, checked_at, status, rating) VALUES (?, ?, ?, ?) ON CONFLICT(pool_key) DO UPDATE SET checked_at = excluded.checked_at, status = excluded.status, rating = excluded.rating',
+      )
+      .bind(poolKey, checkedAt, status, rating)
+      .run()
+  } catch {
+    /* 核对记录失败不影响池子保留 */
+  }
+}
+
+async function writePoolMeta(env: { ROOM_DB?: unknown }, metaKey: string, value: unknown): Promise<void> {
+  const db = asSqlDb(env)
+  if (!db) return
+  try {
+    await db
+      .prepare('INSERT INTO cms_rating_pool_meta (meta_key, meta_value) VALUES (?, ?) ON CONFLICT(meta_key) DO UPDATE SET meta_value = excluded.meta_value')
+      .bind(metaKey, JSON.stringify(value))
+      .run()
+  } catch {
+    /* 元信息写失败不影响池子 */
+  }
+}
+
+async function readPoolMeta(env: { ROOM_DB?: unknown }): Promise<Record<string, unknown> | null> {
+  const db = asSqlDb(env)
+  if (!db) return null
+  try {
+    const row = await db.prepare("SELECT meta_value FROM cms_rating_pool_meta WHERE meta_key = 'last_refresh'").first<{ meta_value?: string }>()
+    if (!row?.meta_value) return null
+    const parsed = JSON.parse(row.meta_value) as unknown
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 写入评分池：只收 TMDB / 豆瓣真实评分 ≥ 7.0 且有海报的条目；
+ * 只做 UPSERT，永不 DELETE，过期条目由读取排序降权并等待定时复核。
+ */
 async function writeRatingPool(env: { ROOM_DB?: unknown }, entries: RatedPoolEntry[]): Promise<void> {
-  const db = env.ROOM_DB as CacheDb | undefined
-  if (!db?.prepare || entries.length === 0) return
+  const db = asSqlDb(env)
+  if (!db || entries.length === 0) return
   const unique = new Map<string, RatedPoolEntry>()
   for (const entry of entries) {
-    if (!entry || !(Number(entry.enrichment.voteAverage) > 0)) continue
+    const vote = Number(entry?.enrichment?.voteAverage) || 0
+    if (!entry || vote < RATING_POOL_MIN_RATING || !entry.enrichment.poster) continue
     const key = tmdbCacheKey(entry.sourceName || entry.name, entry.year)
     const prev = unique.get(key)
     if (!prev || (entry.updatedAt || 0) >= (prev.updatedAt || 0)) unique.set(key, entry)
   }
   if (unique.size === 0) return
-  await ensureRatingPoolTable(env)
+  await ensureRatingPoolTables(env)
   try {
     for (const [poolKey, entry] of [...unique.entries()].slice(0, 48)) {
-      const bound = db
+      await db
         .prepare(
-          'INSERT INTO cms_rating_pool (pool_key, rating, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(pool_key) DO UPDATE SET rating = excluded.rating, data = excluded.data, updated_at = excluded.updated_at',
+          'INSERT INTO cms_rating_pool (pool_key, rating, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(pool_key) DO UPDATE SET rating = excluded.rating, data = excluded.data, updated_at = excluded.updated_at WHERE excluded.updated_at >= cms_rating_pool.updated_at',
         )
-        ?.bind?.(poolKey, Number(entry.enrichment.voteAverage) || 0, JSON.stringify(entry), entry.updatedAt || Date.now()) as
-        | { run?: () => Promise<unknown> }
-        | undefined
-      await bound?.run?.()
+        .bind(poolKey, Number(entry.enrichment.voteAverage) || 0, JSON.stringify(entry), entry.updatedAt || Date.now())
+        .run()
     }
-    const cutoff = Date.now() - RATING_POOL_TTL_MS
-    const cleanup = db.prepare('DELETE FROM cms_rating_pool WHERE updated_at < ?')?.bind?.(cutoff) as { run?: () => Promise<unknown> } | undefined
-    await cleanup?.run?.()
   } catch {
     /* 评分池写失败不影响识别返回 */
   }
@@ -353,23 +447,26 @@ function cacheRecordToPoolEntry(cacheKey: string, record: CacheRecord, now: numb
 }
 
 /**
- * 读取已核对评分池（TMDB / 豆瓣真实评分 ≥ minRating），按评分降序。
- * 首次/池为空时，从 cms_tmdb_cache 现有正结果回填一次，避免升级后高分推荐空白。
+ * 读取已核对评分池（TMDB / 豆瓣真实评分 ≥ minRating 且有海报）。
+ * 新鲜条目优先，过期条目只降权保留、绝不删除；池为空时才从 cms_tmdb_cache 懒回填一次。
  */
 export async function readRatedPool(
   env: { ROOM_DB?: unknown },
   minRating = 7.0,
   limit = 24,
 ): Promise<RatedPoolEntry[]> {
-  const db = env.ROOM_DB as CacheDb | undefined
-  if (!db?.prepare) return []
+  const db = asSqlDb(env)
+  if (!db) return []
   const now = Date.now()
+  const staleCutoff = now - RATING_POOL_STALE_MS
   const collected: RatedPoolEntry[] = []
   try {
-    const stmt = db.prepare('SELECT data FROM cms_rating_pool WHERE rating >= ? ORDER BY rating DESC, updated_at DESC LIMIT ?') as unknown as {
-      bind: (rating: number, count: number) => { all: <T>() => Promise<{ results?: T[] }> }
-    }
-    const { results } = await stmt.bind(minRating, Math.max(limit, 24)).all<{ data: string }>()
+    const { results } = await db
+      .prepare(
+        'SELECT data FROM cms_rating_pool WHERE rating >= ? ORDER BY CASE WHEN updated_at >= ? THEN 0 ELSE 1 END ASC, rating DESC, updated_at DESC LIMIT ?',
+      )
+      .bind(minRating, staleCutoff, Math.max(limit, 48))
+      .all<{ data: string }>()
     for (const row of results ?? []) {
       try {
         const entry = JSON.parse(row.data) as RatedPoolEntry
@@ -385,15 +482,17 @@ export async function readRatedPool(
   if (collected.length === 0) {
     const backfilled: RatedPoolEntry[] = []
     try {
-      const stmt = db.prepare('SELECT cache_key, data FROM cms_tmdb_cache LIMIT ?') as unknown as {
-        bind: (count: number) => { all: <T>() => Promise<{ results?: T[] }> }
-      }
-      const { results } = await stmt.bind(RATING_POOL_BACKFILL_LIMIT * 4).all<{ cache_key: string; data: string }>()
+      const { results } = await db
+        .prepare('SELECT cache_key, data, expires_at FROM cms_tmdb_cache LIMIT ?')
+        .bind(RATING_POOL_BACKFILL_LIMIT * 4)
+        .all<{ cache_key: string; data: string; expires_at?: number }>()
       for (const row of results ?? []) {
         if (!String(row.cache_key).startsWith(CACHE_KEY_PREFIX)) continue
         try {
-          const entry = cacheRecordToPoolEntry(String(row.cache_key), JSON.parse(row.data) as CacheRecord, now)
-          if (entry && Number(entry.enrichment.voteAverage) >= minRating) backfilled.push(entry)
+          const estimate = Number(row.expires_at) - CACHE_POSITIVE_TTL_MS
+          const checkedAt = Number.isFinite(estimate) && estimate > 0 ? Math.min(now, estimate) : now
+          const entry = cacheRecordToPoolEntry(String(row.cache_key), JSON.parse(row.data) as CacheRecord, checkedAt)
+          if (entry && Number(entry.enrichment.voteAverage) >= minRating && entry.enrichment.poster) backfilled.push(entry)
         } catch {
           /* 损坏缓存忽略 */
         }
@@ -417,12 +516,264 @@ export async function readRatedPool(
   for (const entry of collected) {
     const key = tmdbCacheKey(entry.sourceName || entry.name, entry.year)
     const prev = deduped.get(key)
-    if (!prev || (entry.enrichment.voteAverage ?? 0) > (prev.enrichment.voteAverage ?? 0)) deduped.set(key, entry)
+    const rating = Number(entry.enrichment.voteAverage) || 0
+    const prevRating = Number(prev?.enrichment.voteAverage) || 0
+    if (!prev || rating > prevRating || (rating === prevRating && (entry.updatedAt ?? 0) > (prev.updatedAt ?? 0))) deduped.set(key, entry)
   }
   return [...deduped.values()]
     .filter(entry => Number(entry.enrichment.voteAverage) >= minRating && Boolean(entry.enrichment.poster))
-    .sort((a, b) => (b.enrichment.voteAverage ?? 0) - (a.enrichment.voteAverage ?? 0) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    .sort((a, b) => {
+      const aFresh = (a.updatedAt ?? 0) >= staleCutoff ? 1 : 0
+      const bFresh = (b.updatedAt ?? 0) >= staleCutoff ? 1 : 0
+      if (aFresh !== bFresh) return bFresh - aFresh
+      return (b.enrichment.voteAverage ?? 0) - (a.enrichment.voteAverage ?? 0) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+    })
     .slice(0, limit)
+}
+
+async function readRatingPoolStats(env: { ROOM_DB?: unknown }, now = Date.now()): Promise<RatingPoolStats> {
+  const db = asSqlDb(env)
+  if (!db) return { total: 0, qualifying: 0, fresh: 0, stale: 0, staleDays: RATING_POOL_STALE_DAYS, minRating: RATING_POOL_MIN_RATING }
+  try {
+    const { results } = await db.prepare('SELECT pool_key, rating, data, updated_at FROM cms_rating_pool').all<PoolRow>()
+    const rows = results ?? []
+    const staleCutoff = now - RATING_POOL_STALE_MS
+    let qualifying = 0
+    let stale = 0
+    for (const row of rows) {
+      if (Number(row.updated_at) < staleCutoff) stale += 1
+      if (Number(row.rating) < RATING_POOL_MIN_RATING) continue
+      try {
+        const entry = JSON.parse(row.data) as RatedPoolEntry
+        const vote = Number(entry?.enrichment?.voteAverage) || 0
+        if (vote >= RATING_POOL_MIN_RATING && entry.enrichment.poster) qualifying += 1
+      } catch {
+        /* 损坏行只计入总数 */
+      }
+    }
+    return {
+      total: rows.length,
+      qualifying,
+      fresh: rows.length - stale,
+      stale,
+      staleDays: RATING_POOL_STALE_DAYS,
+      minRating: RATING_POOL_MIN_RATING,
+    }
+  } catch {
+    return { total: 0, qualifying: 0, fresh: 0, stale: 0, staleDays: RATING_POOL_STALE_DAYS, minRating: RATING_POOL_MIN_RATING }
+  }
+}
+
+/** 管理端状态：池子当前行数、达标数、过期数与最近一次刷新记录。 */
+export async function getRatingPoolStatus(env: { ROOM_DB?: unknown }): Promise<RatingPoolStatus> {
+  const now = Date.now()
+  const stats = await readRatingPoolStats(env, now)
+  const lastRefresh = await readPoolMeta(env)
+  return {
+    ...stats,
+    lastRefreshAt: typeof lastRefresh?.lastRefreshAt === 'number' ? Number(lastRefresh.lastRefreshAt) : null,
+    lastRefresh,
+    policy: '只增不减：仅 UPSERT 达标高分片（≥7.0 且有海报），过期不删除、读取时降权并由定时任务复核',
+  }
+}
+
+async function verifyPoolEntry(
+  env: CatalogEnv & { ROOM_DB?: unknown },
+  entry: RatedPoolEntry,
+): Promise<{ status: 'ok' | 'below_threshold' | 'missing_poster' | 'unverified'; enrichment?: CmsEnrichment }> {
+  const queryName = entry.sourceName || entry.name
+  const film: CmsClassifyInput = {
+    key: entry.key,
+    name: queryName,
+    year: entry.year || '',
+    episodeCount: Math.max(1, Number(entry.episodeCount) || 1),
+    ...(entry.type ? { type: entry.type } : {}),
+  }
+  let enrichment: CmsEnrichment | null = null
+  try {
+    const params = new URLSearchParams({ query: queryName, language: 'zh-CN', include_adult: 'false', page: '1' })
+    const response = await tmdbGet<{ results?: RawTmdbItem[] }>(env, '/search/multi', params)
+    if (response.ok) {
+      const picked = pickTmdbMatch(response.data?.results ?? [], film)
+      if (picked) enrichment = toTmdbEnrichment(picked.item, picked.mediaType)
+    }
+  } catch {
+    /* 继续尝试豆瓣 */
+  }
+  if (!enrichment || !(Number(enrichment.voteAverage) > 0) || !enrichment.poster) {
+    try {
+      const suggestions = await suggestDoubanStrict(queryName)
+      if (suggestions && suggestions.length > 0) {
+        const picked = pickDoubanMatch(suggestions as unknown as DoubanCandidate[], film)
+        if (picked) {
+          const subject = await getDoubanSubject(picked.item.id, 0)
+          const douban = toDoubanEnrichment(picked.item, subject)
+          if (Number(douban.voteAverage) > 0) enrichment = douban
+        }
+      }
+    } catch {
+      /* 两边都没查成 -> unverified，保留原条目 */
+    }
+  }
+  if (!enrichment) return { status: 'unverified' }
+  const vote = Number(enrichment.voteAverage) || 0
+  if (vote <= 0) return { status: 'unverified' }
+  if (vote < RATING_POOL_MIN_RATING) return { status: 'below_threshold', enrichment }
+  if (!enrichment.poster) return { status: 'missing_poster', enrichment }
+  return { status: 'ok', enrichment }
+}
+
+/**
+ * 周期刷新评分池：
+ * 1) 扫 cms_tmdb_cache 正结果补池（只补缺，≥7.0 且有海报）；
+ * 2) 按最久未核对顺序抽一批条目，实时用 TMDB → 豆瓣复核；
+ * 3) 复核仍达标则刷新 updated_at，降分/缺海报/查不到都保留原行（只记核对状态），永不删除。
+ */
+export async function refreshRatingPool(
+  env: CatalogEnv & { ROOM_DB?: unknown },
+  options: { batchSize?: number; scanCache?: boolean } = {},
+): Promise<RatingPoolRefreshResult> {
+  const db = asSqlDb(env)
+  if (!db) throw new Error('评分池存储未绑定')
+  await ensureRatingPoolTables(env)
+  const startedAt = Date.now()
+  const batchSize = Math.max(0, Math.min(RATING_POOL_REFRESH_MAX_BATCH, Math.floor(Number(options.batchSize ?? RATING_POOL_REFRESH_DEFAULT_BATCH)) || 0))
+  const scanCache = options.scanCache !== false
+  let added = 0
+  let checked = 0
+  let refreshed = 0
+  let kept = 0
+  let failed = 0
+  let cacheScanned = 0
+
+  const existing = new Set<string>()
+  try {
+    const { results } = await db.prepare('SELECT pool_key FROM cms_rating_pool').all<{ pool_key: string }>()
+    for (const row of results ?? []) existing.add(String(row.pool_key))
+  } catch {
+    /* 忽略：下面即使重复也依赖 UPSERT */
+  }
+
+  if (scanCache) {
+    try {
+      const { results: cacheRows } = await db
+        .prepare('SELECT cache_key, data, expires_at FROM cms_tmdb_cache ORDER BY expires_at DESC LIMIT ?')
+        .bind(600)
+        .all<{ cache_key: string; data: string; expires_at?: number }>()
+      const rows = cacheRows ?? []
+      cacheScanned = rows.length
+      for (const row of rows) {
+        if (!String(row.cache_key).startsWith(CACHE_KEY_PREFIX)) continue
+        let record: CacheRecord
+        try {
+          record = JSON.parse(row.data) as CacheRecord
+        } catch {
+          continue
+        }
+        const estimate = Number(row.expires_at) - CACHE_POSITIVE_TTL_MS
+        const checkedAt = Number.isFinite(estimate) && estimate > 0 ? Math.min(startedAt, estimate) : startedAt
+        const entry = cacheRecordToPoolEntry(String(row.cache_key), record, checkedAt)
+        if (!entry || Number(entry.enrichment.voteAverage) < RATING_POOL_MIN_RATING || !entry.enrichment.poster) continue
+        const poolKey = tmdbCacheKey(entry.sourceName || entry.name, entry.year)
+        if (existing.has(poolKey)) continue
+        try {
+          const res = await db
+            .prepare(
+              'INSERT INTO cms_rating_pool (pool_key, rating, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(pool_key) DO NOTHING',
+            )
+            .bind(poolKey, Number(entry.enrichment.voteAverage) || 0, JSON.stringify(entry), entry.updatedAt || startedAt)
+            .run() as { meta?: { changes?: number } }
+          if (Number(res?.meta?.changes ?? 0) > 0) {
+            added += 1
+            existing.add(poolKey)
+          }
+        } catch {
+          /* 单条插入失败不影响整轮 */
+        }
+      }
+    } catch {
+      /* 缓存表不可用：仍可做定时复核 */
+    }
+  }
+
+  if (batchSize > 0) {
+    const dueCutoff = startedAt - RATING_POOL_RECHECK_MS
+    try {
+      const { results } = await db
+        .prepare(
+          'SELECT p.pool_key, p.data FROM cms_rating_pool p LEFT JOIN cms_rating_pool_checks c ON c.pool_key = p.pool_key WHERE COALESCE(c.checked_at, 0) <= ? ORDER BY p.updated_at ASC LIMIT ?',
+        )
+        .bind(dueCutoff, batchSize)
+        .all<{ pool_key: string; data: string }>()
+      const candidates: Array<{ poolKey: string; entry: RatedPoolEntry }> = []
+      for (const row of results ?? []) {
+        try {
+          const entry = JSON.parse(row.data) as RatedPoolEntry
+          if (entry?.enrichment) candidates.push({ poolKey: String(row.pool_key), entry })
+        } catch {
+          checked += 1
+          failed += 1
+          await upsertPoolCheck(env, String(row.pool_key), Date.now(), 'broken', null)
+        }
+      }
+      await withLimit(candidates, 4, async ({ poolKey, entry }) => {
+        checked += 1
+        const checkedAt = Date.now()
+        const result = await verifyPoolEntry(env, entry)
+        if (result.status === 'ok' && result.enrichment) {
+          const enrichment = result.enrichment
+          const updated: RatedPoolEntry = {
+            ...entry,
+            name: (enrichment.title || entry.name).trim(),
+            year: String(enrichment.year || entry.year || '').trim(),
+            enrichment: {
+              ...enrichment,
+              overview: (enrichment.overview || '').slice(0, 500),
+              genres: Array.isArray(enrichment.genres) ? enrichment.genres.slice(0, 6) : [],
+            },
+            updatedAt: checkedAt,
+          }
+          try {
+            await db
+              .prepare(
+                'INSERT INTO cms_rating_pool (pool_key, rating, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(pool_key) DO UPDATE SET rating = excluded.rating, data = excluded.data, updated_at = excluded.updated_at',
+              )
+              .bind(poolKey, Number(enrichment.voteAverage) || 0, JSON.stringify(updated), checkedAt)
+              .run()
+            refreshed += 1
+          } catch {
+            failed += 1
+          }
+          await upsertPoolCheck(env, poolKey, checkedAt, 'ok', Number(enrichment.voteAverage) || null)
+          return
+        }
+        if (result.status === 'unverified') failed += 1
+        else kept += 1
+        await upsertPoolCheck(env, poolKey, checkedAt, result.status, Number(entry.enrichment.voteAverage) || null)
+      })
+    } catch {
+      /* 候选查询失败：仍写一条刷新记录，方便状态接口显示最近失败 */
+    }
+  }
+
+  const finishedAt = Date.now()
+  const stats = await readRatingPoolStats(env, finishedAt)
+  const result: RatingPoolRefreshResult = {
+    ...stats,
+    lastRefreshAt: finishedAt,
+    startedAt,
+    durationMs: finishedAt - startedAt,
+    added,
+    checked,
+    refreshed,
+    kept,
+    failed,
+    batchSize,
+    scanCache,
+    cacheScanned,
+  }
+  await writePoolMeta(env, 'last_refresh', result)
+  return result
 }
 
 function pickTmdbMatch(

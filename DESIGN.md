@@ -11,7 +11,8 @@
 - **颜色令牌**：借鉴影牛深色中性炭灰 + 朱红强调——`--brand #e5484d`、`--brand-strong #ff7b80`、`--brand-soft rgba(229,72,77,.16)`、`--brand-line rgba(229,72,77,.52)`、`--brand-deep #b93a3f`、`--action-ink-soft #ffd6d8`；填充主按钮 `--action-blue #e5484d`、按压 `--action-blue-pressed #c43a40`；深底链接/描边/聚焦 `--action-blue-focus` 与 `--action-blue-on-dark #ff686e`（`0 0 0 1px` 红 ring）；文字 `--ink-light #f5f5f7 / #d2d2d7 / #a1a1a6 / #8e8e93`；描边 `--hairline-light #2c2c2e`、分割 `--divider-light #1f1f22`；表面 `--canvas-parchment #000000`（页面）、`--canvas #101012`（瓷砖/控件底）、`--surface-pearl #18181b`（搜索/进房表单）、`--surface-tile-1/2/3 #19191c / #222225 / #2a2a2e`（第二轨道 / 卡片 / 海报占位）、chip `--surface-chip rgba(255,255,255,.12)`、hover `rgba(255,255,255,.2)`；错误 `--danger-light #ff453a`；产品阴影 `--product-shadow rgba(0,0,0,.45) 3px 5px 30px 0`。
 - **字体**：`--font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Manrope", "PingFang SC", ...`；Hero 标题 600 + 负字距纯白（`-0.02em`），轨道标题 600，正文 400，按钮/导航 400。
 - **组件合同**：搜索为单个 46px 深灰胶囊（`#18181b`、1px hairline、44px 输入/按钮，聚焦 Action Blue 描边，图标与下拉箭头为浅色，**不再套第二层胶囊**）；类型 chip 深色底 + 1px hairline，选中态 `#18181b` 底 + 1px 蓝描边 + 内 1px 蓝 ring；进房入口为蓝色幽灵胶囊；进房表单为 `#18181b` 18px 卡片（1px hairline）+ 44px 胶囊输入/主按钮/文字取消；影片卡为 `#101012` 底 18px utility card（1px hairline、内边距 8px、海报 8px 圆角、产品阴影），第二轨道内为 `#222225` 卡；轨道箭头 44px 半透明深底圆形（桌面/手机一致，触控 ≥44px）。
-- **节奏（不变）**：瓷砖内边距桌面 32px（轨道间 48px）、手机 40px；桌面 1440×900 首屏需露出首轨 ≥30% 以触发揭示，不留整块空白；轨道揭示维持 32px 上移 + 700ms、30% 阈值、仅一次。
+- **节奏（1.9.12）**：瓷砖内边距桌面 32px（轨道间 48px）、手机 40px；桌面 1440×900 首屏需露出首轨 ≥30% 以触发揭示，不留整块空白；轨道揭示 32px 上移 + 280ms（150–300ms 统一刻度）、30% 阈值、仅一次。
+- **1.9.12 视觉收口**：颜色只走 CSS 变量（角色层 `--bg/--surface/--muted/--border/--primary` + 语义 alpha 阶梯，组件内裸色值 0）；海报卡全站唯一 `CatalogResultCard` 模板（2:3 封面 12px、单行标题/副标题、评分角统一右下金色）；圆角仅 4/8/12/16/24/9999（`--r-*` 与旧 `--radius-*` 别名同刻度）；间距统一 4px 刻度；交互状态动效 150–300ms，装饰性循环动效已移除。
 - **禁止**：首页/发现页出现大面积浅色块、白底卡片、白底表单或白黑交替瓷砖；不使用装饰渐变、紫色光晕、88px 悬浮胶囊导航。
 
 ## 1. 品牌主张
@@ -76,8 +77,8 @@
 
 ## 4. 间距 / 圆角 / 层级
 
-- 间距基准 4px：`4 / 8 / 12 / 16 / 20 / 24 / 32 / 40 / 56`。
-- 圆角收敛到 4 档：`--radius-sm` 10px（小标签/输入）、`--radius-md` 14px（卡片/按钮）、`--radius-lg` 22px（面板/弹层）、`--radius-pill` 999px（胶囊/头像）。首页/发现页按第 0 节使用 18px 瓷砖卡、8px 海报与胶囊；禁止新增其他散值。
+- 间距基准 4px：`--s-2…--s-12 = 4 / 8 / 12 / 16 / 24 / 32 / 40 / 48 / 64 / 80 / 96`；`check:design` 强制非函数间距字面量 0。
+- 圆角收敛到唯一刻度：`4 / 8 / 12 / 16 / 24 / 9999`（`--r-xs/sm/md/lg/xl/2xl/3xl/full`；旧 `--radius-sm/md/lg/pill` 别名 = 8/12/16/9999）。海报封面全站 12px，评分角金色圆角 4px；禁止新增其他散值。
 - z-index 只保留语义层级：内容 0 / 悬浮控件 10 / 顶栏 20 / 下拉与 toast 30 / 弹层 40 / 全屏播放器控件 50。
 
 ## 5. 玻璃材质层级
@@ -93,10 +94,10 @@
 
 ## 6. 动效
 
-- 时长：`--motion-fast` 140ms（hover/按压）、`--motion-base` 220ms（展开/淡入）；同步类反馈 ≤ 200ms。
+- 时长（1.9.12）：状态切换统一 150–300ms——`--dur-fast 150ms`（hover/按压）、`--dur-base 220ms`、`--dur-hover 240ms`、`--dur-move 280ms`、`--dur-reveal 280ms`；旧 `--motion-fast 150ms / --motion-base 220ms` 同步。装饰性循环动效不保留，仅加载/状态指示可循环。
 - 缓动：默认 `--ease-out`；不使用弹跳、旋转超过 180° 的装饰动画。
 - 并发：同屏同时运行的位移动画 ≤ 2 处；进度条/心跳用 `transform`/`opacity`，不改布局属性。
-- 必须尊重 `prefers-reduced-motion: reduce`（仓库已有规则，新动效沿用）。
+- 必须尊重 `prefers-reduced-motion: reduce` 与 `html.reduce-motion`：全局兜底把动画/过渡时长压到 0.001ms、卡片位移/缩放归零、骨架静止。
 
 ## 7. 播放器专属 token
 
@@ -180,7 +181,7 @@
 | 导航 | 顶部透明通栏；滚动后收成居中悬浮毛玻璃胶囊（top 12px、宽 1344px、999px 圆角、blur 18px saturate 1.3、过渡 500ms） |
 | 可访问性 | `:focus-visible` 显示 2px 白色焦点环、offset 2px；手机高频控件（播放/换一部/搜索/进房/类型）高度 ≥44px；`prefers-reduced-motion` 下新增过渡全部关闭（≤0.001s） |
 | 显式豁免/不采纳 | 豁免：Hero 剧照遮罩 scrim、加载骨架渐变、中文系统字体栈、1560px 宽海报墙；不采纳：大字 tagline、价格/评价/FAQ/页尾 CTA、循环动效、第三方动画/图标 SDK |
-| 预算 | 未新增 hex / 字号 / 圆角字面量 / backdrop-filter / keyframes（维持 291-178 / 327-55 / 201-25 / 68 / 48）；语义 token 73 个，违禁字面量 0 |
+| 预算 | 1.9.12 起：裸色值 0（hex/rgb/rgba）、间距刻度外 0、圆角字面量 0；语义 token 213 个 / 旧兼容 73 个；字号 336/55、backdrop 87、keyframes 64 |
 | 验证 | `scripts/audit/home-motion-audit.mjs` 47 项；1.8.19 本地 `home-motion` 47/47、`ux-state` 45/45；生产全门禁 248 项 |
 
 ### 7.7 全站电影感设计系统（1.8.20 · 本地 UI 升级合入）
@@ -250,3 +251,12 @@ Don't：
 - 178 种非 token 色值（如详情 `#0a0a0b` / `#f2c14e`、搜索 `#cfc6ff` / `#7ee2a8` 等页面专属色，均在 index.css legacy 层）；
 - 55 种字号字面量（10 / 10.5 / 11.5 / 12.5 / 13.5 / 14px 等半档与页面专属 clamp）；
 - 25 种圆角字面量、87 处 `backdrop-filter`、64 个 `@keyframes`。
+
+## 1.9.12 设计合同（2026-12-29，覆盖前文旧数值）
+
+- 颜色：`src/design-system.css :root` 提供五主角色 `--bg` / `--surface` / `--muted` / `--border` / `--primary`，以及 `--surface-a*` / `--scrim-a*` / `--primary-a*` 等透明度语义阶梯（0/4/8/12/16/24/32/40/48/56/64/72/80/88/96%）；`design-system.css` / `index.css` 组件声明裸色值 0，TS/TSX 色值 0。`scripts/check-design-tokens.mjs` 强制检查。
+- 卡片：`CatalogResultCard` 是唯一海报卡组件/模板；`.discover-panel :is(.catalog-grid,.rail-track,.home-rails) .catalog-card` 为唯一覆盖块：2:3 封面 `--r-xl`(12px)、单行省略标题 14px/600、单行副标题 12px、评分角 `bottom/right 8px` + `--gold`、hover/focus-within/active 三态齐全。
+- 刻度：圆角集合 `{0,4,8,12,16,24,9999}`；间距 `4/8/12/16/24/32/40/48/64/80/96`（`calc()/clamp()/max()/env()` 布局表达式与 `.sr-only -1px` 除外）。
+- 状态：卡片 hover/focus-visible/pressed；搜索按钮 loading(`aria-busy`+disabled)/disabled；按钮/chipts active 按压；空态真文案（高分/筛选/搜索/加载失败）；骨架屏 reduced-motion 静止。
+- 动效：状态切换 150–300ms，缓动 `cubic-bezier(.22,1,.36,1)`；`--dur-fast 150ms / --dur-base 220ms / --dur-hover 240ms / --dur-move 280ms / --dur-reveal 280ms`；移除 Ken Burns、封面扫光、空态轨道循环；保留加载 spinner/shimmer、状态呼吸、Hero 轮播进度条（状态指示）；reduced-motion 双通道全局兜底。
+- 检查：`npm run check:design` PASS（token 213 / legacy 73 / 裸色值 0 / 间距刻度外 0 / 圆角字面量 0）；`home-motion-audit` 56 项、`ux-state-audit` 57 项。

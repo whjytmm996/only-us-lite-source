@@ -80,21 +80,27 @@ const DESIGN_REQUIRED_TOKENS = {
   '--s-10': '64px',
   '--s-11': '80px',
   '--s-12': '96px',
-  '--r-xs': '2px',
+  '--r-xs': '4px',
   '--r-sm': '4px',
-  '--r-md': '6px',
+  '--r-md': '8px',
   '--r-lg': '8px',
   '--r-xl': '12px',
   '--r-2xl': '16px',
   '--r-3xl': '24px',
   '--r-full': '9999px',
   '--ease-out': 'cubic-bezier(0.22, 1, 0.36, 1)',
-  '--dur-fast': '140ms',
+  '--dur-fast': '150ms',
   '--dur-base': '220ms',
   '--enter-step': '60ms',
-  '--dur-hover': '300ms',
-  '--dur-move': '500ms',
-  '--dur-reveal': '700ms',
+  '--dur-hover': '240ms',
+  '--dur-move': '280ms',
+  '--dur-reveal': '280ms',
+  '--bg': 'var(--bg-0)',
+  '--surface': 'var(--bg-1)',
+  '--border': 'var(--hairline)',
+  '--primary': 'var(--brand)',
+  '--info': '#5b8def',
+  '--accent-violet': '#8b7cff',
   '--shadow-card': '0 16px 40px -16px rgba(0, 0, 0, 0.72)',
   '--shadow-lift': '0 24px 56px -18px rgba(0, 0, 0, 0.85)',
   '--shadow-pop': '0 32px 80px -24px rgba(0, 0, 0, 0.9)',
@@ -135,11 +141,11 @@ const LEGACY_REQUIRED_TOKENS = {
   '--text-caption': '12px',
   '--text-micro': '11px',
   '--text-mono': 'var(--text-caption)',
-  '--radius-sm': '10px',
-  '--radius-md': '14px',
-  '--radius-lg': '22px',
-  '--radius-pill': '999px',
-  '--motion-fast': '140ms',
+  '--radius-sm': '8px',
+  '--radius-md': '12px',
+  '--radius-lg': '16px',
+  '--radius-pill': '9999px',
+  '--motion-fast': '150ms',
   '--motion-base': '220ms',
   '--ease-out': 'cubic-bezier(0.2, 0.8, 0.2, 1)',
   '--muted': 'var(--color-text-muted)',
@@ -187,15 +193,18 @@ const RADIUS_MAP = {
 /* 存量设计债预算：只允许下降，不允许上升；下降后请同步收紧预算与 DESIGN.md。 */
 /* 1.8.21：覆盖 index.css + design-system.css 两份样式表后的合并口径。 */
 const BUDGET = {
-  hexDecls: 291,
-  hexUnique: 178,
+  hexDecls: 0,
+  hexUnique: 0,
+  rawColorsOutsideRoot: 0,
+  spaceLiterals: 0,
   fontSizeLiterals: 336,
   fontSizeUnique: 55,
-  radiusLiterals: 207,
-  radiusUnique: 25,
+  radiusLiterals: 0,
+  radiusUnique: 0,
   backdropFilters: 87,
   keyframes: 64,
 }
+const SPACE_PROP = /^(margin|padding)(-(top|right|bottom|left|inline|block|inline-start|inline-end|block-start|block-end))?$|^(gap|row-gap|column-gap)$/
 
 const norm = v => String(v ?? '').trim().replace(/\s+/g, ' ')
 const rootTokensByFile = new Map()
@@ -208,6 +217,9 @@ let fontSizeLiterals = 0
 let radiusLiterals = 0
 let backdropFilters = 0
 let keyframes = 0
+let rawColorDecls = 0
+let rawColorOccurrences = 0
+let spaceLiterals = 0
 
 for (const relPath of FILES) {
   const cssPath = join(root, relPath)
@@ -231,18 +243,33 @@ for (const relPath of FILES) {
 
     const value = norm(decl.value)
     const line = decl.source?.start?.line ?? '?'
+    const colorMatches = [...value.matchAll(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)/g)]
+    if (colorMatches.length) {
+      rawColorDecls++
+      rawColorOccurrences += colorMatches.length
+      violations.push(`${relPath}:${line} 裸色值 ${colorMatches[0][0]} 必须走语义 CSS 变量（${decl.prop}: ${value}）`)
+    }
     for (const m of value.matchAll(/#[0-9a-fA-F]{3,8}\b/g)) {
       const hex = m[0].toLowerCase()
       hexDecls++
       hexSet.add(hex)
       if (COLOR_MAP[hex]) violations.push(`${relPath}:${line} 颜色 ${m[0]} 改用 var(${COLOR_MAP[hex]})（${decl.prop}: ${value}）`)
     }
+    if (SPACE_PROP.test(decl.prop) && !decl.prop.startsWith('--')) {
+      const isSr = parent?.type === 'rule' && /\.sr-only/.test(parent.selector)
+      const cleaned = value.replace(/var\(--s-\d+\)/g, '').replace(/calc\([^)]*\)|max\([^)]*\)|min\([^)]*\)|clamp\([^)]*\)|env\([^)]*\)/g, '')
+      for (const m of cleaned.matchAll(/-?\d*\.?\d+px/g)) {
+        if (isSr && m[0] === '-1px') continue
+        spaceLiterals++
+        violations.push(`${relPath}:${line} 间距 ${m[0]} 不在 4px 刻度（${decl.prop}: ${value}）`)
+      }
+    }
     if (decl.prop === 'font-size' && !value.startsWith('var(')) {
       fontSizeLiterals++
       fontSet.add(value)
       if (FONT_MAP[value]) violations.push(`${relPath}:${line} 字号 ${value} 改用 var(${FONT_MAP[value]})`)
     }
-    if (decl.prop === 'border-radius' && !value.startsWith('var(')) {
+    if (decl.prop === 'border-radius' && !value.startsWith('var(') && value !== '0' && !value.startsWith('0 ') && !['inherit', 'initial', 'unset'].includes(value)) {
       radiusLiterals++
       radiusSet.add(value)
       if (RADIUS_MAP[value]) violations.push(`${relPath}:${line} 圆角 ${value} 改用 var(${RADIUS_MAP[value]})`)
@@ -274,6 +301,8 @@ for (const [token, expected] of Object.entries(LEGACY_REQUIRED_TOKENS)) {
 
 const metrics = {
   hexDecls,
+  rawColorsOutsideRoot: rawColorDecls,
+  spaceLiterals,
   hexUnique: hexSet.size,
   fontSizeLiterals,
   fontSizeUnique: fontSet.size,
@@ -296,6 +325,7 @@ if (violations.length) {
 console.log(
   `[design] PASS · 覆盖 ${FILES.length} 份样式 · 设计 token ${designRoot.size} 个 / 旧兼容 token ${legacyRoot.size} 个 · 违禁字面量 0 · 设计债 ` +
   `hex ${hexDecls}处/${hexSet.size}种（预算 ${BUDGET.hexDecls}/${BUDGET.hexUnique}） · ` +
+  `裸色值 ${rawColorDecls}处/${rawColorOccurrences}次（预算 ${BUDGET.rawColorsOutsideRoot}） · 间距刻度外 ${spaceLiterals}处（预算 ${BUDGET.spaceLiterals}） · ` +
   `字号字面量 ${fontSizeLiterals}处/${fontSet.size}种（预算 ${BUDGET.fontSizeLiterals}/${BUDGET.fontSizeUnique}） · ` +
   `圆角字面量 ${radiusLiterals}处/${radiusSet.size}种（预算 ${BUDGET.radiusLiterals}/${BUDGET.radiusUnique}） · ` +
   `backdrop ${backdropFilters} · keyframes ${keyframes}`,

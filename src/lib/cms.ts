@@ -212,7 +212,7 @@ export async function browseCms(query: string, signal?: AbortSignal): Promise<Cm
 }
 
 /** 首页可播片单缓存：服务端已缓存 10 分钟，前端只缓存完成 TMDB/豆瓣识别后的最终结果。 */
-const HOME_CACHE_KEY = 'only-us-cms-home-v7'
+const HOME_CACHE_KEY = 'only-us-cms-home-v8'
 const HOME_CACHE_TTL = 10 * 60 * 1000
 let homeMemoryCache: { at: number; value: CmsHomeResponse } | null = null
 
@@ -473,7 +473,7 @@ export function buildCmsPlayable(
       url: source.url,
       license: '苹果CMS 聚合',
       note: `${sources.length}/${film.lines.length} 条线路 · ${reference.episodes.length} 集`,
-      tone: ['#8b7cff', '#5b8def'],
+      tone: ['var(--accent-violet)', 'var(--info)'],
       poster: film.poster || undefined,
       sources,
       defaultSourceId: source.id,

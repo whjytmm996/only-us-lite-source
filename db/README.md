@@ -24,6 +24,7 @@ npx wrangler d1 execute only-us-rooms-apac --remote --file=db/migrations/0001_ro
 | --- | --- | --- |
 | 0001 | `rooms.expires_at` 房间租约 | 老数据默认 0，等价于立即过期，上线后一次性清空历史死房间 |
 | 0002 | `cms_search_cache` 搜索结果持久缓存 | 新增表，只存搜索 JSON 与过期时间，10 分钟 TTL；不占 Workers fetch 子请求额度 |
+| 0003 | 评分池定时刷新（`cms_rating_pool_checks` / `cms_rating_pool_meta`） | 新增两张辅助表；评分池只增不减，过期条目降权不删 |
 
 ## rooms / presence
 

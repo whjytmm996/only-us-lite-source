@@ -1,0 +1,54 @@
+name: rating-pool-refresh
+
+# 每日北京时间 03:17（UTC 19:17）定时复核评分池：扫 TMDB 缓存补池 + 按最久未核对顺序抽 8 条实时用 TMDB/豆瓣复核。
+# 只调用生产后台接口，不携带 Cloudflare 凭据；生产域名与 ADMIN_TOKEN 均来自 production environment。
+on:
+  schedule:
+    - cron: '17 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rating-pool-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Refresh production rating pool
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - name: Trigger refresh and report status
+        env:
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ADMIN_TOKEN:-}" ]; then
+            echo "ADMIN_TOKEN secret is missing"
+            exit 1
+          fi
+          refresh_body="$(mktemp)"
+          refresh_code="$(curl -sS -o "$refresh_body" -w '%{http_code}' --max-time 120 \
+            -X POST 'https://only-us-lite.pages.dev/api/admin/rating-pool/refresh' \
+            -H "x-admin-token: ${ADMIN_TOKEN}" \
+            -H 'Content-Type: application/json' \
+            -d '{"batch":8,"scanCache":true}')"
+          echo "refresh HTTP ${refresh_code}"
+          python3 -m json.tool "$refresh_body" || cat "$refresh_body"
+          if [ "$refresh_code" -lt 200 ] || [ "$refresh_code" -ge 300 ]; then
+            echo "rating pool refresh failed"
+            exit 1
+          fi
+          status_body="$(mktemp)"
+          status_code="$(curl -sS -o "$status_body" -w '%{http_code}' --max-time 30 \
+            'https://only-us-lite.pages.dev/api/admin/rating-pool' \
+            -H "x-admin-token: ${ADMIN_TOKEN}")"
+          echo "status HTTP ${status_code}"
+          python3 -m json.tool "$status_body" || cat "$status_body"
+          if [ "$status_code" -lt 200 ] || [ "$status_code" -ge 300 ]; then
+            echo "rating pool status failed"
+            exit 1
+          fi
