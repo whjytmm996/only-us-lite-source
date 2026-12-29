@@ -11,6 +11,13 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.9.6',
+    date: '2026-12-29',
+    items: [
+      '详情页线路列表把已抽检有水印的线路排到未抽检线路之后，并直接标注「已标水印 · 开播前确认」；即使影片没有已验证干净线，也不会再把带水印线路排到默认首位',
+    ],
+  },
+  {
     version: '1.9.5',
     date: '2026-12-29',
     items: [

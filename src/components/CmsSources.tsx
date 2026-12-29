@@ -184,16 +184,20 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       if (isLineWatermarked(item.id)) watermarkedIds.add(item.id)
     }
   }
+  const isDirtyLine = (item: { id: string; sourceName: string }) =>
+    isLineWatermarked(item.id) || lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'dirty'
   const allOrderedLines = useMemo(() => {
     if (!film) return []
     const available = film.lines.filter(item => !isLineBlocked(item.id))
     const position = new Map(available.map((item, index) => [item.id, index]))
+    const dirtyOf = (item: { id: string; sourceName: string }) =>
+      isLineWatermarked(item.id) || lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'dirty'
     return available.toSorted((a, b) => {
       const sa = speeds[a.id]
       const sb = speeds[b.id]
-      // 干净度 > 可播 > 测速速度：脏线无论快慢都排到干净线后面。
-      const dirtyA = watermarkedIds.has(a.id)
-      const dirtyB = watermarkedIds.has(b.id)
+      // 干净度 > 可播 > 测速速度：脏线无论快慢都排到干净/未抽检线后面。
+      const dirtyA = dirtyOf(a)
+      const dirtyB = dirtyOf(b)
       if (dirtyA !== dirtyB) return dirtyA ? 1 : -1
       // 已验证·画面干净 > 未抽检；未知线即使快也不能排到已验证线前面。
       const verifiedA = !dirtyA && lineCleanlinessOf(a.id, a.sourceName, film?.name) === 'clean'
@@ -213,7 +217,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       return (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0)
     })
   }, [film, speeds, watermarkedIds])
-  const cleanLines = allOrderedLines.filter(item => !watermarkedIds.has(item.id))
+  const cleanLines = allOrderedLines.filter(item => !isDirtyLine(item))
   const allLinesDirty = Boolean(film && allOrderedLines.length > 0 && cleanLines.length === 0)
   // 脏线不删：排序时放到干净线后面，默认折叠进「展开全部线路」，点开仍可主动选。
   const orderedLines = allOrderedLines
@@ -234,7 +238,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
   const baseSelectableLines = film ? film.lines.filter(item => !isLineBlocked(item.id)) : []
   // 没有已验证干净线时，默认选一条稳定、没坏且没水印的线；若它未抽检/脏，开播前由线路确认弹窗让用户选「换线 / 继续」。
   const stableFallbackLine =
-    baseSelectableLines.find(item => !isLineLocked(item.id) && !isLineBad(item.id) && !watermarkedIds.has(item.id)) ??
+    baseSelectableLines.find(item => !isLineLocked(item.id) && !isLineBad(item.id) && !isDirtyLine(item)) ??
     baseSelectableLines.find(item => !isLineLocked(item.id) && !isLineBad(item.id)) ??
     baseSelectableLines[0]
   const line =
@@ -701,9 +705,9 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                         const state = speed?.ok ? '可以播' : speed ? '可试播' : '检测中'
                         const quality = qualityLabel(film.remarks)
                         const episodeLabel = item.episodes.length > 1 ? `${item.episodes.length} 集` : ''
-                        const marked = watermarkedIds.has(item.id)
-                        const recommended = item.id === recommendedLineId && !marked
                         const cleanState = lineCleanlinessOf(item.id, item.sourceName, film?.name)
+                        const marked = isDirtyLine(item)
+                        const recommended = item.id === recommendedLineId && !marked
                         const mirror = linesExpanded && index > 0
                         return (
                           <div className="cms-src-row" key={item.id}>
@@ -719,9 +723,8 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                                 <strong>{mirror ? `镜像 ${index}` : group.name}</strong>
                                 <span className="cms-line-tags">
                                   {recommended && cleanState === 'clean' && <span className="cms-line-clean">推荐 · 已验证·画面干净</span>}
-                                  {active && !recommended && !marked && cleanState === 'unknown' && <span className="cms-line-unknown">未抽检 · 开播前确认</span>}
-                                  {active && !recommended && !marked && cleanState === 'dirty' && <span className="cms-line-dirty">已标水印 · 开播前确认</span>}
-                                  {marked && <span className="cms-line-dirty">可能有推广水印</span>}
+                                  {!recommended && cleanState === 'unknown' && active && <span className="cms-line-unknown">未抽检 · 开播前确认</span>}
+                                  {marked && <span className="cms-line-dirty">已标水印 · 开播前确认</span>}
                                   {quality && <span className="cms-line-quality">{quality}</span>}
                                   {episodeLabel && <span>{episodeLabel}</span>}
                                 </span>
