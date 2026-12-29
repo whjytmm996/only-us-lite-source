@@ -1869,6 +1869,7 @@ function homeTitleKey(name: string): string {
 /** 未收录轨道只收普通、有海报、且不和已核对/已出现条目近重复的片源。 */
 const HOME_LIVE_TYPE_RE = /(足球|篮球|体育|赛事|直播|录像|集锦|回放|NBA|CBA|英超|西甲|意甲|德甲|法甲|欧冠|中超|世界杯|奥运|网球|羽毛球|乒乓球|排球|斯诺克|台球|赛车|F1|电竞|LPL|KPL)/i
 const HOME_LIVE_TITLE_RE = /(?:vs\.?|V\.?S|对阵|赛季|联赛|总决赛|决赛|半决赛|1\/?4决赛|常规赛|季后赛|小组赛|第\d+轮|锦标赛|公开赛|大奖赛|冠军赛)/i
+const HOME_EVENT_TITLE_RE = /(?:歌谣大战|演唱会|音乐会|跨年晚会|春晚|颁奖礼|颁奖典礼|盛典|音乐节|粉丝见面会|直播回放|全程直播|晚会)/i
 
 function sanitizeHomeUnknown(list: CmsBrowseFilm[], recognized: CmsBrowseFilm[]): CmsBrowseFilm[] {
   const seen = new Set<string>()
@@ -1880,6 +1881,7 @@ function sanitizeHomeUnknown(list: CmsBrowseFilm[], recognized: CmsBrowseFilm[])
   for (const film of list) {
     if (film.isAdult || !film.poster || isCmsTrailerName(film.name)) continue
     if (HOME_LIVE_TYPE_RE.test(film.type || '')) continue
+    if (HOME_EVENT_TITLE_RE.test(film.name)) continue
     if (/(月\d+日|\d{2}-\d{2}赛季|足球|篮球)/.test(film.name) && HOME_LIVE_TITLE_RE.test(film.name)) continue
     const key = homeTitleKey(film.name)
     if (!key || seen.has(key)) continue

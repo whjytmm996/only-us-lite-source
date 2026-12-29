@@ -244,7 +244,15 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     check(`${label} 高分推荐门槛 ≥7.0，不拿 6.x 凑数`, !highRated || (highRated.ratings.every(v => v >= 7.0) && !highRated.titles.includes('低分剧D')), highRated ? `评分 ${highRated.ratings.join(',')} · 标题 ${highRated.titles.join('/')}` : '无轨道')
     check(`${label} 高分推荐不混入未收录条目`, !highRated || highRated.titles.every(title => !unknown?.titles.includes(title)), highRated ? highRated.titles.slice(0, 4).join('/') : '无轨道')
     const unknownTitles = unknown?.titles ?? []
-    check(`${label} 未收录区过滤成人/体育/无海报并按片名去重`, unknownTitles.length === 4 && unknownTitles.every(t => !/[东西]/.test(t) || !t.includes('未收录')) && new Set(unknownTitles).size === unknownTitles.length && !unknownTitles.some(t => /成人|足球|NBA|无海报|国语/.test(t)), unknownTitles.join('/'))
+    const unknownPosters = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.home-unknown-grid .catalog-card')]
+      return { cards: cards.length, withPoster: cards.filter(card => Boolean(card.querySelector('img')?.getAttribute('src'))).length }
+    })
+    const forbidden = /成人|足球|篮球|NBA|CBA|英超|西甲|意甲|德甲|欧冠|中超|世界杯|联赛|赛事|录像|直播|歌谣大战|演唱会|颁奖|盛典|晚会|无海报|国语/
+    const unknownOk = MOCK
+      ? unknownTitles.length === 4 && new Set(unknownTitles).size === unknownTitles.length && !unknownTitles.some(t => forbidden.test(t))
+      : unknownTitles.length > 0 && new Set(unknownTitles).size === unknownTitles.length && !unknownTitles.some(t => forbidden.test(t)) && unknownPosters.cards === unknownTitles.length && unknownPosters.withPoster === unknownPosters.cards
+    check(`${label} 未收录区过滤成人/体育/直播/无海报并按片名去重`, unknownOk, `${unknownTitles.length} 部 · 海报 ${unknownPosters.withPoster}/${unknownPosters.cards} · ${unknownTitles.join('/')}`)
   } else if (topRatedData?.results?.length) {
     const running = rails.find(r => r.heading === '正在热播')
     const highRated = rails.find(r => r.heading === '高分精选')
@@ -348,12 +356,17 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
   if (await expandVisible.count()) {
     await expandVisible.click()
     await page.waitForTimeout(350)
+    const highBefore = await page.evaluate(() => [...document.querySelectorAll('.home-high-grid .catalog-title')].map(el => el.innerText.trim()))
     const afterExpand = await page.evaluate(() => ({
       highVisible: Boolean(document.querySelector('.home-high-grid')),
       highTitles: [...document.querySelectorAll('.home-high-grid .catalog-title')].map(el => el.innerText.trim()),
+      highRatings: [...document.querySelectorAll('.home-high-grid .catalog-rating')].map(el => Number((el.innerText.match(/[\d.]+/) || [])[0] || 0)),
       runningCards: document.querySelectorAll('.home-rail .rail-grid .catalog-card').length,
     }))
-    check(`${label} 展开今晚可看后高分推荐仍保留且不漏高分`, afterExpand.highVisible && afterExpand.highTitles.length === 3 && afterExpand.highTitles.includes('高分剧A') && !afterExpand.highTitles.includes('低分剧D'), JSON.stringify(afterExpand))
+    const expandOk = MOCK
+      ? afterExpand.highVisible && afterExpand.highTitles.length === 3 && afterExpand.highTitles.includes('高分剧A') && !afterExpand.highTitles.includes('低分剧D')
+      : afterExpand.highVisible && afterExpand.highTitles.length === highBefore.length && JSON.stringify(afterExpand.highTitles) === JSON.stringify(highBefore) && afterExpand.highRatings.every(v => v >= 7.0) && !afterExpand.highTitles.includes('低分剧D')
+    check(`${label} 展开今晚可看后高分推荐仍保留且不漏高分`, expandOk, JSON.stringify(afterExpand))
     const collapse = page.getByRole('button', { name: '收起' }).first()
     if (await collapse.isVisible().catch(() => false)) await collapse.click()
     else await expandVisible.click()
