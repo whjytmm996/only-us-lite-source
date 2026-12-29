@@ -24,3 +24,9 @@
 
 /admin
   X-Robots-Tag: noindex, nofollow
+
+/build.json
+  Cache-Control: no-store
+
+/version.json
+  Cache-Control: no-store

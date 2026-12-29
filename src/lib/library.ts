@@ -1,5 +1,6 @@
 import { lastLineOf } from './last-line'
 import { cmsLineIdOf, isLineBad, isLineLocked, type LinePath } from './line-probe'
+import { lineCleanlinessOf } from './line-cleanliness'
 
 export type SourceKind = 'auto' | 'mp4' | 'hls'
 
@@ -248,16 +249,27 @@ export function sourceUsableOnThisDevice(source: PlaybackSource): boolean {
   return !isLineLocked(lineId) && !isLineBad(lineId)
 }
 
+function isCleanDefaultSource(source: PlaybackSource): boolean {
+  const lineId = cmsLineIdOf(source.id)
+  if (!lineId) return true
+  return lineCleanlinessOf(lineId, source.name.split(' · ')[0]) === 'clean'
+}
+
 export function defaultSource(film: Film): FilmSource | undefined {
   const list = sourcesOf(film)
+  // 默认线路优先「已验证·画面干净」且本机健康（未锁定/未判坏）；没有已验证干净的线时才退回可用线，
+  // 由开播前线路确认弹窗让用户选「换线 / 继续」，绝不静默把未抽检/水印线当默认。
+  const usable = list.filter(sourceUsableOnThisDevice)
+  const cleanUsable = usable.filter(isCleanDefaultSource)
+  const preferredPool = cleanUsable.length > 0 ? cleanUsable : usable
   // 上次在这台设备真出过帧的线路优先，但必须先过健康/锁定检查：
   // 记住的线后来被源站拒过，就不能每次都从死线开始赌。
   const remembered = lastLineOf(film.id)
-  const hit = remembered ? list.find(source => source.id === remembered) : undefined
-  if (hit && sourceUsableOnThisDevice(hit)) return hit
-  const configured = list.find(source => source.id === film.defaultSourceId)
-  if (configured && sourceUsableOnThisDevice(configured)) return configured
-  return list.find(sourceUsableOnThisDevice) ?? configured ?? list[0]
+  const hit = remembered ? preferredPool.find(source => source.id === remembered) : undefined
+  if (hit) return hit
+  const configured = preferredPool.find(source => source.id === film.defaultSourceId)
+  if (configured) return configured
+  return preferredPool[0] ?? list.find(source => source.id === film.defaultSourceId) ?? list[0]
 }
 
 export function filmUrl(film: Film): string {

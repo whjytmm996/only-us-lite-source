@@ -258,10 +258,14 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
       latest,
       gridScrollTop: grid?.scrollTop ?? -1,
       activeVisible: Boolean(rect && gridRect && rect.top >= gridRect.top - 1 && rect.bottom <= gridRect.bottom + 1),
+      groups: Array.from(document.querySelectorAll('.cms-episode-group-btn')).map(el => el.textContent?.trim()),
+      visibleButtons: document.querySelectorAll('.cms-episode-btn').length,
+      hasJump: Boolean(document.querySelector('.cms-episode-jump input')),
     }
   })
   check('多集剧无进度默认第 1 集，不落最后一集', initial.head.includes('当前第 1 集') && !initial.head.includes('续看') && initial.active === '第1集', JSON.stringify(initial))
   check('显式保留「看最新集（第 81 集）」入口，且首屏第 1 集可见', initial.latest === '看最新集（第 81 集）' && initial.activeVisible && initial.gridScrollTop <= 1, initial.latest)
+  check('选集按每 50 集分组且保留跳集输入', JSON.stringify(initial.groups) === JSON.stringify(['1–50', '51–81']) && initial.visibleButtons === 50 && initial.hasJump, JSON.stringify({ groups: initial.groups, visibleButtons: initial.visibleButtons, hasJump: initial.hasJump }))
 
   await page.locator('.cms-episode-latest').click()
   await sleep(250)
@@ -279,8 +283,42 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
       scrollCalls: (window.__scrollCalls || []).slice(-4),
     }
   })
-  check('点「看最新集」切到第 81 集并把它滚进可见区', latestState.head.includes('当前第 81 集') && latestState.active === '第81集' && latestState.gridScrollTop > 0 && latestState.activeVisible, JSON.stringify(latestState))
+  check('点「看最新集」切到第 81 集并保持高亮可见', latestState.head.includes('当前第 81 集') && latestState.active === '第81集' && latestState.activeVisible, JSON.stringify(latestState))
 
+  await page.locator('.cms-episode-group-btn', { hasText: '1–50' }).click()
+  await sleep(150)
+  const grouped = await page.evaluate(() => ({
+    buttons: document.querySelectorAll('.cms-episode-btn').length,
+    activeGroup: document.querySelector('.cms-episode-group-btn.is-active')?.textContent?.trim(),
+    firstVisible: document.querySelector('.cms-episode-btn')?.textContent?.trim(),
+  }))
+  check('切回 1–50 分组后只渲染该组 50 个按钮', grouped.buttons === 50 && grouped.activeGroup === '1–50' && grouped.firstVisible === '第1集', JSON.stringify(grouped))
+  await page.locator('.cms-episode-btn[data-episode-index="49"]').click()
+  await sleep(250)
+  const scrolled = await page.evaluate(() => {
+    const active = document.querySelector('.cms-episode-btn.is-active')
+    const grid = document.querySelector('.cms-episode-grid')
+    const rect = active?.getBoundingClientRect()
+    const gridRect = grid?.getBoundingClientRect()
+    return {
+      active: active?.textContent?.trim() || '',
+      gridScrollTop: Math.round(grid?.scrollTop ?? -1),
+      activeVisible: Boolean(rect && gridRect && rect.top >= gridRect.top - 1 && rect.bottom <= gridRect.bottom + 1),
+    }
+  })
+  check('长分组内选靠后集数时自动滚动到当前集可见', scrolled.active === '第50集' && scrolled.gridScrollTop > 0 && scrolled.activeVisible, JSON.stringify(scrolled))
+  await page.locator('.cms-episode-jump input').fill('61')
+  await page.locator('.cms-episode-jump-btn').click()
+  await sleep(250)
+  const jumped = await page.evaluate(() => ({
+    active: document.querySelector('.cms-episode-btn.is-active')?.textContent?.trim() || '',
+    activeGroup: document.querySelector('.cms-episode-group-btn.is-active')?.textContent?.trim() || '',
+    buttons: document.querySelectorAll('.cms-episode-btn').length,
+  }))
+  check('跳集输入跳到第 61 集并自动切到 51–81 分组', jumped.active === '第61集' && jumped.activeGroup === '51–81' && jumped.buttons === 31, JSON.stringify(jumped))
+  await page.locator('.cms-episode-jump input').fill('1')
+  await page.locator('.cms-episode-jump-btn').click()
+  await sleep(250)
   await page.locator('.cms-episode-btn[data-episode-index="0"]').click()
   await sleep(150)
   const activeLineBefore = await page.locator('.cms-line-chip.is-active').getAttribute('data-line-id')
@@ -291,7 +329,7 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
     desc: document.querySelector('.line-gate-desc')?.textContent?.replace(/\s+/g, ' ').trim() || '',
     url: location.pathname + location.search,
   }))
-  check('未抽检线路开播前出现确认，不直接建房/进房', gate.title === '这条线路还没抽检' && gate.desc.includes('片头可能带博彩或推广水印') && !gate.url.includes('room=') && h.roomPosts.length === 0, JSON.stringify(gate))
+  check('未抽检线路开播前出现确认，不直接建房/进房', gate.title.includes('这条线路还没抽检') && gate.title.includes('首帧可能含水印') && gate.desc.includes('首帧可能带博彩或推广水印') && gate.desc.includes('换线或继续') && !gate.url.includes('room=') && h.roomPosts.length === 0, JSON.stringify(gate))
   check('旧本机 CMS 片源不再绕过 CmsSources 默认集（确认的是当前第 1 集线路）', activeLineBefore === 'line-red' || activeLineBefore === 'line-modu', `activeLine=${activeLineBefore}`)
 
   await page.locator('.line-gate-switch').click()
@@ -337,10 +375,32 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
   await page.locator('.dt-play:not(.is-solo)').click()
   await page.waitForSelector('.line-gate-confirm', { timeout: 5000 })
   await page.locator('.line-gate-confirm').click()
+  await page.waitForFunction(() => document.getElementById('resume-prompt-title')?.textContent?.includes('接着上次看'), null, { timeout: 5000 })
+  const resumeText = await page.locator('.line-gate-card').innerText()
+  check('有旧进度时先问「继续上次 / 从头看」，不静默从旧时间点续播', resumeText.includes('接着上次看，还是从头开始') && resumeText.includes('继续上次（2:00）') && resumeText.includes('从头看'), resumeText.replace(/\n/g, ' | '))
+  await page.locator('.line-gate-confirm').click()
   await page.waitForSelector('.room-page', { timeout: 8000 })
   const expectedSourceId = `cms-${activeLine}-e2`
-  const room = await h.waitRoomState(s => s.sourceId === expectedSourceId)
-  check('续看确认后进房带第 2 集与选中线路', Boolean(room) && room.state.filmId === 'cms-probecms-2' && room.state.sourceId === expectedSourceId, JSON.stringify(room?.state && { filmId: room.state.filmId, sourceId: room.state.sourceId }))
+  const room = await h.waitRoomState(s => s.sourceId === expectedSourceId && s.time === 120)
+  check('选择「继续上次」后进房带第 2 集、选中线路与旧进度 120 秒', Boolean(room) && room.state.filmId === 'cms-probecms-2' && room.state.sourceId === expectedSourceId && room.state.time === 120, JSON.stringify(room?.state && { filmId: room.state.filmId, sourceId: room.state.sourceId, time: room.state.time }))
+  await h.ctx.close()
+}
+
+// ---------- B2. 有观看进度：选「从头看」从 0 开始 ----------
+{
+  const progress = { filmId: 'cms-probecms-2', time: 120, duration: 2400, updatedAt: Date.now() - 1000, completed: false }
+  const h = await openHarness(browser, { progress })
+  const { page } = h
+  const activeLine = await page.locator('.cms-line-chip.is-active').getAttribute('data-line-id')
+  await page.locator('.dt-play:not(.is-solo)').click()
+  await page.waitForSelector('.line-gate-confirm', { timeout: 5000 })
+  await page.locator('.line-gate-confirm').click()
+  await page.waitForFunction(() => document.getElementById('resume-prompt-title')?.textContent?.includes('接着上次看'), null, { timeout: 5000 })
+  await page.locator('.line-gate-switch').click()
+  await page.waitForSelector('.room-page', { timeout: 8000 })
+  const expectedSourceId = `cms-${activeLine}-e2`
+  const room = await h.waitRoomState(s => s.sourceId === expectedSourceId && s.time === 0)
+  check('选择「从头看」后进房带第 2 集且从 0 秒开始', Boolean(room) && room.state.filmId === 'cms-probecms-2' && room.state.time === 0, JSON.stringify(room?.state && { filmId: room.state.filmId, sourceId: room.state.sourceId, time: room.state.time }))
   await h.ctx.close()
 }
 
@@ -383,10 +443,37 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
     desc: document.querySelector('.line-gate-desc')?.textContent?.replace(/\s+/g, ' ').trim() || '',
     roomUrl: (location.pathname + location.search).includes('room='),
   }))
-  check('已标水印线路开播前明确提示并阻止静默起播', gate.title === '这条线路已被标记可能有水印' && gate.desc.includes('之前被标记过画面水印') && !gate.roomUrl, JSON.stringify(gate))
+  check('已标水印线路开播前明确提示并阻止静默起播', gate.title.includes('这条线路可能有水印') && gate.title.includes('首帧可能含水印') && gate.desc.includes('之前被标记过画面水印') && !gate.roomUrl, JSON.stringify(gate))
   await page.locator('.line-gate-confirm').click()
   await page.waitForSelector('.room-page', { timeout: 8000 })
   check('已标水印线路确认「继续播放」后仍允许进房', (await page.evaluate(() => (location.pathname + location.search).includes('room='))) === true)
+  await h.ctx.close()
+}
+
+// ---------- E. 推荐线路稳定：两条已验证干净线时固定选原始顺序第一条，刷新不跳线，单选唯一 ----------
+{
+  const h = await openHarness(browser, { cleanLines: ['line-red', 'line-modu'] })
+  const { page } = h
+  await page.waitForTimeout(1200)
+  const readState = () => page.evaluate(() => {
+    const checked = [...document.querySelectorAll('.cms-line-chip[role="radio"]')].filter(el => el.getAttribute('aria-checked') === 'true')
+    const active = document.querySelector('.cms-line-chip.is-active')
+    const rec = document.querySelector('.cms-line-recommend')?.textContent?.replace(/\s+/g, ' ').trim() || ''
+    return {
+      checkedCount: checked.length,
+      activeId: active?.getAttribute('data-line-id') || '',
+      recommendedId: [...document.querySelectorAll('.cms-line-chip')].find(el => el.textContent?.includes('推荐 · 已验证·画面干净'))?.getAttribute('data-line-id') || '',
+      recText: rec,
+      activeTags: active?.textContent?.replace(/\s+/g, ' ').trim() || '',
+    }
+  })
+  const first = await readState()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.cms-line-chip', { timeout: 15000 })
+  await page.waitForTimeout(1200)
+  const second = await readState()
+  const ok = first.checkedCount === 1 && first.activeId === 'line-red' && first.recommendedId === 'line-red' && first.recText.includes('已验证·画面干净') && first.recText.includes('原始顺序') && second.checkedCount === 1 && second.activeId === 'line-red' && second.recommendedId === 'line-red'
+  check('详情推荐线路固定选已验证干净原始顺序第一条，刷新稳定且单选唯一', ok, JSON.stringify({ first, second }))
   await h.ctx.close()
 }
 

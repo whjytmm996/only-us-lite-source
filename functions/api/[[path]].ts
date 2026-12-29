@@ -490,7 +490,7 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
 
     if (path === '/cms/home') {
       const cacheUrl = new URL(url)
-      cacheUrl.searchParams.set('v', '7')
+      cacheUrl.searchParams.set('v', '8')
       const fresh = url.searchParams.get('fresh') === '1'
       cacheUrl.searchParams.delete('fresh')
       return await cachedCmsSearch(ctx, cacheUrl, () => browseCmsHome(ctx.env), fresh)
@@ -542,7 +542,7 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
       // 缓存键和业务查询分开：全角/大小写/多余空白都归一，原 query 仍原样交给采集站。
       // 响应结构升级（films + adultFilms 分区）时换缓存代际，避免上线后十分钟内读到旧的混合结果。
       cacheUrl.searchParams.set('wd', upstreamQuery.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim())
-      cacheUrl.searchParams.set('v', '3')
+      cacheUrl.searchParams.set('v', '4')
       const fresh = url.searchParams.get('fresh') === '1'
       cacheUrl.searchParams.delete('fresh')
       return await cachedCmsSearch(

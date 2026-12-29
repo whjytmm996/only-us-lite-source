@@ -19141,6 +19141,15 @@ body:has(.catalog-modal) .first-hint {
 .cms-episode-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px;max-height:168px;overflow:auto;padding:2px}
 .cms-episode-btn{appearance:none;border:1px solid var(--line,rgba(127,127,127,.28));background:transparent;color:inherit;border-radius:var(--radius-sm,6px);padding:7px 6px;font-size:var(--text-caption);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cms-episode-btn.is-active{font-weight:700;border-color:currentColor}
+.cms-episode-tools{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+.cms-episode-groups{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+.cms-episode-group-btn{appearance:none;flex:0 0 auto;min-height:32px;padding:4px 10px;border:1px solid var(--line-soft,rgba(127,127,127,.28));border-radius:var(--radius-pill);background:transparent;color:inherit;font-size:var(--text-caption);cursor:pointer;white-space:nowrap}
+.cms-episode-group-btn.is-active{border-color:currentColor;font-weight:700;background:color-mix(in srgb,currentColor 10%,transparent)}
+.cms-episode-jump{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cms-episode-jump label{display:inline-flex;align-items:center;gap:6px;font-size:var(--text-caption)}
+.cms-episode-jump input{width:86px;min-height:34px;padding:4px 8px;border:1px solid var(--line-soft,rgba(127,127,127,.28));border-radius:var(--radius-sm);background:transparent;color:inherit;font:inherit}
+.cms-episode-jump-btn{min-height:34px;padding:4px 12px;border:1px solid var(--line-soft,rgba(127,127,127,.28));border-radius:var(--radius-sm);background:transparent;color:inherit;font-size:var(--text-caption);cursor:pointer}
+.cms-episode-jump em{font-style:normal;opacity:.72;font-size:var(--text-caption)}
 .cms-episode-extra{margin-top:4px}
 .cms-episode-extra summary{cursor:pointer;font-size:var(--text-caption);opacity:.8}
 
@@ -19173,3 +19182,10 @@ body:has(.catalog-modal) .first-hint {
 
 .home-filters .genre-chips{flex-wrap:wrap;overflow:visible;mask-image:none;margin:0}
 .home-filters .home-filter-row{align-items:center}
+
+/* 1.9.4 Hero 原子切换：只保留当前一张背景，取消跨帧淡入，避免过渡期出现残影/图文错位 */
+.discover-panel .hero > .hero-bg {
+  opacity: 1;
+  transition: none;
+  will-change: auto;
+}
