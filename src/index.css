@@ -12320,11 +12320,7 @@ body:has(.dt-page) #root {
   inset: -16px -7px;
 }
 
-/* 屏外海报跳过渲染：首屏 4 行 20 张，第 3 行之后离视口还有 700px 时就开始解码了。 */
-.catalog-grid > .catalog-card:nth-child(n + 13) {
-  content-visibility: auto;
-  contain-intrinsic-size: 0 360px;
-}
+/* 首页卡片不再做 content-visibility 跳过：与入场动画叠加时会让滚动后的卡片停在透明态。 */
 /* 片源管理改成和其他区块同构：标题+副标题+分隔线，不再套一层卡片壳，
    避免"面板 → 折叠卡片 → 表单卡片"三重边框。 */
 .settings-fold,

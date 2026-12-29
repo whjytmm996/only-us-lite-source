@@ -8316,3 +8316,12 @@ html:has(.shell-wide) body {
     gap: 16px 12px;
   }
 }
+
+/* 首页卡片直接呈现：滚动到折叠区下方时，入场动画偶尔不启动会让卡片停在 opacity:0，
+   展开「今晚可看 / 未收录」后整段发白。稳定性优先，首页网格卡片不再依赖入场动画。 */
+.motion .home-cms-grid .catalog-card,
+.motion .home-cms-grid [data-reveal="card"] {
+  opacity: 1 !important;
+  transform: none !important;
+  animation: none !important;
+}
