@@ -212,7 +212,7 @@ async function run(label, viewport) {
   await page.addInitScript(id => sessionStorage.setItem('onlyus.lite.clientId', id), clientId)
   await attachRoutes(page)
   await page.goto(BASE + '/', { waitUntil: 'domcontentloaded', timeout: 30000 })
-  await page.waitForSelector('.catalog-card', { timeout: 20000 })
+  await page.waitForSelector('.home-rails:not(.home-rails-skeleton) .catalog-card', { timeout: 45000 })
   await page.waitForTimeout(700)
   const landing = await page.evaluate(() => ({
     forcedAsk: document.querySelectorAll('[role=dialog], .mode-ask, .entry-ask, .ask-modal').length,
@@ -222,7 +222,7 @@ async function run(label, viewport) {
 
   await seedLocalFilm(page)
   await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 })
-  await page.waitForSelector('.catalog-card', { timeout: 20000 })
+  await page.waitForSelector('.home-rails:not(.home-rails-skeleton) .catalog-card', { timeout: 45000 })
   await page.waitForTimeout(800)
   await page.locator('.catalog-cover').first().click({ timeout: 8000 })
   await page.waitForSelector('.dt-play.is-solo', { timeout: 10000 })
@@ -326,10 +326,10 @@ async function runMobileDetail(label) {
   await page.addInitScript(id => sessionStorage.setItem('onlyus.lite.clientId', id), clientId)
   await attachRoutes(page)
   await page.goto(BASE + '/', { waitUntil: 'domcontentloaded', timeout: 30000 })
-  await page.waitForSelector('.catalog-card', { timeout: 20000 })
+  await page.waitForSelector('.home-rails:not(.home-rails-skeleton) .catalog-card', { timeout: 45000 })
   await seedLocalFilm(page)
   await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 })
-  await page.waitForSelector('.catalog-card', { timeout: 20000 })
+  await page.waitForSelector('.home-rails:not(.home-rails-skeleton) .catalog-card', { timeout: 45000 })
   await page.waitForTimeout(700)
   await page.locator('.catalog-cover').first().click({ timeout: 8000 })
   await page.waitForSelector('.dt-play.is-solo', { timeout: 10000 })
