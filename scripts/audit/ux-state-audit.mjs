@@ -434,10 +434,10 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     : viewport.width <= 640
       ? page.locator('.catalog-more-btn:visible').first()
       : page.locator('.rail-more:visible').first()
+  const highBefore = await page.evaluate(() => [...document.querySelectorAll('.home-high-grid .catalog-title')].map(el => el.innerText.trim()))
   if (await expandVisible.count()) {
     await expandVisible.click()
     await page.waitForTimeout(350)
-    const highBefore = await page.evaluate(() => [...document.querySelectorAll('.home-high-grid .catalog-title')].map(el => el.innerText.trim()))
     const afterExpand = await page.evaluate(() => ({
       highVisible: Boolean(document.querySelector('.home-high-grid')),
       highEmpty: Boolean(document.querySelector('.home-high-empty')),
