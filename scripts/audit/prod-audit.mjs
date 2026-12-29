@@ -336,7 +336,7 @@ try {
     await sleep(250)
   }
   // 等真实三轨卡片（非骨架）再统计首屏海报，避免把占位卡当海报。
-  await M.waitForSelector('.home-rails:not(.home-rails-skeleton) .catalog-card', { timeout: 30000 }).catch(() => {})
+  await M.waitForSelector('.home-rails:not(.home-rails-skeleton) .catalog-card', { timeout: 45000 }).catch(() => {})
   await sleep(1500) // 等分类/海报稳定
   const mPerf = await readPerf(M)
   perfSummary.mobile = { ...(mPerf ?? {}), firstCardPollMs: firstCard }

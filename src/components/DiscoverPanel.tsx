@@ -53,6 +53,7 @@ import {
   recognizeCmsFilms,
   writeCachedCmsHome,
   type CmsBrowseFilm,
+  type CmsHomeResponse,
   type CmsRecognition,
   type CmsRecognitionInput,
 } from '../lib/cms'
@@ -2476,7 +2477,21 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     const hasInitialCache = Boolean(cachedCmsHome)
     const load = async () => {
       try {
-        const response = await browseCmsHome(controller.signal)
+        // 发布冷启动/瞬时 5xx 时自动再试一次，期间保持骨架，不把一次抖动直接甩成错误态。
+        let response: CmsHomeResponse | null = null
+        let homeFetchError: unknown = null
+        for (let attempt = 0; attempt < 2 && !cancelled; attempt += 1) {
+          try {
+            response = await browseCmsHome(controller.signal)
+            homeFetchError = null
+            break
+          } catch (error) {
+            homeFetchError = error
+            if (cancelled || attempt === 1) break
+            await new Promise(resolve => window.setTimeout(resolve, 900))
+          }
+        }
+        if (!response) throw homeFetchError ?? new Error('首页片单加载失败')
         const candidates = (response.films ?? []).filter(film => !isCmsTrailerName(film.name))
         const rawFallback = (response.fallbackFilms ?? []).filter(film => !isCmsTrailerName(film.name))
         const matches = new Map<string, CmsRecognition>()
