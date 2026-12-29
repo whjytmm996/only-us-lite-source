@@ -1844,7 +1844,7 @@ function cmsBrowseToCatalog(film: CmsBrowseFilm): CatalogFilm {
     id: `cms-${film.key}`,
     provider: 'cms',
     tmdbId: film.tmdbId ?? 0,
-    mediaType: film.category === '电影' ? 'movie' : film.category === '剧集' || film.category === '综艺' || film.category === '动漫' ? 'tv' : film.episodeCount > 1 ? 'tv' : 'movie',
+    mediaType: film.tmdbMediaType ?? (film.category === '电影' ? 'movie' : film.category === '剧集' || film.category === '综艺' || film.category === '动漫' ? 'tv' : film.episodeCount > 1 ? 'tv' : 'movie'),
     title: film.name,
     year: Number(film.year) || undefined,
     poster: film.poster || undefined,
@@ -2175,7 +2175,9 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   }
 
   // 悬停/聚焦就先把详情拉回来。只在空闲带宽和正常网络下做，省流量模式直接跳过。
-  const prefetchDetail = (item: Pick<CatalogFilm, 'tmdbId' | 'mediaType'>) => {
+  const prefetchDetail = (item: Pick<CatalogFilm, 'tmdbId' | 'mediaType' | 'provider'>) => {
+    // CMS 条目详情走本地片源聚合，不吃 TMDB 详情；预取只会白发 TMDB 请求（动画电影还可能被误当剧集打出 502）。
+    if (item.provider === 'cms') return
     const mediaType = item.mediaType === 'movie' || item.mediaType === 'tv' ? item.mediaType : null
     if (!mediaType || !Number.isFinite(item.tmdbId) || item.tmdbId <= 0) return
     const cacheKey = `${mediaType}:${item.tmdbId}:zh-CN`
