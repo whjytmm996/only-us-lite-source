@@ -212,7 +212,7 @@ export async function browseCms(query: string, signal?: AbortSignal): Promise<Cm
 }
 
 /** 首页可播片单缓存：服务端已缓存 10 分钟，前端只缓存完成 TMDB/豆瓣识别后的最终结果。 */
-const HOME_CACHE_KEY = 'only-us-cms-home-v6'
+const HOME_CACHE_KEY = 'only-us-cms-home-v7'
 const HOME_CACHE_TTL = 10 * 60 * 1000
 let homeMemoryCache: { at: number; value: CmsHomeResponse } | null = null
 

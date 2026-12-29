@@ -1,11 +1,20 @@
 // 保守 Service Worker：只为可安装 + 秒开 + 离线壳。
-// 页面导航：5 分钟内重复打开直接用缓存的壳（立刻显示），超过 5 分钟先拿最新 HTML（部署后最迟 5 分钟生效），网络失败回退到缓存。
+// 应用页面导航：5 分钟内重复打开直接用缓存的壳（立刻显示），超过 5 分钟先拿最新 HTML（部署后最迟 5 分钟生效），网络失败回退到缓存。
+// 只有真正的应用页面（/、/index.html、/m/*）才走导航壳；/build.json、/version.json、/sw.js 等非页面文件一律直连网络，绝不写进 HTML 壳缓存。
 // 静态资产 cache-first；API / room / hls / admin 与所有跨域请求一律 bypass，绝不缓存，保证同步与片源新鲜。
 // 占位由 scripts/stamp-sw.mjs 在构建后替换为产物内容指纹，改包必换代际，无需手工递增版本号。
 const CACHE = 'only-us-shell-__REV__'
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg', '/icon-192.png', '/icon-512.png']
 const NAV_FRESH_MS = 5 * 60 * 1000
 const NAV_KEY = '/index.html'
+
+function isAppNavigation(pathname) {
+  return pathname === '/' || pathname === '/index.html' || pathname.startsWith('/m/')
+}
+
+function isHtmlResponse(res) {
+  return Boolean(res && res.ok && /^text\/html\b/i.test(res.headers.get('content-type') ?? ''))
+}
 
 self.addEventListener('install', event => {
   self.skipWaiting()
@@ -46,7 +55,8 @@ async function handleNavigate(req) {
 
   try {
     const res = await fetch(req)
-    if (res.ok) {
+    // 只有 HTML 响应才允许进 NAV_KEY 壳缓存；JSON/图片等即使因为异常路由落到这里，也绝不覆盖首页壳。
+    if (isHtmlResponse(res)) {
       // 网络响应的响应头是只读的，改不了；要记「什么时候缓存的」，得另建一份带新头的副本存进去。
       const clone = res.clone()
       const headers = new Headers(clone.headers)
@@ -68,9 +78,12 @@ self.addEventListener('fetch', event => {
   const url = new URL(req.url)
   if (url.origin !== self.location.origin) return
   if (/^\/(api|room|hls|admin)(\/|$)/.test(url.pathname)) return
+  // 发布指纹/版本/注册脚本必须永远直连网络；不能被 cache-first 或导航壳命中。
+  if (/^\/(build\.json|version\.json|sw\.js)$/.test(url.pathname)) return
 
   if (req.mode === 'navigate') {
-    event.respondWith(handleNavigate(req))
+    // 只有应用页面走导航壳；直接打开 /build.json 之类的导航请求交给浏览器直连网络。
+    if (isAppNavigation(url.pathname)) event.respondWith(handleNavigate(req))
     return
   }
 

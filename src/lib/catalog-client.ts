@@ -40,7 +40,9 @@ function doubanImagePath(value: string): string | null {
 
 /**
  * 浏览器端用：TMDB 图片改走站内代理。国内直连 image.tmdb.org 一张要 3.5 秒，
- * 还占着连接数；站内代理在边缘缓存一份，浏览器再缓存 7 天。其它地址原样返回。
+ * 还占着连接数；站内代理在边缘缓存一份，浏览器再缓存 7 天。
+ * 外部片源（CMS）图床带本站 Referer 常被 403/503，也统一走站内代理，服务端无 Referer 取图并缓存。
+ * 相对路径 / data: 等其它地址原样返回。
  * size 可换成别的尺寸段（如 w1280），用于整屏大图。
  */
 export function posterSrc(value: string | null | undefined, size?: string): string | undefined {
@@ -48,9 +50,12 @@ export function posterSrc(value: string | null | undefined, size?: string): stri
   const doubanPath = doubanImagePath(value)
   if (doubanPath) return posterUrl(doubanPath)
   let path = tmdbImagePath(value)
-  if (!path) return value
-  if (size) path = path.replace(/^(\/t\/p\/)[^/]+/, `$1${size}`)
-  return posterUrl(path)
+  if (path) {
+    if (size) path = path.replace(/^(\/t\/p\/)[^/]+/, `$1${size}`)
+    return posterUrl(path)
+  }
+  if (/^https?:\/\//i.test(value)) return posterUrl(`cms:${value}`)
+  return value
 }
 
 /** 和 posterSrc 配套的 srcset：按尺寸逐个换。 */

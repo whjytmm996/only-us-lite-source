@@ -652,7 +652,6 @@ function CatalogResultCard({
   adult = false,
   onOpen,
   onPrefetch,
-  onPosterError,
 }: {
   item: CatalogFilm
   index?: number
@@ -660,7 +659,6 @@ function CatalogResultCard({
   adult?: boolean
   onOpen: (trigger?: HTMLButtonElement) => void
   onPrefetch?: () => void
-  onPosterError?: () => void
 }) {
   const local = item.localSources && item.localSources.length > 0
   const rating = typeof item.voteAverage === 'number' && item.voteAverage > 0 ? item.voteAverage.toFixed(1) : ''
@@ -716,10 +714,7 @@ function CatalogResultCard({
             fetchPriority={priority && index < 2 ? 'high' : undefined}
             decoding="async"
             onLoad={() => setPosterLoaded(true)}
-            onError={() => {
-              setPosterBroken(true)
-              onPosterError?.()
-            }}
+            onError={() => setPosterBroken(true)}
           />
         ) : (
           <span className="catalog-cover-fallback">
@@ -1895,7 +1890,9 @@ const HOME_LIVE_TYPE_RE = /(足球|篮球|体育|赛事|直播|录像|集锦|回
 const HOME_LIVE_TITLE_RE = /(?:vs\.?|V\.?S|对阵|赛季|联赛|总决赛|决赛|半决赛|1\/?4决赛|常规赛|季后赛|小组赛|第\d+轮|锦标赛|公开赛|大奖赛|冠军赛)/i
 const HOME_EVENT_TITLE_RE = /(?:歌谣大战|演唱会|音乐会|跨年晚会|春晚|颁奖礼|颁奖典礼|盛典|音乐节|粉丝见面会|直播回放|全程直播|晚会)/i
 // 采集站会把未标记 isAdult 的成人条目混进普通分类；首页任何区块按标题/类型再兜底一层。
-const HOME_ADULT_TEXT_RE = /(?:探花|麻豆|无码|有码|无套|内射|中出|颜射|口交|足交|口活|吞精|后入|自慰|约炮|爆操|猛插|被操|做爱|性爱|性交|乱伦|强奸|迷奸|嫩穴|小穴|骚穴|骚逼|骚货|骚母狗|母狗|淫妻|淫水|调教|女优|成人|三级片|情色|色情|伦理片|里番|人妻|换脸|偷拍|泄密|巨乳|爆乳|大奶|鸡巴|巨屌|裸舞|露点|下药|破处|送炮|玩弄|挑逗|勾引|偷情|出轨|激情碰撞|灵与肉|高潮|痉挛|肛塞|下流|屁股|私拍|国模|AVSA|AV[- ]?\d{2,}|番号|学生妹|美女服务|SWAG)/i
+// 与 functions/lib/cms.ts 的 ADULT_TYPE_RE / ADULT_TITLE_RE 同步新增词根（如「调教」「精液」），
+// 否则服务端放行的条目会被前端二次过滤，导致首页「未收录」数量来回跳。
+const HOME_ADULT_TEXT_RE = /(?:探花|麻豆|无码|有码|无套|内射|中出|颜射|口交|足交|乳交|肛交|口活|口爆|吞精|射精|精液|后入|自慰|约炮|约啪|爆操|猛插|被操|做爱|性爱|性交|乱伦|强奸|迷奸|嫩妹|少萝|嫩穴|小穴|骚穴|淫穴|骚逼|骚货|骚母狗|母狗|淫妻|淫水|调教|性虐|SM调教|BDSM|女优|成人|三级片|情色|色情|伦理片|里番|人妻|换脸|偷拍|泄密|巨乳|爆乳|大奶|鸡巴|巨屌|裸舞|露点|下药|破处|处女|送炮|玩弄|挑逗|勾引|偷情|出轨|激情碰撞|灵与肉|高潮|痉挛|肛塞|做爱|下流|屁股|私拍|私处|轮奸|国模|AVSA|AV[- ]?\d{2,}|番号|学生妹|美女服务|SWAG|卖淫|招嫖|迷奸|屁眼)/i
 
 function sanitizeHomeUnknown(list: CmsBrowseFilm[], recognized: CmsBrowseFilm[]): CmsBrowseFilm[] {
   const seen = new Set<string>()
@@ -2041,7 +2038,6 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   )
   const [homeCmsLoading, setHomeCmsLoading] = useState(() => !cachedCmsHome)
   const [unknownExpanded, setUnknownExpanded] = useState(false)
-  const [brokenUnknownKeys, setBrokenUnknownKeys] = useState<Set<string>>(() => new Set())
   const initialHomeFilters = useMemo(() => readHomeFilters(), [])
   const [activeGenre, setActiveGenre] = useState(() => (initialHomeFilters.genre === '全部' ? '全部' : initialHomeFilters.genre))
   const [activeCategory, setActiveCategory] = useState<HomeCategory>(() => initialHomeFilters.category)
@@ -2440,7 +2436,6 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
         const unknownFilms = sanitizeHomeUnknown([...candidates, ...rawFallback].filter(film => !recognizedKeys.has(film.key)), recognizedFilms).slice(0, 60)
         setHomeCmsFilms(recognizedFilms)
         setHomeCmsFallback(unknownFilms)
-        setBrokenUnknownKeys(new Set())
         setUnknownExpanded(false)
         writeCachedCmsHome({
           ...response,
@@ -2467,9 +2462,11 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     () => homeCmsFilms.filter(film => film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban').map(cmsBrowseToCatalog),
     [homeCmsFilms],
   )
+  // 未收录池以服务端返回为准：海报失败只在卡片内显示占位，不再把卡片从池子里移除，
+  // 否则外链图床偶发 503 会让「未收录」数量在滚动时 60→59→52 来回跳。
   const homeCmsUnknownCatalog = useMemo(
-    () => homeCmsFallback.filter(film => !brokenUnknownKeys.has(`cms-${film.key}`)).map(cmsBrowseToCatalog),
-    [homeCmsFallback, brokenUnknownKeys],
+    () => homeCmsFallback.map(cmsBrowseToCatalog),
+    [homeCmsFallback],
   )
   const homeCmsUnratedCount = useMemo(
     () => homeCmsCatalog.filter(item => !(typeof item.voteAverage === 'number' && item.voteAverage > 0)).length,
@@ -3940,14 +3937,6 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
                     index={index}
                     onOpen={trigger => void openDetail(item, trigger)}
                     onPrefetch={() => prefetchDetail(item)}
-                    onPosterError={() =>
-                      setBrokenUnknownKeys(prev => {
-                        if (prev.has(item.id)) return prev
-                        const next = new Set(prev)
-                        next.add(item.id)
-                        return next
-                      })
-                    }
                   />
                 ))}
               </div>
