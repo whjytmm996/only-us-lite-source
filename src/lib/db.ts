@@ -81,13 +81,18 @@ function txDone(tx: IDBTransaction): Promise<void> {
   })
 }
 
+function isDbClosingError(err: unknown): boolean {
+  const message = err instanceof Error ? `${err.name} ${err.message}` : String(err ?? '')
+  return /InvalidStateError|closing|closed|VersionChange|数据库连接正在关闭|连接已关闭/i.test(message)
+}
+
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise
   if (!('indexedDB' in globalThis)) {
     return Promise.reject(new Error('当前浏览器不支持 IndexedDB'))
   }
 
-  dbPromise = new Promise((resolve, reject) => {
+  const next = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION)
     request.onupgradeneeded = () => {
       const db = request.result
@@ -111,8 +116,35 @@ function openDb(): Promise<IDBDatabase> {
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error ?? new Error('无法打开本地数据库'))
   })
+  dbPromise = next
+  void next.then(db => {
+    const drop = () => {
+      if (dbPromise === next) dbPromise = null
+    }
+    db.onclose = drop
+    db.onversionchange = () => {
+      db.close()
+      drop()
+    }
+  }, () => {
+    if (dbPromise === next) dbPromise = null
+  })
+  return next
+}
 
-  return dbPromise
+/** 连接被浏览器回收/关闭时自动重开一次；只重试连接类错误，业务/配额错误原样抛出。 */
+async function withDbRetry<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation()
+  } catch (err) {
+    if (!isDbClosingError(err)) throw err
+    dbPromise = null
+    return operation()
+  }
+}
+
+function retryable<A extends unknown[], R>(fn: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
+  return (...args: A) => withDbRetry(() => fn(...args))
 }
 
 function makeId(prefix: string): string {
@@ -165,7 +197,7 @@ async function writeFilms(films: Film[]): Promise<void> {
   await txDone(tx)
 }
 
-export async function listFilms(): Promise<Film[]> {
+async function listFilmsInner(): Promise<Film[]> {
   const db = await openDb()
   const tx = db.transaction(['films', 'sources'], 'readonly')
   const filmRows = await requestToPromise(tx.objectStore('films').getAll())
@@ -185,13 +217,13 @@ export async function listFilms(): Promise<Film[]> {
   }))
 }
 
-export async function saveFilm(input: Film): Promise<Film> {
+async function saveFilmInner(input: Film): Promise<Film> {
   const film = normalizeFilm(input)
   await writeFilms([film])
   return film
 }
 
-export async function deleteFilm(filmId: string): Promise<void> {
+async function deleteFilmInner(filmId: string): Promise<void> {
   const db = await openDb()
   const tx = db.transaction(['films', 'sources', 'progress'], 'readwrite')
   tx.objectStore('films').delete(filmId)
@@ -206,7 +238,7 @@ export async function deleteFilm(filmId: string): Promise<void> {
  * 只给“从云端恢复”使用：用云端快照替换本机片库。
  * 先清空再写入，避免旧影片和旧进度残留。
  */
-export async function replaceLibrary(films: Film[], progress: PlaybackProgress[]): Promise<void> {
+async function replaceLibraryInner(films: Film[], progress: PlaybackProgress[]): Promise<void> {
   const db = await openDb()
   const tx = db.transaction(['films', 'sources', 'progress'], 'readwrite')
   tx.objectStore('films').clear()
@@ -222,14 +254,14 @@ export async function replaceLibrary(films: Film[], progress: PlaybackProgress[]
   }
 }
 
-export async function saveProgress(progress: PlaybackProgress): Promise<void> {
+async function saveProgressInner(progress: PlaybackProgress): Promise<void> {
   const db = await openDb()
   const tx = db.transaction('progress', 'readwrite')
   tx.objectStore('progress').put(progress)
   await txDone(tx)
 }
 
-export async function getProgress(filmId: string): Promise<PlaybackProgress | undefined> {
+async function getProgressInner(filmId: string): Promise<PlaybackProgress | undefined> {
   const db = await openDb()
   const tx = db.transaction('progress', 'readonly')
   const result = await requestToPromise(tx.objectStore('progress').get(filmId))
@@ -237,7 +269,7 @@ export async function getProgress(filmId: string): Promise<PlaybackProgress | un
   return result as PlaybackProgress | undefined
 }
 
-export async function listProgress(): Promise<PlaybackProgress[]> {
+async function listProgressInner(): Promise<PlaybackProgress[]> {
   const db = await openDb()
   const tx = db.transaction('progress', 'readonly')
   const rows = await requestToPromise(tx.objectStore('progress').getAll())
@@ -245,7 +277,7 @@ export async function listProgress(): Promise<PlaybackProgress[]> {
   return (rows as PlaybackProgress[]).sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
-export async function addDiagnostic(record: Omit<DiagnosticRecord, 'id' | 'at'> & { at?: number }): Promise<void> {
+async function addDiagnosticInner(record: Omit<DiagnosticRecord, 'id' | 'at'> & { at?: number }): Promise<void> {
   const db = await openDb()
   const tx = db.transaction('diagnostics', 'readwrite')
   const store = tx.objectStore('diagnostics')
@@ -264,7 +296,7 @@ export async function addDiagnostic(record: Omit<DiagnosticRecord, 'id' | 'at'> 
   await txDone(tx)
 }
 
-export async function listDiagnostics(limit = 100): Promise<DiagnosticRecord[]> {
+async function listDiagnosticsInner(limit = 100): Promise<DiagnosticRecord[]> {
   const db = await openDb()
   const tx = db.transaction('diagnostics', 'readonly')
   const rows = await requestToPromise(tx.objectStore('diagnostics').getAll())
@@ -272,14 +304,14 @@ export async function listDiagnostics(limit = 100): Promise<DiagnosticRecord[]> 
   return (rows as DiagnosticRecord[]).sort((a, b) => b.at - a.at).slice(0, limit)
 }
 
-export async function clearDiagnostics(): Promise<void> {
+async function clearDiagnosticsInner(): Promise<void> {
   const db = await openDb()
   const tx = db.transaction('diagnostics', 'readwrite')
   tx.objectStore('diagnostics').clear()
   await txDone(tx)
 }
 
-export async function getSetting<T = unknown>(key: string): Promise<T | undefined> {
+async function getSettingInner<T = unknown>(key: string): Promise<T | undefined> {
   const db = await openDb()
   const tx = db.transaction('settings', 'readonly')
   const row = await requestToPromise(tx.objectStore('settings').get(key))
@@ -287,14 +319,14 @@ export async function getSetting<T = unknown>(key: string): Promise<T | undefine
   return (row as { key: string; value: T } | undefined)?.value
 }
 
-export async function saveSetting(key: string, value: unknown): Promise<void> {
+async function saveSettingInner(key: string, value: unknown): Promise<void> {
   const db = await openDb()
   const tx = db.transaction('settings', 'readwrite')
   tx.objectStore('settings').put({ key, value })
   await txDone(tx)
 }
 
-export async function exportLibrary(): Promise<LibraryExport> {
+async function exportLibraryInner(): Promise<LibraryExport> {
   const films = await listFilms()
   const db = await openDb()
   const tx = db.transaction(['progress', 'diagnostics', 'settings'], 'readonly')
@@ -351,7 +383,7 @@ function filmFromLegacy(item: Record<string, unknown>, index: number): Film | nu
   }
 }
 
-export async function migrateLegacySources(): Promise<number> {
+async function migrateLegacySourcesInner(): Promise<number> {
   const db = await openDb()
   const tx = db.transaction(['films', 'sources', 'settings'], 'readonly')
   const existingFilms = await requestToPromise(tx.objectStore('films').count())
@@ -389,7 +421,7 @@ export async function migrateLegacySources(): Promise<number> {
   return films.length
 }
 
-export async function importLibrary(input: string): Promise<{ films: number; progress: number }> {
+async function importLibraryInner(input: string): Promise<{ films: number; progress: number }> {
   let parsed: unknown
   try {
     parsed = JSON.parse(input)
@@ -437,4 +469,22 @@ export async function importLibrary(input: string): Promise<{ films: number; pro
     await txDone(tx)
   }
   return { films: films.length, progress: progress.length }
+}
+
+export const listFilms = retryable(listFilmsInner)
+export const saveFilm = retryable(saveFilmInner)
+export const deleteFilm = retryable(deleteFilmInner)
+export const replaceLibrary = retryable(replaceLibraryInner)
+export const saveProgress = retryable(saveProgressInner)
+export const getProgress = retryable(getProgressInner)
+export const listProgress = retryable(listProgressInner)
+export const addDiagnostic = retryable(addDiagnosticInner)
+export const listDiagnostics = retryable(listDiagnosticsInner)
+export const clearDiagnostics = retryable(clearDiagnosticsInner)
+export const saveSetting = retryable(saveSettingInner)
+export const exportLibrary = retryable(exportLibraryInner)
+export const migrateLegacySources = retryable(migrateLegacySourcesInner)
+export const importLibrary = retryable(importLibraryInner)
+export function getSetting<T = unknown>(key: string): Promise<T | undefined> {
+  return withDbRetry(() => getSettingInner<T>(key))
 }

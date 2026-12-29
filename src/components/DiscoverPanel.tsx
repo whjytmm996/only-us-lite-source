@@ -59,6 +59,7 @@ import {
 } from '../lib/cms'
 import { isCmsTrailerName } from '../lib/cms-availability'
 import { DEMO_FILMS } from '../lib/library'
+import { friendlyStorageError } from '../lib/user-error'
 
 // 详情页深链：/m/tmdb-movie-123。可分享、可刷新、返回键行为正确。
 // 只认我们自己生成的 id 形态，其他路径一律当首页，避免把垃圾路径当详情。
@@ -548,8 +549,8 @@ function HeroCarousel({
       {(() => {
         const image = current.backdrop ?? current.poster
         const fallbackImage = current.poster ?? current.backdrop
-        const fallbackSize = current.provider === 'cms' ? 'original' : 'w1280'
-        const fallbackUrl = fallbackImage ? posterSrc(fallbackImage, fallbackSize) : ''
+        // 模糊占位优先用海报小图（w342/w500）：比原图 backdrop 早几秒到，先出画面再等高清背景覆盖。
+        const fallbackUrl = fallbackImage ? posterSrc(fallbackImage, 'w342') : ''
         return (
           <>
             {/* 背景图失败时不能露纯黑：先用海报模糊铺底，背景加载成功后再由 img 覆盖。 */}
@@ -686,8 +687,10 @@ function CatalogResultCard({
   const rating = typeof item.voteAverage === 'number' && item.voteAverage > 0 ? item.voteAverage.toFixed(1) : ''
   const isCmsCard = item.provider === 'cms'
   const isAdult = adult || Boolean(item.isAdult)
+  const cmsType = item.rawType || (item.mediaType === 'tv' ? '剧集' : '电影')
+  const cmsEpisodeText = typeof item.episodeCount === 'number' && item.episodeCount > 1 ? `${item.episodeCount} 集` : ''
   const metaLine = isCmsCard
-    ? [item.year, item.verifiedBy ? item.genres?.[0] || item.rawType || (item.mediaType === 'tv' ? '剧集' : '电影') : item.rawType || (item.mediaType === 'tv' ? '剧集' : '电影')]
+    ? [item.year, item.verifiedBy ? item.genres?.[0] || cmsType : cmsType, cmsEpisodeText]
         .filter(Boolean)
         .join(' · ')
     : [item.year, item.mediaType === 'tv' ? '剧集' : '电影', item.genres?.filter(Boolean).slice(0, 2).join(' / '), !item.genres?.length && item.runtime ? `${item.runtime} 分钟` : '']
@@ -748,7 +751,11 @@ function CatalogResultCard({
         )}
         <span className="catalog-cover-shade" aria-hidden="true" />
         {isAdult && <span className="cms-adult-badge" aria-hidden="true">18+</span>}
-        {rating && <span className="catalog-rating">{rating}</span>}
+        {rating ? (
+          <span className="catalog-rating" aria-label={`评分 ${rating}`}>{rating}</span>
+        ) : (
+          <span className="catalog-rating is-empty">暂无评分</span>
+        )}
         {item.overview && (
           <span className="catalog-hover" aria-hidden="true">
             <em>{item.overview}</em>
@@ -1119,7 +1126,7 @@ function CatalogDetailPanel({
       setSourceUrl('')
       launch(saved, source, false)
     } catch (err) {
-      setSourceError(err instanceof Error ? err.message : '片源保存失败，未开始播放')
+      setSourceError(friendlyStorageError(err, '片源保存失败，未开始播放'))
     } finally {
       setSourceBusy(false)
     }
@@ -1499,7 +1506,7 @@ function CatalogDetailPanel({
                 {sourceBusy ? '正在创建…' : '和 TA 一起看'}
               </button>
             </form>
-            {sourceError && <p className="form-error" role="alert">{sourceError}</p>}
+            {sourceError && <p className="form-error" role="alert">{sourceError}<button type="button" className="ghost" onClick={() => window.location.reload()}>刷新重试</button></p>}
           </details>
         </div>
 
@@ -1918,6 +1925,7 @@ function cmsBrowseToCatalog(film: CmsBrowseFilm): CatalogFilm {
     category: film.category,
     moods: film.moods,
     lineCount: film.lineCount,
+    episodeCount: film.episodeCount,
     ...(film.isAdult ? { isAdult: true } : {}),
   }
 }
@@ -2941,6 +2949,17 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   // 不抢首屏带宽，用户点进去时直接命中缓存。
   useEffect(() => {
     if (mode !== 'idle' || heroItems.length === 0) return
+    // 首屏 Hero 图立即预加载：海报小图先抢到先画模糊底，高清背景并行拉取。
+    const first = heroItems[0]
+    const preloadUrls = [
+      posterSrc(first.poster ?? first.backdrop, 'w342'),
+      posterSrc(first.backdrop ?? first.poster, first.provider === 'cms' ? 'original' : 'w780'),
+    ].filter(Boolean) as string[]
+    for (const url of new Set(preloadUrls)) {
+      const img = new Image()
+      img.fetchPriority = 'high'
+      img.src = url
+    }
     const timer = window.setTimeout(() => {
       heroItems.slice(0, 3).forEach(item => prefetchDetail(item))
     }, 1800)

@@ -72,6 +72,8 @@ export type CatalogFilm = {
   region?: string
   posterHd?: boolean
   lineCount?: number
+  /** 采集站条目的总集数（首页卡片决策信息用）。 */
+  episodeCount?: number
 }
 
 export type CatalogDetail = CatalogFilm & {

@@ -1120,7 +1120,10 @@ function App() {
   const cmsEpisodeInfo = active?.cmsEpisode
   const cmsReference =
     cmsIndex && cmsEpisodeInfo ? cmsIndex.lines.find(line => line.id === cmsEpisodeInfo.lineId) ?? cmsIndex.lines[0] : undefined
-  const cmsLineId = parseCmsSourceId(room.state.sourceId)?.lineId ?? cmsEpisodeInfo?.lineId
+  const sharedCmsLineId = parseCmsSourceId(room.state.sourceId)?.lineId ?? cmsEpisodeInfo?.lineId
+  const localCmsLineId = localSourceId ? parseCmsSourceId(localSourceId)?.lineId : null
+  const cmsLineId =
+    localCmsLineId && cmsIndex?.lines.some(line => line.id === localCmsLineId) ? localCmsLineId : sharedCmsLineId
   const activeCmsLineId = cmsLineId ?? cmsReference?.id
   // 房间脏线名单：本次房间任一端反馈过的线，双端同步生效，默认收进「更多线路」。
   const roomDirtyLines = useMemo(() => new Set(room.state.dirtyLines ?? []), [room.state.dirtyLines])
@@ -1152,7 +1155,7 @@ function App() {
   )
   const cmsLinePreview = { ...cmsLinePreviewRaw, hiddenCount: cmsOptions.length - cmsLinePreviewRaw.visible.length }
   const fallbackSourceList = active?.sources ?? []
-  const fallbackCurrentSourceId = room.state.sourceId || activeSource?.id
+  const fallbackCurrentSourceId = playingSourceId || room.state.sourceId || activeSource?.id
   const fallbackLineIdOf = (source: FilmSource) => cmsLineIdOf(source.id) ?? source.id
   const cleanFallbackSources = fallbackSourceList.filter(source => !isRoomLineDirty(fallbackLineIdOf(source)))
   const fallbackPreviewPool =
