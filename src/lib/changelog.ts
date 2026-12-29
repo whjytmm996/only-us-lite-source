@@ -11,6 +11,13 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.9.8',
+    date: '2026-12-29',
+    items: [
+      '修复首页展开「今晚可看 / 片源站新上 · 未收录」后向下滚动时部分卡片停在透明态、整段空白的问题',
+    ],
+  },
+  {
     version: '1.9.7',
     date: '2026-12-29',
     items: [
