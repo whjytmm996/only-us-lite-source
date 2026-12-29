@@ -208,10 +208,11 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     .waitForResponse(r => new URL(r.url()).pathname === '/api/cms/home', { timeout: 15000 })
     .catch(() => null)
   await page.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 45000 })
-  await page.waitForSelector('.catalog-card', { timeout: 30000 })
+  // 1.9.12 起冷启动先渲染同版式骨架（也用 .catalog-card 占位），必须等真实三轨卡片出现后再巡检。
+  await page.waitForSelector('.home-rails:not(.home-rails-skeleton) .catalog-card', { timeout: 45000 })
   const topRatedResponse = await topRatedResponsePromise
   const cmsHomeResponse = await cmsHomeResponsePromise
-  await page.waitForSelector('.home-cms-grid', { timeout: 45000 }).catch(() => {})
+  await page.waitForSelector('.home-rails:not(.home-rails-skeleton) .home-cms-grid', { timeout: 60000 }).catch(() => {})
   await page.waitForTimeout(800)
 
   console.log(`\n=== ${label} ${viewport.width}×${viewport.height} ===`)
