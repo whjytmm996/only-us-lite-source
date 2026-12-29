@@ -300,14 +300,14 @@ try {
   check('cms-collapsed-count', '15 条线路默认只显示 3 条', collapsed.chips.length === 3, JSON.stringify(described(collapsed)))
   check(
     'cms-collapsed-current-first',
-    '折叠态当前线路（站点08）排第一且高亮',
-    collapsed.chips[0]?.name === '站点08' && collapsed.chips[0]?.current && collapsed.chips[0]?.pressed === 'true',
+    '折叠态当前线路（本机实际播放站点02）排第一且高亮',
+    collapsed.chips[0]?.name === '站点02' && collapsed.chips[0]?.current && collapsed.chips[0]?.pressed === 'true',
     JSON.stringify(collapsed.chips),
   )
   check(
     'cms-collapsed-health-picks',
-    '其余两条按本机健康度取前 2（站点02、站点11）',
-    names(collapsed)[1] === '站点02' && names(collapsed)[2] === '站点11',
+    '其余两条按本机健康度取前 2（站点11、站点05）',
+    names(collapsed)[1] === '站点11' && names(collapsed)[2] === '站点05',
     JSON.stringify(names(collapsed)),
   )
   check(
@@ -341,26 +341,26 @@ try {
     JSON.stringify(described(recollapsed)),
   )
 
-  const target = page.locator('.room-page .room-side .line-chip').filter({ hasText: '站点02' }).first()
+  const target = page.locator('.room-page .room-side .line-chip').filter({ hasText: '站点11' }).first()
   if (await target.count()) await target.click()
   await page.waitForFunction(
     () => {
       const chip = document.querySelector('.room-page .room-side .line-chip.is-current')
-      return chip && (chip.childNodes[0]?.textContent ?? '').trim() === '站点02'
+      return chip && (chip.childNodes[0]?.textContent ?? '').trim() === '站点11'
     },
     null,
     { timeout: 8000 },
   ).catch(() => {})
   await sleep(200)
   const switched = await chipSnapshot(page)
-  check('cms-switch-visible-line', '点击可见线路「站点02」后当前线路切到站点02', switched.chips.find(chip => chip.current)?.name === '站点02', JSON.stringify(switched.chips))
+  check('cms-switch-visible-line', '点击可见线路「站点11」后当前线路切到站点11', switched.chips.find(chip => chip.current)?.name === '站点11', JSON.stringify(switched.chips))
   check(
     'cms-switch-keeps-current',
-    '换线后仍只显示 3 条，当前线排第一，补入健康度第三的站点05',
-    switched.chips.length === 3 && names(switched).join(',') === '站点02,站点11,站点05' && switched.more?.text === '更多线路（12）',
+    '换线后仍只显示 3 条，当前线排第一，其余按健康度补站点02、站点05',
+    switched.chips.length === 3 && names(switched).join(',') === '站点11,站点02,站点05' && switched.more?.text === '更多线路（12）',
     JSON.stringify(described(switched)),
   )
-  check('cms-switch-hides-old', '换线后原当前线「站点08」不在默认 3 条内', !names(switched).includes('站点08'), JSON.stringify(names(switched)))
+  check('cms-switch-hides-old', '换线后房间原选线路「站点08」不在默认 3 条内', !names(switched).includes('站点08'), JSON.stringify(names(switched)))
   check('cms-no-js-errors', 'cms 路径无页面 JS 报错/接口错误', desktop.pageErrors.length === 0 && desktop.badApi.length === 0, [...desktop.pageErrors, ...desktop.badApi].slice(0, 3).join(' | ') || 'clean')
 
   // 390px 手机视口复用同一房间
@@ -418,14 +418,14 @@ try {
   check('fallback-collapsed-count', '加入者 12 条线路默认只显示 3 条', fb.chips.length === 3, JSON.stringify(described(fb)))
   check(
     'fallback-current-first',
-    '加入者当前线路（站点06）排第一且高亮',
-    fb.chips[0]?.name === '站点06' && fb.chips[0]?.current && fb.chips[0]?.pressed === 'true',
+    '加入者当前线路（本机实际播放站点02）排第一且高亮',
+    fb.chips[0]?.name === '站点02' && fb.chips[0]?.current && fb.chips[0]?.pressed === 'true',
     JSON.stringify(fb.chips),
   )
   check(
     'fallback-health-picks',
-    '加入者其余两条按健康度取前 2（站点02、站点11）',
-    names(fb)[1] === '站点02' && names(fb)[2] === '站点11',
+    '加入者其余两条按健康度取前 2（站点11、站点05）',
+    names(fb)[1] === '站点11' && names(fb)[2] === '站点05',
     JSON.stringify(names(fb)),
   )
   check(
