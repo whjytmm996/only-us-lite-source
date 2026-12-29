@@ -213,6 +213,7 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
       heading: rail.querySelector('h3')?.innerText?.trim() || '',
       titles: [...rail.querySelectorAll('.catalog-title')].map(el => el.innerText.trim()),
       ratings: [...rail.querySelectorAll('.catalog-rating')].map(el => Number((el.innerText.match(/[\d.]+/) || [])[0] || 0)),
+      empty: Boolean(rail.querySelector('.home-high-empty')),
     })),
   )
   const expectedCount = viewport.width <= 640 ? 8 : 10
@@ -224,7 +225,7 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     const runningTitles = new Set(running?.titles ?? [])
     const liveRe = /(足球|篮球|NBA|CBA|英超|西甲|意甲|德甲|欧冠|中超|世界杯|联赛|赛事|录像)/i
     const cached = await page.evaluate(() => {
-      try { return JSON.parse(window.localStorage.getItem('only-us-cms-home-v5') || 'null')?.value ?? null } catch { return null }
+      try { return JSON.parse(window.localStorage.getItem('only-us-cms-home-v6') || 'null')?.value ?? null } catch { return null }
     })
     const recognized = Array.isArray(cached?.films) ? cached.films : []
     const ratedNames = recognized
@@ -238,10 +239,10 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     check(`${label} 今晚可看只展示 TMDB/豆瓣已核对影视剧`, Boolean(running && running.titles.length > 0 && running.titles.every(title => !liveRe.test(title))), running ? `${running.titles.length} 部 · ${running.titles.slice(0, 3).join('/')}` : `rails=${rails.map(r => r.heading).join(',')}`)
     check(`${label} 未收录条目分流到下方模板且无评分`, Boolean(unknown && unknown.titles.length > 0 && unknown.titles.every(title => !runningTitles.has(title)) && unknown.ratings.every(v => !v)), unknown ? `${unknown.titles.length} 部 · 评分 ${unknown.ratings.length}` : '无未收录分区')
     const ratedOk = expected.length === 0
-      ? !highRated
+      ? !highRated || (highRated.titles.length === 0 && highRated.empty)
       : Boolean(highRated && JSON.stringify(highRated.titles) === JSON.stringify(expected) && highRated.ratings.every((v, i, arr) => v > 0 && (i === 0 || arr[i - 1] >= v)))
-    check(`${label} 高分推荐按 TMDB/豆瓣评分降序且顺序正确`, ratedOk, highRated ? `期望 ${expected.length} 部（${expected.slice(0, 3).join('/')}…），实际 ${highRated.titles.length} 部（${highRated.titles.slice(0, 3).join('/')}…）· ${highRated.ratings.join(',')}` : `无高分推荐轨道 · expected=${expected.length}`)
-    check(`${label} 高分推荐门槛 ≥7.0，不拿 6.x 凑数`, !highRated || (highRated.ratings.every(v => v >= 7.0) && !highRated.titles.includes('低分剧D')), highRated ? `评分 ${highRated.ratings.join(',')} · 标题 ${highRated.titles.join('/')}` : '无轨道')
+    check(`${label} 高分推荐按 TMDB/豆瓣评分降序且顺序正确`, ratedOk, highRated ? `期望 ${expected.length} 部（${expected.slice(0, 3).join('/')}…），实际 ${highRated.titles.length} 部（${highRated.titles.slice(0, 3).join('/')}…）· ${highRated.ratings.join(',')}${highRated.empty ? ' · 空态' : ''}` : `无高分推荐轨道 · expected=${expected.length}`)
+    check(`${label} 高分推荐门槛 ≥7.0，不拿 6.x 凑数`, !highRated || (highRated.titles.length === 0 || (highRated.ratings.every(v => v >= 7.0) && !highRated.titles.includes('低分剧D'))), highRated ? `评分 ${highRated.ratings.join(',')} · 标题 ${highRated.titles.join('/')}` : '无轨道')
     check(`${label} 高分推荐不混入未收录条目`, !highRated || highRated.titles.every(title => !unknown?.titles.includes(title)), highRated ? highRated.titles.slice(0, 4).join('/') : '无轨道')
     const unknownTitles = unknown?.titles ?? []
     const unknownPosters = await page.evaluate(() => {
@@ -359,13 +360,16 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     const highBefore = await page.evaluate(() => [...document.querySelectorAll('.home-high-grid .catalog-title')].map(el => el.innerText.trim()))
     const afterExpand = await page.evaluate(() => ({
       highVisible: Boolean(document.querySelector('.home-high-grid')),
+      highEmpty: Boolean(document.querySelector('.home-high-empty')),
       highTitles: [...document.querySelectorAll('.home-high-grid .catalog-title')].map(el => el.innerText.trim()),
       highRatings: [...document.querySelectorAll('.home-high-grid .catalog-rating')].map(el => Number((el.innerText.match(/[\d.]+/) || [])[0] || 0)),
       runningCards: document.querySelectorAll('.home-rail .rail-grid .catalog-card').length,
     }))
     const expandOk = MOCK
       ? afterExpand.highVisible && afterExpand.highTitles.length === 3 && afterExpand.highTitles.includes('高分剧A') && !afterExpand.highTitles.includes('低分剧D')
-      : afterExpand.highVisible && afterExpand.highTitles.length === highBefore.length && JSON.stringify(afterExpand.highTitles) === JSON.stringify(highBefore) && afterExpand.highRatings.every(v => v >= 7.0) && !afterExpand.highTitles.includes('低分剧D')
+      : highBefore.length === 0
+        ? !afterExpand.highVisible && afterExpand.highEmpty
+        : afterExpand.highVisible && afterExpand.highTitles.length === highBefore.length && JSON.stringify(afterExpand.highTitles) === JSON.stringify(highBefore) && afterExpand.highRatings.every(v => v >= 7.0) && !afterExpand.highTitles.includes('低分剧D')
     check(`${label} 展开今晚可看后高分推荐仍保留且不漏高分`, expandOk, JSON.stringify(afterExpand))
     const collapse = page.getByRole('button', { name: '收起' }).first()
     if (await collapse.isVisible().catch(() => false)) await collapse.click()

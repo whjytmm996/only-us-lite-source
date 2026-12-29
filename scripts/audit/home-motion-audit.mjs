@@ -144,6 +144,8 @@ const RAIL_STATE = () => {
     return {
       revealed: rail.classList.contains('is-revealed'),
       revealClass: rail.classList.contains('rail-reveal'),
+      cardCount: cards.length,
+      empty: Boolean(rail.querySelector('.home-high-empty')),
       visibleRatio: rect.height > 0 ? visible / rect.height : 0,
       headOpacity: headCs ? parseFloat(headCs.opacity) : null,
       headTransform: headCs?.transform ?? null,
@@ -433,18 +435,20 @@ try {
       const n = parseFloat(value)
       return /rem$/.test(value) ? Math.round(n * 16) : Math.round(n)
     }
+    const hasRatingCard = (await page.locator('.catalog-rating').count()) > 0
     const presentFontSizes = Object.entries(design.fontSizes).filter(([, v]) => v != null)
     const badSizes = presentFontSizes.filter(([, v]) => !allowedScale.includes(v))
     check(
       'type-scale-tailwind',
       `${presentFontSizes.length} 个首页字号全部落在 12/14/16/18/20/24/30/36/48/60 阶梯`,
-      presentFontSizes.length >= 20 && badSizes.length === 0,
+      presentFontSizes.length >= (hasRatingCard ? 20 : 19) && badSizes.length === 0 && (hasRatingCard ? design.fontSizes.catalogRating != null : design.fontSizes.catalogRating == null),
       badSizes.length ? JSON.stringify(badSizes) : JSON.stringify(Object.fromEntries(presentFontSizes)),
     )
+    const presentWeights = Object.entries(design.weights).filter(([, w]) => typeof w === 'number' && w > 0)
     check(
       'type-weights-cap',
       '首页标题/按钮/评分字重不超过 700（无 800/900 重字重）',
-      Object.values(design.weights).every(w => w >= 400 && w <= 700),
+      presentWeights.length >= (hasRatingCard ? 6 : 5) && presentWeights.every(([, w]) => w >= 400 && w <= 700),
       JSON.stringify(design.weights),
     )
     check(
@@ -594,8 +598,8 @@ try {
       Boolean(
         rails.second?.headTransform?.includes('32)') &&
           rails.second?.headDuration?.includes('0.7s') &&
-          rails.second?.firstTransform?.includes('32)') &&
-          rails.second?.firstDuration?.includes('0.7s'),
+          (!(rails.second?.cardCount > 0) ||
+            (rails.second?.firstTransform?.includes('32)') && rails.second?.firstDuration?.includes('0.7s'))),
       ),
       JSON.stringify({
         headTransform: rails.second?.headTransform,
@@ -639,7 +643,7 @@ try {
           !rails.second.revealed &&
           rails.second.rect.top > 700 &&
           rails.second.headOpacity === 0 &&
-          rails.second.firstOpacity === 0,
+          (!(rails.second.cardCount > 0) || rails.second.firstOpacity === 0),
       ),
       JSON.stringify(rails.second),
     )
@@ -670,8 +674,8 @@ try {
       Boolean(
         afterScroll.second?.revealed &&
           afterScroll.second.headOpacity === 1 &&
-          afterScroll.second.firstOpacity === 1 &&
-          afterScroll.second.firstTransform === 'none',
+          (!(afterScroll.second.cardCount > 0) ||
+            (afterScroll.second.firstOpacity === 1 && afterScroll.second.firstTransform === 'none')),
       ),
       JSON.stringify(afterScroll.second),
     )
@@ -688,7 +692,7 @@ try {
       Boolean(
         replays.second?.revealed &&
           replays.second.headOpacity === 1 &&
-          replays.second.firstOpacity === 1 &&
+          (!(replays.second.cardCount > 0) || replays.second.firstOpacity === 1) &&
           replays.second.activeTransitions === 0,
       ),
       JSON.stringify({
@@ -905,12 +909,16 @@ try {
       }),
     )
     const allowedScaleMobile = [12, 14, 16, 20, 24, 30, 36, 60]
-    const badMobileSizes = Object.entries(mobile.typeSizes).filter(([, v]) => !allowedScaleMobile.includes(v))
+    const mobileHasRating = (await page.locator('.catalog-rating').count()) > 0
+    const badMobileSizes = Object.entries(mobile.typeSizes).filter(([, v]) => v != null && v > 0 && !allowedScaleMobile.includes(v))
     check(
       'mobile-type-scale',
       '手机首页字号落在阶梯内（标题 36、轨道标题 20、正文 14、说明 12）',
-      badMobileSizes.length === 0 && mobile.typeSizes.heroTitle === 36 && mobile.typeSizes.railHeading === 20,
-      badMobileSizes.length ? JSON.stringify(badMobileSizes) : JSON.stringify(mobile.typeSizes),
+      badMobileSizes.length === 0 &&
+        mobile.typeSizes.heroTitle === 36 &&
+        mobile.typeSizes.railHeading === 20 &&
+        (mobileHasRating ? mobile.typeSizes.catalogRating > 0 : mobile.typeSizes.catalogRating == null),
+      badMobileSizes.length ? JSON.stringify(badMobileSizes) : JSON.stringify({ ...mobile.typeSizes, mobileHasRating }),
     )
     check(
       'mobile-touch-44',
@@ -944,15 +952,19 @@ try {
       [...document.querySelectorAll('.home-rail')].map(rail => ({
         cls: rail.className,
         revealed: rail.classList.contains('is-revealed'),
+        empty: Boolean(rail.querySelector('.home-high-empty')),
         headOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-head')).opacity),
-        firstOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-track .catalog-card, .home-cms-grid .catalog-card')).opacity),
+        firstOpacity: (() => {
+          const card = rail.querySelector('.rail-track .catalog-card, .home-cms-grid .catalog-card')
+          return card ? parseFloat(getComputedStyle(card).opacity) : null
+        })(),
       })),
     )
     check(
       'mobile-second-rail-reveal',
       '手机滚到「高分推荐」后揭示为最终态',
       afterScroll.length >= 2 &&
-        Boolean(afterScroll[1]?.revealed && afterScroll[1].headOpacity === 1 && afterScroll[1].firstOpacity === 1),
+        Boolean(afterScroll[1]?.revealed && afterScroll[1].headOpacity === 1 && (afterScroll[1].empty || afterScroll[1].firstOpacity === 1)),
       JSON.stringify(afterScroll),
     )
     await page.screenshot({ path: `${SHOTS}/${TAG}-mobile-top.png` })
@@ -1076,10 +1088,11 @@ try {
         const ccs = card ? getComputedStyle(card) : null
         return {
           revealed: rail.classList.contains('is-revealed'),
+          empty: Boolean(rail.querySelector('.home-high-empty')),
           headOpacity: hcs ? parseFloat(hcs.opacity) : null,
           headTransition: hcs?.transitionDuration ?? '',
           cardOpacity: ccs ? parseFloat(ccs.opacity) : null,
-          cardAnimation: ccs?.animationName ?? '',
+          cardAnimation: ccs ? ccs.animationName : '',
         }
       })
       return {
@@ -1118,7 +1131,10 @@ try {
       '减少动态效果时两个轨道无需滚动即直接可见',
       reducedHome.rails.length >= 2 &&
         reducedHome.rails.every(
-          rail => rail.revealed && rail.headOpacity === 1 && rail.cardOpacity === 1 && rail.cardAnimation === 'none',
+          rail =>
+            rail.revealed &&
+            rail.headOpacity === 1 &&
+            (rail.empty || (rail.cardOpacity === 1 && rail.cardAnimation === 'none')),
         ),
       JSON.stringify(reducedHome.rails),
     )
@@ -1204,7 +1220,9 @@ try {
     try {
       const { page, pageErrors } = await openHome(desktop)
       await sleep(1100)
-      await page.locator('.hero-dot').nth(1).click()
+      const heroDot = page.locator('.hero-dot').nth(1)
+      await heroDot.scrollIntoViewIfNeeded()
+      await heroDot.click({ timeout: 8000 })
       await page.mouse.move(20, 600)
       const jumped = await waitForSwap(page, state => state.active === 1)
       await sleep(8100)
@@ -1297,6 +1315,7 @@ try {
         count: rail.querySelectorAll('.catalog-card').length,
         ratings: [...rail.querySelectorAll('.catalog-rating')].map(el => Number((el.textContent || '').trim())).filter(n => n > 0),
         more: Boolean(rail.querySelector('.rail-more')),
+        empty: Boolean(rail.querySelector('.home-high-empty')),
       }))
 
     const railErrors = []
@@ -1342,7 +1361,11 @@ try {
           'rail-grid-desktop-sections',
           '首页三段结构：今晚可看 / 高分推荐 / 片源站新上·未收录；高分推荐按评分降序且不带轮播箭头',
           sections.some(r => r.heading === '今晚可看') &&
-            Boolean(high && high.ratings.length > 0 && high.ratings.every((v, i, arr) => i === 0 || arr[i - 1] >= v) && high.count === high.ratings.length) &&
+            Boolean(
+              high &&
+                ((high.empty && high.count === 0) ||
+                  (high.ratings.length > 0 && high.ratings.every((v, i, arr) => i === 0 || arr[i - 1] >= v) && high.count === high.ratings.length)),
+            ) &&
             sections.some(r => r.heading.includes('未收录')),
           JSON.stringify(sections),
         )

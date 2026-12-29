@@ -37,6 +37,23 @@ export type CmsClassifyInput = {
   name: string
   year: string
   episodeCount: number
+  type?: string
+  lineCount?: number
+  siteCount?: number
+}
+
+/** 已核对评分池条目：来自 TMDB / 豆瓣真实评分，持久化在 cms_rating_pool，供首页高分推荐保底。 */
+export type RatedPoolEntry = {
+  key: string
+  name: string
+  sourceName: string
+  year: string
+  type?: string
+  episodeCount: number
+  lineCount: number
+  siteCount: number
+  enrichment: CmsEnrichment
+  updatedAt: number
 }
 
 export type CmsClassifyResult = {
@@ -93,6 +110,8 @@ const REGION_BY_LANGUAGE: Record<string, string> = {
 const CACHE_KEY_PREFIX = 'v3:'
 const CACHE_POSITIVE_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const CACHE_MISS_TTL_MS = 3 * 24 * 60 * 60 * 1000
+const RATING_POOL_TTL_MS = 180 * 24 * 60 * 60 * 1000
+const RATING_POOL_BACKFILL_LIMIT = 80
 const SEARCH_TIMEOUT_MS = 5000
 // 单次请求预算：候选最多 32 部，24 次 TMDB 搜索 + 至多 8 次豆瓣建议 + 8 次豆瓣条目 = 40 次，一轮可结算完且低于 Workers 50 次上限。
 const TMDB_BATCH_LIMIT = 24
@@ -221,6 +240,189 @@ async function writeCache(env: CatalogEnv & { ROOM_DB?: unknown }, rows: Array<{
   } catch {
     /* 写缓存失败不影响本次返回 */
   }
+}
+
+function stablePoolKey(text: string): string {
+  let hash = 5381
+  for (let i = 0; i < text.length; i += 1) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0
+  return `p${hash.toString(36)}`
+}
+
+function cleanSourceTitle(title: string): string {
+  return title.replace(/[。．.!！]+$/u, '').trim() || title.trim()
+}
+
+function toPoolEntry(
+  film: CmsClassifyInput,
+  enrichment: CmsEnrichment,
+  fallbackKey = '',
+  now = Date.now(),
+): RatedPoolEntry | null {
+  const vote = Number(enrichment.voteAverage) || 0
+  if (vote <= 0) return null
+  const name = (enrichment.title || film.name || '').trim()
+  const sourceName = (film.name || name).trim()
+  if (!name || !sourceName) return null
+  return {
+    key: film.key || fallbackKey || stablePoolKey(tmdbCacheKey(sourceName, film.year)),
+    name,
+    sourceName,
+    year: String(enrichment.year || normYear(film.year) || '').trim(),
+    ...(film.type ? { type: film.type.slice(0, 30) } : {}),
+    episodeCount: Math.max(1, Number(film.episodeCount) || 1),
+    lineCount: Math.max(1, Number(film.lineCount) || 1),
+    siteCount: Math.max(1, Number(film.siteCount) || 1),
+    enrichment: {
+      ...enrichment,
+      overview: (enrichment.overview || '').slice(0, 500),
+      genres: Array.isArray(enrichment.genres) ? enrichment.genres.slice(0, 6) : [],
+    },
+    updatedAt: now,
+  }
+}
+
+async function ensureRatingPoolTable(env: { ROOM_DB?: unknown }): Promise<void> {
+  const db = env.ROOM_DB as CacheDb | undefined
+  try {
+    await db
+      ?.prepare?.('CREATE TABLE IF NOT EXISTS cms_rating_pool (pool_key TEXT PRIMARY KEY, rating REAL NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL)')
+      ?.run?.()
+  } catch {
+    /* ignore */
+  }
+}
+
+async function writeRatingPool(env: { ROOM_DB?: unknown }, entries: RatedPoolEntry[]): Promise<void> {
+  const db = env.ROOM_DB as CacheDb | undefined
+  if (!db?.prepare || entries.length === 0) return
+  const unique = new Map<string, RatedPoolEntry>()
+  for (const entry of entries) {
+    if (!entry || !(Number(entry.enrichment.voteAverage) > 0)) continue
+    const key = tmdbCacheKey(entry.sourceName || entry.name, entry.year)
+    const prev = unique.get(key)
+    if (!prev || (entry.updatedAt || 0) >= (prev.updatedAt || 0)) unique.set(key, entry)
+  }
+  if (unique.size === 0) return
+  await ensureRatingPoolTable(env)
+  try {
+    for (const [poolKey, entry] of [...unique.entries()].slice(0, 48)) {
+      const bound = db
+        .prepare(
+          'INSERT INTO cms_rating_pool (pool_key, rating, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(pool_key) DO UPDATE SET rating = excluded.rating, data = excluded.data, updated_at = excluded.updated_at',
+        )
+        ?.bind?.(poolKey, Number(entry.enrichment.voteAverage) || 0, JSON.stringify(entry), entry.updatedAt || Date.now()) as
+        | { run?: () => Promise<unknown> }
+        | undefined
+      await bound?.run?.()
+    }
+    const cutoff = Date.now() - RATING_POOL_TTL_MS
+    const cleanup = db.prepare('DELETE FROM cms_rating_pool WHERE updated_at < ?')?.bind?.(cutoff) as { run?: () => Promise<unknown> } | undefined
+    await cleanup?.run?.()
+  } catch {
+    /* 评分池写失败不影响识别返回 */
+  }
+}
+
+function cacheRecordToPoolEntry(cacheKey: string, record: CacheRecord, now: number): RatedPoolEntry | null {
+  const enrichment =
+    record.tmdb && Number(record.tmdb.voteAverage) > 0
+      ? record.tmdb
+      : record.douban && Number(record.douban.voteAverage) > 0
+        ? record.douban
+        : null
+  if (!enrichment) return null
+  const year = String(enrichment.year || normYear(cacheKey.split('|')[1] || '') || '').trim()
+  const displayName = (enrichment.title || '').trim()
+  if (!displayName) return null
+  const sourceName = cleanSourceTitle(displayName)
+  return {
+    key: stablePoolKey(cacheKey),
+    name: displayName,
+    sourceName,
+    year: year || normYear(cacheKey.split('|')[1] ?? ''),
+    episodeCount: enrichment.tmdbMediaType === 'tv' ? 2 : 1,
+    lineCount: 1,
+    siteCount: 1,
+    enrichment: {
+      ...enrichment,
+      overview: (enrichment.overview || '').slice(0, 500),
+      genres: Array.isArray(enrichment.genres) ? enrichment.genres.slice(0, 6) : [],
+    },
+    updatedAt: now,
+  }
+}
+
+/**
+ * 读取已核对评分池（TMDB / 豆瓣真实评分 ≥ minRating），按评分降序。
+ * 首次/池为空时，从 cms_tmdb_cache 现有正结果回填一次，避免升级后高分推荐空白。
+ */
+export async function readRatedPool(
+  env: { ROOM_DB?: unknown },
+  minRating = 7.0,
+  limit = 24,
+): Promise<RatedPoolEntry[]> {
+  const db = env.ROOM_DB as CacheDb | undefined
+  if (!db?.prepare) return []
+  const now = Date.now()
+  const collected: RatedPoolEntry[] = []
+  try {
+    const stmt = db.prepare('SELECT data FROM cms_rating_pool WHERE rating >= ? ORDER BY rating DESC, updated_at DESC LIMIT ?') as unknown as {
+      bind: (rating: number, count: number) => { all: <T>() => Promise<{ results?: T[] }> }
+    }
+    const { results } = await stmt.bind(minRating, Math.max(limit, 24)).all<{ data: string }>()
+    for (const row of results ?? []) {
+      try {
+        const entry = JSON.parse(row.data) as RatedPoolEntry
+        if (entry && entry.enrichment && Number(entry.enrichment.voteAverage) >= minRating) collected.push(entry)
+      } catch {
+        /* 损坏行忽略 */
+      }
+    }
+  } catch {
+    /* 表还没建：下面回填时创建 */
+  }
+
+  if (collected.length === 0) {
+    const backfilled: RatedPoolEntry[] = []
+    try {
+      const stmt = db.prepare('SELECT cache_key, data FROM cms_tmdb_cache LIMIT ?') as unknown as {
+        bind: (count: number) => { all: <T>() => Promise<{ results?: T[] }> }
+      }
+      const { results } = await stmt.bind(RATING_POOL_BACKFILL_LIMIT * 4).all<{ cache_key: string; data: string }>()
+      for (const row of results ?? []) {
+        if (!String(row.cache_key).startsWith(CACHE_KEY_PREFIX)) continue
+        try {
+          const entry = cacheRecordToPoolEntry(String(row.cache_key), JSON.parse(row.data) as CacheRecord, now)
+          if (entry && Number(entry.enrichment.voteAverage) >= minRating) backfilled.push(entry)
+        } catch {
+          /* 损坏缓存忽略 */
+        }
+      }
+    } catch {
+      /* 缓存表不可用：高分推荐走显式空态 */
+    }
+    if (backfilled.length > 0) {
+      const deduped = new Map<string, RatedPoolEntry>()
+      for (const entry of backfilled) {
+        const key = tmdbCacheKey(entry.sourceName || entry.name, entry.year)
+        if (!deduped.has(key)) deduped.set(key, entry)
+      }
+      const ranked = [...deduped.values()].slice(0, RATING_POOL_BACKFILL_LIMIT)
+      await writeRatingPool(env, ranked)
+      collected.push(...ranked)
+    }
+  }
+
+  const deduped = new Map<string, RatedPoolEntry>()
+  for (const entry of collected) {
+    const key = tmdbCacheKey(entry.sourceName || entry.name, entry.year)
+    const prev = deduped.get(key)
+    if (!prev || (entry.enrichment.voteAverage ?? 0) > (prev.enrichment.voteAverage ?? 0)) deduped.set(key, entry)
+  }
+  return [...deduped.values()]
+    .filter(entry => Number(entry.enrichment.voteAverage) >= minRating && Boolean(entry.enrichment.poster))
+    .sort((a, b) => (b.enrichment.voteAverage ?? 0) - (a.enrichment.voteAverage ?? 0) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    .slice(0, limit)
 }
 
 function pickTmdbMatch(
@@ -374,10 +576,25 @@ export async function classifyCmsFilms(
   for (const film of films.slice(0, MAX_INPUTS)) {
     if (!film?.key || !film.name || seenKeys.has(film.key)) continue
     seenKeys.add(film.key)
-    inputs.push({ key: film.key, name: film.name, year: film.year || '', episodeCount: Number(film.episodeCount) || 1 })
+    inputs.push({
+      key: film.key,
+      name: film.name,
+      year: film.year || '',
+      episodeCount: Number(film.episodeCount) || 1,
+      ...(film.type ? { type: film.type.slice(0, 30) } : {}),
+      ...(film.lineCount ? { lineCount: Math.max(1, Math.min(9999, Number(film.lineCount) || 1)) } : {}),
+      ...(film.siteCount ? { siteCount: Math.max(1, Math.min(999, Number(film.siteCount) || 1)) } : {}),
+    })
   }
   const matches: Record<string, CmsEnrichment> = {}
   const pending = new Set<string>()
+  const poolMap = new Map<string, RatedPoolEntry>()
+  const rememberMatch = (film: CmsClassifyInput, enrichment: CmsEnrichment): void => {
+    const entry = toPoolEntry(film, enrichment)
+    if (!entry) return
+    const key = tmdbCacheKey(entry.sourceName || entry.name, entry.year)
+    poolMap.set(key, entry)
+  }
   if (inputs.length === 0) return { matches, pending: [] }
 
   const cache = await readCache(env)
@@ -387,10 +604,12 @@ export async function classifyCmsFilms(
     const record = cache.get(cacheKey) ?? {}
     if (record.tmdb) {
       matches[film.key] = record.tmdb
+      rememberMatch(film, record.tmdb)
       continue
     }
     if (record.douban) {
       matches[film.key] = record.douban
+      rememberMatch(film, record.douban)
       continue
     }
     if (record.tmdbChecked && record.doubanChecked) continue
@@ -402,7 +621,10 @@ export async function classifyCmsFilms(
       doubanChecked: Boolean(record.doubanChecked),
     })
   }
-  if (active.length === 0) return { matches, pending: [] }
+  if (active.length === 0) {
+    await writeRatingPool(env, [...poolMap.values()])
+    return { matches, pending: [] }
+  }
   await ensureCacheTable(env)
   const writes: Array<{ key: string; value: CacheRecord; positive: boolean }> = []
   const pendingKeys = new Set<string>()
@@ -429,6 +651,7 @@ export async function classifyCmsFilms(
       entry.tmdbChecked = true
       entry.doubanChecked = true
       matches[entry.film.key] = enrichment
+      rememberMatch(entry.film, enrichment)
       writes.push({ key: entry.cacheKey, value: entry.record, positive: true })
     } else {
       entry.record = { ...entry.record, tmdbChecked: true, tmdb: null }
@@ -475,6 +698,7 @@ export async function classifyCmsFilms(
     entry.record = { ...entry.record, tmdbChecked: true, tmdb: null, doubanChecked: true, douban: enrichment }
     entry.doubanChecked = true
     matches[entry.film.key] = enrichment
+    rememberMatch(entry.film, enrichment)
     writes.push({ key: entry.cacheKey, value: entry.record, positive: true })
   }
   // 超过详情预算的豆瓣命中：只用建议结果确认身份（有海报/年份，无评分），不额外消耗外网 fetch。
@@ -483,6 +707,7 @@ export async function classifyCmsFilms(
     entry.record = { ...entry.record, tmdbChecked: true, tmdb: null, doubanChecked: true, douban: enrichment }
     entry.doubanChecked = true
     matches[entry.film.key] = enrichment
+    rememberMatch(entry.film, enrichment)
     writes.push({ key: entry.cacheKey, value: entry.record, positive: true })
   }
 
@@ -493,5 +718,6 @@ export async function classifyCmsFilms(
     if (!confirmed) pendingKeys.add(entry.film.key)
   }
   await writeCache(env, writes)
+  await writeRatingPool(env, [...poolMap.values()])
   return { matches, pending: [...pendingKeys].filter(key => !matches[key]) }
 }

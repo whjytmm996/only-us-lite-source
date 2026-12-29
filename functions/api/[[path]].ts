@@ -490,7 +490,7 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
 
     if (path === '/cms/home') {
       const cacheUrl = new URL(url)
-      cacheUrl.searchParams.set('v', '8')
+      cacheUrl.searchParams.set('v', '9')
       const fresh = url.searchParams.get('fresh') === '1'
       cacheUrl.searchParams.delete('fresh')
       return await cachedCmsSearch(ctx, cacheUrl, () => browseCmsHome(ctx.env), fresh)
@@ -520,6 +520,9 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
           name,
           year: typeof raw.year === 'string' ? raw.year.trim().slice(0, 12) : '',
           episodeCount: Math.max(1, Math.min(9999, Number(raw.episodeCount) || 1)),
+          ...(typeof raw.type === 'string' && raw.type.trim() ? { type: raw.type.trim().slice(0, 30) } : {}),
+          ...(Number(raw.lineCount) > 0 ? { lineCount: Math.max(1, Math.min(9999, Number(raw.lineCount))) } : {}),
+          ...(Number(raw.siteCount) > 0 ? { siteCount: Math.max(1, Math.min(999, Number(raw.siteCount))) } : {}),
         })
       }
       if (items.length === 0) return json({ error: '片单条目格式无效', code: 'invalid_items' }, { status: 400 })

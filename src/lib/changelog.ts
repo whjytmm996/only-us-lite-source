@@ -11,6 +11,15 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.9.10',
+    date: '2026-12-29',
+    items: [
+      '首页「高分推荐」新增持久化已核对评分池：只存 TMDB / 豆瓣真实评分 ≥ 7.0 的影视剧，不再随采集站最新列表换池整段消失',
+      '「今晚可看」「高分推荐」同片合并真实评分与海报；没有达标高分片时显示明确空态，不拿 6.x 凑数',
+      '桌面 Hero 圆点点击命中区收窄，避免点第二颗被相邻圆点拦截',
+    ],
+  },
+  {
     version: '1.9.9',
     date: '2026-12-29',
     items: [

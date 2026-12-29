@@ -899,10 +899,12 @@ summary:focus-visible,
     background var(--dur-base) var(--ease-out);
 }
 
+.discover-panel .hero-dot::before,
 .discover-panel .hero-dot::after {
   content: "";
   position: absolute;
-  inset: -15px -6px;
+  /* 桌面圆点间距只有 4px：横向命中区收窄到 1px，避免相邻圆点伪元素重叠抢点击。 */
+  inset: -15px -1px;
 }
 
 .discover-panel .hero-dot:hover {
@@ -6502,6 +6504,10 @@ html.reduce-motion [data-reveal] > * {
     width: 44px;
     height: 44px;
     transform: translate(-50%, -50%);
+  }
+
+  .discover-panel .hero-dot::before {
+    inset: -12px -3px;
   }
 }
 
