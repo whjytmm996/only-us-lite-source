@@ -334,7 +334,7 @@ function App() {
       return raw === 'clean' || raw === 'fast' ? raw : ''
     } catch { return '' }
   })
-  const [cleanChoice, setCleanChoice] = useState<{ fromId: string; fromName: string; toId: string; toName: string; takeoverReason?: GuestTakeoverReason } | null>(null)
+  const [cleanChoice, setCleanChoice] = useState<{ fromId: string; fromName: string; toId: string; toName: string; source?: FilmSource; takeoverReason?: GuestTakeoverReason } | null>(null)
   const saveFailoverPref = (value: 'clean' | 'fast') => {
     setFailoverPref(value)
     try { window.localStorage.setItem('only-us-failover-pref', value) } catch { /* ignore */ }
@@ -1198,6 +1198,14 @@ function App() {
     }
     saveFailoverPref('fast')
     if (!choice.toId) return
+    if (choice.source && active) {
+      const guard = roomGuardRef.current
+      const takeover = choice.takeoverReason
+        ? buildTakeover(room.selfPeerId, guard.version, `用户选择未抽检线路：${choice.toName}`)
+        : undefined
+      switchSource(active, choice.source, undefined, takeover ? { takeover, expectedVersion: guard.version } : undefined)
+      return
+    }
     if (!solo && !isHost && choice.takeoverReason) {
       const guard = roomGuardRef.current
       const takeover = buildTakeover(room.selfPeerId, guard.version, `用户选择未抽检线路：${choice.toName}`)
@@ -1363,7 +1371,26 @@ function App() {
       .sort((a, b) => linePreferenceScore(fallbackLineIdOf(b)) - linePreferenceScore(fallbackLineIdOf(a)))
     const nextSource = candidates[0]
     if (!nextSource) {
-      showRoomFailoverNotice('没有已验证干净的备用线路，首帧可能含水印：请在右侧线路列表手动换线或停留', 9000)
+      const nonCleanSource = activeSources.find(source =>
+        source.id !== failedSourceId &&
+        fallbackLineIdOf(source) !== failedLineId &&
+        !isLineLocked(fallbackLineIdOf(source)) &&
+        !isLineBad(fallbackLineIdOf(source)),
+      )
+      if (nonCleanSource && failoverPref !== 'clean') {
+        setCleanChoice({
+          fromId: failedLineId,
+          fromName: (activeSource?.name || '当前线路').split(' · ')[0],
+          toId: fallbackLineIdOf(nonCleanSource),
+          toName: (nonCleanSource.name || '未抽检线路').split(' · ')[0],
+          source: nonCleanSource,
+          takeoverReason,
+        })
+        return
+      }
+      showRoomFailoverNotice(failoverPref === 'clean'
+        ? '没有已验证干净的备用线路，已按你的偏好停留；可在右侧线路列表手动换线'
+        : '没有已验证干净的备用线路，首帧可能含水印：请在右侧线路列表手动换线或停留', 9000)
       playFailureReasonRef.current = reason || '没有已验证干净的备用线路'
       setPlayFailureOpen(true)
       return
