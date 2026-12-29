@@ -134,7 +134,7 @@ const DEMO_BASE: Array<Omit<Film, 'sources'>> = [
     url: 'https://cdn.jsdelivr.net/gh/mediaelement/mediaelement-files@master/big_buck_bunny.mp4',
     license: 'CC BY 3.0',
     note: '动画 / 喜剧',
-    tone: ['#f7b267', '#f4845f'],
+    tone: ['var(--gold)', 'var(--primary)'],
     poster: 'https://cdn.jsdelivr.net/gh/mediaelement/mediaelement-files@master/big_buck_bunny.jpg',
   },
   {
@@ -144,7 +144,7 @@ const DEMO_BASE: Array<Omit<Film, 'sources'>> = [
     url: 'https://media.w3.org/2010/05/sintel/trailer.mp4',
     license: 'CC BY 3.0',
     note: '奇幻 / 短片',
-    tone: ['#5b8def', '#9b5de5'],
+    tone: ['var(--info)', 'var(--accent-violet)'],
     poster: 'https://media.w3.org/2010/05/sintel/poster.png',
   },
   {
@@ -154,7 +154,7 @@ const DEMO_BASE: Array<Omit<Film, 'sources'>> = [
     url: 'https://videos.pexels.com/video-files/3571264/3571264-hd_1920_1080_30fps.mp4',
     license: 'Pexels License',
     note: '实拍 / 氛围',
-    tone: ['#4cc9f0', '#4361ee'],
+    tone: ['var(--accent-2)', 'var(--info)'],
     poster: 'https://images.pexels.com/videos/3571264/free-video-3571264.jpg',
   },
   {
@@ -164,7 +164,7 @@ const DEMO_BASE: Array<Omit<Film, 'sources'>> = [
     url: 'https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8',
     license: 'CC BY 3.0',
     note: '科幻 / 完整短片',
-    tone: ['#e07a5f', '#3d405b'],
+    tone: ['var(--danger)', 'var(--accent-violet)'],
     poster: 'https://media.w3.org/2010/05/sintel/poster.png',
   },
   {
@@ -174,7 +174,7 @@ const DEMO_BASE: Array<Omit<Film, 'sources'>> = [
     url: 'https://ireplay.tv/test/hd_blender.m3u8',
     license: 'CC BY 3.0',
     note: '直播 / 轮播',
-    tone: ['#5b8def', '#4cc9f0'],
+    tone: ['var(--info)', 'var(--accent-2)'],
     poster: 'https://media.w3.org/2010/05/bunny/poster.png',
   },
 ]

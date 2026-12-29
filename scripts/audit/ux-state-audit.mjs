@@ -252,7 +252,7 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     const runningTitles = new Set(running?.titles ?? [])
     const liveRe = /(足球|篮球|NBA|CBA|英超|西甲|意甲|德甲|欧冠|中超|世界杯|联赛|赛事|录像)/i
     const cached = await page.evaluate(() => {
-      try { return JSON.parse(window.localStorage.getItem('only-us-cms-home-v7') || 'null')?.value ?? null } catch { return null }
+      try { return JSON.parse(window.localStorage.getItem('only-us-cms-home-v8') || 'null')?.value ?? null } catch { return null }
     })
     const recognized = Array.isArray(cached?.films) ? cached.films : []
     const ratedNames = recognized
@@ -265,6 +265,11 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     if (highRated) snapshot[`${label}-topRated`] = { expected, actual: highRated.titles }
     check(`${label} 今晚可看只展示 TMDB/豆瓣已核对影视剧`, Boolean(running && running.titles.length > 0 && running.titles.every(title => !liveRe.test(title))), running ? `${running.titles.length} 部 · ${running.titles.slice(0, 3).join('/')}` : `rails=${rails.map(r => r.heading).join(',')}`)
     check(`${label} 未收录条目分流到下方模板且无评分`, Boolean(unknown && unknown.titles.length > 0 && unknown.titles.every(title => !runningTitles.has(title)) && unknown.ratings.every(v => !v)), unknown ? `${unknown.titles.length} 部 · 评分 ${unknown.ratings.length}` : '无未收录分区')
+    check(
+      `${label} 三轨去重：今晚可看与高分推荐不重复占位`,
+      Boolean(!highRated || highRated.titles.every(title => !runningTitles.has(title))),
+      highRated ? `今晚 ${runningTitles.size} / 高分 ${highRated.titles.length} · 重复 ${[...highRated.titles].filter(title => runningTitles.has(title)).join('/') || '0'}` : '无高分轨道',
+    )
     const ratedOk = expected.length === 0
       ? !highRated || (highRated.titles.length === 0 && highRated.empty)
       : Boolean(highRated && JSON.stringify(highRated.titles) === JSON.stringify(expected) && highRated.ratings.every((v, i, arr) => v > 0 && (i === 0 || arr[i - 1] >= v)))
@@ -272,19 +277,54 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     check(`${label} 高分推荐门槛 ≥7.0，不拿 6.x 凑数`, !highRated || (highRated.titles.length === 0 || (highRated.ratings.every(v => v >= 7.0) && !highRated.titles.includes('低分剧D'))), highRated ? `评分 ${highRated.ratings.join(',')} · 标题 ${highRated.titles.join('/')}` : '无轨道')
     check(`${label} 高分推荐不混入未收录条目`, !highRated || highRated.titles.every(title => !unknown?.titles.includes(title)), highRated ? highRated.titles.slice(0, 4).join('/') : '无轨道')
     const unknownTitles = unknown?.titles ?? []
-    const unknownPosters = await page.evaluate(() => {
-      const cards = [...document.querySelectorAll('.home-unknown-grid .catalog-card')]
-      return { cards: cards.length, withPoster: cards.filter(card => Boolean(card.querySelector('img')?.getAttribute('src'))).length, subs: cards.map(card => (card.querySelector('.catalog-sub')?.innerText || '').trim()) }
-    })
+    const unknownCards = await page.evaluate(() =>
+      [...document.querySelectorAll('.home-unknown-grid .catalog-card')].map(card => ({
+        title: (card.querySelector('.catalog-title')?.innerText || '').trim(),
+        sub: (card.querySelector('.catalog-sub')?.innerText || '').trim(),
+        poster: Boolean(card.querySelector('img')?.getAttribute('src')),
+        adult: card.classList.contains('is-adult') || Boolean(card.querySelector('.cms-adult-badge')),
+      })),
+    )
+    const unknownPosters = {
+      cards: unknownCards.length,
+      withPoster: unknownCards.filter(card => card.poster).length,
+      subs: unknownCards.map(card => card.sub),
+    }
     const forbidden = /成人|SWAG|国模|私拍|足交|嫩穴|骚穴|偷情|做爱|高潮|屁股|送炮|肛塞|下流|巨屌|口活|吞精|精液|私处|轮奸|调教|SM|性虐|贩黄|18\+|三级片|情色|色情|足球|篮球|NBA|CBA|英超|西甲|意甲|德甲|欧冠|中超|世界杯|联赛|赛事|录像|直播|歌谣大战|演唱会|颁奖|盛典|晚会|无海报|国语/
     // 影视剧标题本身可能包含「直播」等词（如《快乐老家2之直播聚会》）；类型误放行由副标题（年份 · 类型）兜底校验。
     const forbiddenTitle = /成人|SWAG|国模|私拍|偷情|做爱|高潮|屁股|送炮|肛塞|下流|巨屌|口活|吞精|精液|私处|轮奸|调教|性虐|贩黄|18\+|三级片|情色|色情|无海报/
-    const titleOk = unknownTitles.every(t => !forbiddenTitle.test(t) && !/直播(?:回放|录像)/.test(t))
-    const subOk = unknownPosters.subs.every(t => !forbidden.test(t))
+    const ordinaryCards = unknownCards.filter(card => !card.adult)
+    const adultCards = unknownCards.filter(card => card.adult)
+    const titleOk = ordinaryCards.every(card => !forbiddenTitle.test(card.title) && !/直播(?:回放|录像)/.test(card.title))
+    const subOk = ordinaryCards.every(card => !forbidden.test(card.sub))
+    const adultSunk =
+      (adultCards.length === 0 && !MOCK) ||
+      (adultCards.length > 0 &&
+        adultCards.every((_, index) => unknownCards[unknownCards.length - adultCards.length + index]?.adult))
+    const first36Ordinary = unknownCards.slice(0, Math.min(36, ordinaryCards.length)).every(card => !card.adult)
     const unknownOk = MOCK
-      ? unknownTitles.length === 4 && new Set(unknownTitles).size === unknownTitles.length && titleOk && subOk
-      : unknownTitles.length > 0 && new Set(unknownTitles).size === unknownTitles.length && titleOk && subOk && unknownPosters.cards === unknownTitles.length && unknownPosters.withPoster === unknownPosters.cards
-    check(`${label} 未收录区过滤成人/体育/直播/无海报并按片名去重`, unknownOk, `${unknownTitles.length} 部 · 海报 ${unknownPosters.withPoster}/${unknownPosters.cards} · ${unknownTitles.join('/')}`)
+      ? unknownCards.length === 5 &&
+        adultCards.length === 1 &&
+        unknownCards.at(-1)?.adult === true &&
+        ordinaryCards.length === 4 &&
+        new Set(unknownTitles).size === unknownTitles.length &&
+        titleOk &&
+        subOk &&
+        adultSunk &&
+        first36Ordinary
+      : unknownTitles.length > 0 &&
+        new Set(unknownTitles).size === unknownTitles.length &&
+        titleOk &&
+        subOk &&
+        adultSunk &&
+        first36Ordinary &&
+        unknownPosters.cards === unknownTitles.length &&
+        unknownPosters.withPoster === unknownPosters.cards
+    check(
+      `${label} 未收录区：普通条目过滤体育/直播/无海报，成人保留沉底`,
+      unknownOk,
+      `${unknownTitles.length} 部（成人 ${adultCards.length} 尾部）· 海报 ${unknownPosters.withPoster}/${unknownPosters.cards} · ${unknownTitles.join('/')}`,
+    )
   } else if (topRatedData?.results?.length) {
     const running = rails.find(r => r.heading === '正在热播')
     const highRated = rails.find(r => r.heading === '高分精选')

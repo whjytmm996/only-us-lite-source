@@ -70,8 +70,8 @@ export function SettingsSheet({ open, onClose, version }: Props) {
               <svg viewBox="0 0 32 32" width="27" height="27">
                 <rect x="4" y="7" width="18" height="13" rx="3" fill="currentColor" opacity=".94" />
                 <rect x="20" y="13" width="8" height="12" rx="3" fill="currentColor" opacity=".58" />
-                <circle cx="9" cy="13.5" r="1.6" fill="#0b0c13" />
-                <circle cx="17" cy="13.5" r="1.6" fill="#0b0c13" />
+                <circle cx="9" cy="13.5" r="1.6" fill="var(--bg-0)" />
+                <circle cx="17" cy="13.5" r="1.6" fill="var(--bg-0)" />
               </svg>
             </span>
             <div className="set-about-text">

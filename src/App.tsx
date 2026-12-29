@@ -514,7 +514,7 @@ function App() {
         url: room.state.url,
         license: '在线片源',
         note: '跟随房间加载',
-        tone: ['#8b7cff', '#5b8def'],
+        tone: ['var(--accent-violet)', 'var(--info)'],
         sources,
         defaultSourceId: room.state.sourceId || sources[0]?.id,
       }
@@ -528,7 +528,7 @@ function App() {
       url: room.state.url,
       license: '外部片源',
       note: '由房内成员加载',
-      tone: ['#64748b', '#334155'],
+      tone: ['var(--ink-sub)', 'var(--bg-3)'],
     }
   }, [allFilms, room.state.url, room.state.title, room.state.filmId, room.state.sourceList, room.state.sourceId])
 
@@ -621,7 +621,7 @@ function App() {
       url: normalized,
       license: '我的片源',
       note: '看过即保存，可直接重开',
-      tone: active?.tone ?? ['#8b7cff', '#5b8def'],
+      tone: active?.tone ?? ['var(--accent-violet)', 'var(--info)'],
       poster: active?.poster,
       sources: [source],
       defaultSourceId: source.id,
@@ -1843,8 +1843,8 @@ function App() {
             <svg viewBox="0 0 32 32" width="20" height="20">
               <rect x="4" y="7" width="18" height="13" rx="3" fill="currentColor" opacity=".9" />
               <rect x="20" y="13" width="8" height="12" rx="3" fill="currentColor" opacity=".55" />
-              <circle cx="9" cy="13.5" r="1.6" fill="#0a0b10" />
-              <circle cx="17" cy="13.5" r="1.6" fill="#0a0b10" />
+              <circle cx="9" cy="13.5" r="1.6" fill="var(--bg-0)" />
+              <circle cx="17" cy="13.5" r="1.6" fill="var(--bg-0)" />
             </svg>
           </span>
           <span>一起看</span>
@@ -1939,8 +1939,8 @@ function App() {
                 <svg viewBox="0 0 32 32" width="15" height="15">
                   <rect x="4" y="7" width="18" height="13" rx="3" fill="currentColor" opacity=".9" />
                   <rect x="20" y="13" width="8" height="12" rx="3" fill="currentColor" opacity=".55" />
-                  <circle cx="9" cy="13.5" r="1.6" fill="#0a0b10" />
-                  <circle cx="17" cy="13.5" r="1.6" fill="#0a0b10" />
+                  <circle cx="9" cy="13.5" r="1.6" fill="var(--bg-0)" />
+                  <circle cx="17" cy="13.5" r="1.6" fill="var(--bg-0)" />
                 </svg>
               </span>
               <span className="room-home-text">{solo ? 'Only Us' : '一起看'}</span>

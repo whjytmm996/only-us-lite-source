@@ -83,6 +83,13 @@ node scripts/deploy-verified.mjs --verify-only
 - `home-motion` 3 项：`hero-actions-fit` 改为检查真实圆点包围盒与按钮无重叠 + 2px 几何容差；`nav-top-bar` / `nav-scroll-bar` 背景统一读取 `--bg-0` token，RGB ±2 容差；CSS 注释同步改为 `--bg-0`。
 - 死代码：删除 `functions/lib/home-curated.json`、`scripts/build-home-curated.mjs`、`scripts/enrich-home-curated.mjs` 及后台 `titles/seed` 回填入口；旧 18+ 契约测试移到 `scripts/audit/archive/`；`adultFilms` 标注 `@deprecated since 1.9.2`。
 
+## 1.9.12（2026-12-29）
+
+- 首页 P0/P1：三轨按 TMDB/豆瓣 ID 或片名+年份去重；冷启动 `HomeRailsSkeleton` 三区骨架阻断旧分区渲染，失败可重试；未收录固定 60、普通优先前 36、成人保留沉底并标 18+；缓存键升 `only-us-cms-home-v8`。
+- 评分池定时刷新：`cms_rating_pool` 只增不减，`cms_rating_pool_checks` 记复核，过期降权不删；新增管理接口 `/api/admin/rating-pool`（GET 状态 / POST refresh）与 `.github/workflows/rating-pool-refresh.yml`（`17 19 * * *` UTC，亦支持 workflow_dispatch），迁移 `0003_rating_pool_refresh.sql`。
+- 审美 5–8：语义 token 收口（裸色值 0、间距刻度外 0、圆角 0 字面量）；海报卡唯一模板、评分右下金色；状态补齐；状态动效 150–300ms、reduced-motion 兜底；设计检查与 `DESIGN.md` 同步。
+- 门禁：本地 `check:design`、`tsc`、`vite build`、worker build、评分池脚本、`ux-state-audit` MOCK 57/57、`home-motion-audit` 56/56 通过；CI 唯一流水线发布后跑生产门禁并核对 `/build.json`。
+
 ## 1.9.11（2026-12-29）
 
 - `/build.json` 发布指纹：`public/sw.js` 只对 `/`、`/index.html`、`/m/*` 的 `navigate` 请求走首页壳；`/build.json`、`/version.json`、`/sw.js` 在 fetch 入口直接放行，且 `handleNavigate` 只允许 `text/html` 写入 `/index.html` 壳缓存，避免 JSON 被当成 SPA 壳返回或毒化壳缓存。

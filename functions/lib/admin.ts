@@ -14,6 +14,8 @@ import {
   securityKindCounts,
 } from './access'
 import { getPlaybackStats } from './playback'
+import { getRatingPoolStatus, refreshRatingPool } from './cms-enrich'
+import type { CatalogEnv } from './tmdb'
 
 /**
  * 后台控制台 V1（owner 控制面）。
@@ -23,7 +25,7 @@ import { getPlaybackStats } from './playback'
  * 不做：账号 / 角色 / 报表 / 审计。所有写接口都在 /api/admin/* 下，无令牌碰不到。
  */
 
-export type AdminEnv = RoomEnv & { ADMIN_TOKEN?: string; ADMIN_TOKEN_HASH?: string }
+export type AdminEnv = RoomEnv & CatalogEnv & { ADMIN_TOKEN?: string; ADMIN_TOKEN_HASH?: string }
 
 export class AdminError extends Error {
   status: number
@@ -1348,6 +1350,29 @@ export async function handleAdmin(request: Request, env: AdminEnv, path: string)
   const sub = path.slice('/admin'.length) || '/'
   const method = request.method
 
+  if (sub === '/rating-pool' && method === 'GET') {
+    try {
+      return { status: 200, body: await getRatingPoolStatus(env) }
+    } catch (error) {
+      throw new AdminError(error instanceof Error ? error.message : '读取评分池失败', 503, 'rating_pool_unavailable')
+    }
+  }
+  if (sub === '/rating-pool/refresh' && method === 'POST') {
+    const body = await readBody(request)
+    const rawBatch = body.batch
+    const batch = rawBatch == null ? undefined : Number(rawBatch)
+    try {
+      return {
+        status: 200,
+        body: await refreshRatingPool(env, {
+          ...(batch != null && Number.isFinite(batch) ? { batchSize: batch } : {}),
+          scanCache: body.scanCache !== false,
+        }),
+      }
+    } catch (error) {
+      throw new AdminError(error instanceof Error ? error.message : '刷新评分池失败', 503, 'rating_pool_unavailable')
+    }
+  }
   if (sub === '/overview' && method === 'GET') return { status: 200, body: await overview(env) }
   if (sub === '/titles' && method === 'GET') return { status: 200, body: await listTitles(env, new URL(request.url).searchParams) }
   if (sub === '/tickets' && method === 'GET') return { status: 200, body: await listTickets(env, new URL(request.url).searchParams.get('status') ?? 'open') }

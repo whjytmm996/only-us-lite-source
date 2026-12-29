@@ -1,5 +1,14 @@
 # 更新记录
 
+## 1.9.12 · 2026-12-29
+
+- 首页三轨去重（P0）：`mergeVerifiedPool` / `homeCmsCatalog` 统一经 `dedupeHomeFilms` 按 TMDB ID / 豆瓣 ID / 片名+年份合并，同片不再跨「今晚可看」「高分推荐」重复占位；`今晚可看` 全量无筛选时剔除 ≥7.0 已核对条目（归高分推荐），《偏爱之恋2》不再出现两次。
+- 冷启动骨架屏（P0）：新增 `HomeRailsSkeleton` 三区同版式骨架，数据未到不再回退渲染旧「正在热播/高分精选」；加载失败显示明确错误与「重新加载」；首页缓存键升到 `only-us-cms-home-v8`。
+- 未收录池稳定 + 成人沉底（P1）：成人向条目不删不藏，强制标 `18+` 并按身份键去重；普通条目优先占前 36 位，成人排到末尾，总数稳定 60；`/api/cms/home` 与服务端过滤口径保留成人条目。
+- 评分池定时刷新（P1）：新增 `GET /api/admin/rating-pool`、`POST /api/admin/rating-pool/refresh`、`db/migrations/0003_rating_pool_refresh.sql` 与 `.github/workflows/rating-pool-refresh.yml`（每日 19:17 UTC / 北京 03:17）；`writeRatingPool` 去掉 DELETE，仅收 ≥7.0 且有海报条目；过期只降权不删，`cms_rating_pool_checks` 记录复核。
+- 审美 5–8：新增 `--bg/--surface/--muted/--border/--primary` 五主角色与语义 alpha 阶梯，六份 CSS/TSX/TS 裸色值收口到 CSS 变量 0 处；海报卡全站唯一模板（`CatalogResultCard`）评分角统一右下金色；圆角统一 4/8/12/16/24（`--r-*` 更新）；间距统一 4px 刻度；补齐卡 hover/focus/pressed、搜索按钮 loading/disabled、控件 active 反馈、空态与骨架；交互状态动效统一 150–300ms（`--dur-fast 150ms`、`--dur-hover 240ms`、`--dur-move/reveal 280ms`），移除 Ken Burns / 封面扫光 / 空态轨道装饰循环，补齐 prefers-reduced-motion / html.reduce-motion 兜底。
+- 设计检查：`scripts/check-design-tokens.mjs` 增加裸色值 0 / 间距刻度外 0 强制检查，预算收紧到 hex 0/0、rawColor 0、space 0、radius 0/0；`home-motion-audit` 与 `ux-state-audit` 同步新口径；`DESIGN.md`、`docs/CI-RELEASE.md` 同步。
+
 ## 1.9.11 · 2026-12-29
 
 - 修复 Service Worker 把 `/build.json`、`/version.json` 等非页面导航请求当成应用壳返回/覆盖缓存的问题：只有 `/`、`/index.html`、`/m/*` 走导航壳，指纹/版本/SW 脚本直连网络，且仅 `text/html` 响应允许写入首页壳缓存；发布指纹可在浏览器直接打开核验。

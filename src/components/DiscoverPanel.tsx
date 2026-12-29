@@ -855,6 +855,43 @@ function CmsSearchSection({
   )
 }
 
+function HomeRailsSkeleton({ narrow }: { narrow: boolean }) {
+  const rails = [
+    { title: '今晚可看', count: narrow ? 6 : 12 },
+    { title: '高分推荐', count: narrow ? 4 : 6 },
+    { title: '片源站新上 · 未收录', count: narrow ? 6 : 12 },
+  ]
+  return (
+    <section className="home-rails home-rails-skeleton" aria-busy="true" aria-label="首页片单加载中">
+      {rails.map((rail, railIndex) => (
+        <div className="home-rail" key={rail.title}>
+          <div className="rail-head">
+            <div>
+              <h3>{rail.title}</h3>
+              <p className="home-skeleton-line is-sub" aria-hidden="true" />
+            </div>
+            <div className="rail-actions">
+              <span className="home-skeleton-line is-count" aria-hidden="true" />
+            </div>
+          </div>
+          <div className="catalog-grid rail-grid home-cms-grid" aria-hidden="true">
+            {Array.from({ length: rail.count }).map((_, index) => (
+              <div className="catalog-card catalog-skeleton-card" key={`${railIndex}-${index}`} style={{ ['--i' as string]: index }}>
+                <i className="catalog-skeleton-cover" />
+                <div className="catalog-skeleton-body">
+                  <i />
+                  <i />
+                  <i />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </section>
+  )
+}
+
 function DoubanReview({ review }: { review: DoubanSubject['reviews'][number] }) {
   return (
     <article className="dt-douban-review">
@@ -1687,8 +1724,8 @@ function CatalogDetailModal({
             <svg viewBox="0 0 32 32" width="14" height="14">
               <rect x="4" y="7" width="18" height="13" rx="3" fill="currentColor" opacity=".9" />
               <rect x="20" y="13" width="8" height="12" rx="3" fill="currentColor" opacity=".55" />
-              <circle cx="9" cy="13.5" r="1.6" fill="#0a0b10" />
-              <circle cx="17" cy="13.5" r="1.6" fill="#0a0b10" />
+              <circle cx="9" cy="13.5" r="1.6" fill="var(--bg-0)" />
+              <circle cx="17" cy="13.5" r="1.6" fill="var(--bg-0)" />
             </svg>
           </span>
           一起看
@@ -1885,80 +1922,129 @@ function homeTitleKey(name: string): string {
     .replace(/^(?:电视剧|电影|大电影|动画|剧场版|后宫|新)(?=.)/, '')
 }
 
-/** 未收录轨道只收普通、有海报、且不和已核对/已出现条目近重复的片源。 */
+/** 未收录轨道：有海报、不与已核对/已出现条目近重复；明确成人向条目保留并沉底。 */
 const HOME_LIVE_TYPE_RE = /(足球|篮球|体育|赛事|直播|录像|集锦|回放|NBA|CBA|英超|西甲|意甲|德甲|法甲|欧冠|中超|世界杯|奥运|网球|羽毛球|乒乓球|排球|斯诺克|台球|赛车|F1|电竞|LPL|KPL)/i
 const HOME_LIVE_TITLE_RE = /(?:vs\.?|V\.?S|对阵|赛季|联赛|总决赛|决赛|半决赛|1\/?4决赛|常规赛|季后赛|小组赛|第\d+轮|锦标赛|公开赛|大奖赛|冠军赛)/i
 const HOME_EVENT_TITLE_RE = /(?:歌谣大战|演唱会|音乐会|跨年晚会|春晚|颁奖礼|颁奖典礼|盛典|音乐节|粉丝见面会|直播回放|全程直播|晚会)/i
 // 采集站会把未标记 isAdult 的成人条目混进普通分类；首页任何区块按标题/类型再兜底一层。
 // 与 functions/lib/cms.ts 的 ADULT_TYPE_RE / ADULT_TITLE_RE 同步新增词根（如「调教」「精液」），
 // 否则服务端放行的条目会被前端二次过滤，导致首页「未收录」数量来回跳。
-const HOME_ADULT_TEXT_RE = /(?:探花|麻豆|无码|有码|无套|内射|中出|颜射|口交|足交|乳交|肛交|口活|口爆|吞精|射精|精液|后入|自慰|约炮|约啪|爆操|猛插|被操|做爱|性爱|性交|乱伦|强奸|迷奸|嫩妹|少萝|嫩穴|小穴|骚穴|淫穴|骚逼|骚货|骚母狗|母狗|淫妻|淫水|调教|性虐|SM调教|BDSM|女优|成人|三级片|情色|色情|伦理片|里番|人妻|换脸|偷拍|泄密|巨乳|爆乳|大奶|鸡巴|巨屌|裸舞|露点|下药|破处|处女|送炮|玩弄|挑逗|勾引|偷情|出轨|激情碰撞|灵与肉|高潮|痉挛|肛塞|做爱|下流|屁股|私拍|私处|轮奸|国模|AVSA|AV[- ]?\d{2,}|番号|学生妹|美女服务|SWAG|卖淫|招嫖|迷奸|屁眼)/i
+const HOME_ADULT_TEXT_RE = /(?:福利姬|阴户|性幻想|淫语|性瘾|淫荡|假阳具|探花|麻豆|无码|有码|无套|内射|中出|颜射|口交|足交|乳交|肛交|口活|口爆|吞精|射精|精液|后入|自慰|约炮|约啪|爆操|猛插|被操|做爱|性爱|性交|乱伦|强奸|迷奸|嫩妹|少萝|嫩穴|小穴|骚穴|淫穴|骚逼|骚货|骚母狗|母狗|淫妻|淫水|调教|性虐|SM调教|BDSM|女优|成人|三级片|情色|色情|伦理片|里番|人妻|换脸|偷拍|泄密|巨乳|爆乳|大奶|鸡巴|巨屌|裸舞|露点|下药|破处|处女|送炮|玩弄|挑逗|勾引|偷情|出轨|激情碰撞|灵与肉|高潮|痉挛|肛塞|做爱|下流|屁股|私拍|私处|轮奸|国模|AVSA|AV[- ]?\d{2,}|番号|学生妹|美女服务|SWAG|卖淫|招嫖|迷奸|屁眼)/i
 
-function sanitizeHomeUnknown(list: CmsBrowseFilm[], recognized: CmsBrowseFilm[]): CmsBrowseFilm[] {
-  const seen = new Set<string>()
-  for (const film of recognized) {
-    seen.add(homeTitleKey(film.sourceTitle || film.name))
-    seen.add(homeTitleKey(film.name))
+const HOME_ADULT_TYPE_RE = /(?:二次元|成人|情色|色情|伦理|里番)/i
+const HOME_UNKNOWN_LIMIT = 60
+
+/** 明确成人向：保留展示，但统一沉到「未收录」末尾（站主口径不限制 18+）。 */
+function isExplicitAdultUnknown(film: CmsBrowseFilm): boolean {
+  if (film.isAdult) return true
+  if (HOME_ADULT_TYPE_RE.test(film.type || '')) return true
+  return HOME_ADULT_TEXT_RE.test(`${film.name || ''} ${film.type || ''}`)
+}
+
+/** 首页去重身份：优先 TMDB / 豆瓣 ID，缺失时回退「归一化片名 + 年份」。 */
+function homeIdentityKeys(film: Pick<CmsBrowseFilm, 'name' | 'sourceTitle' | 'year' | 'tmdbId' | 'doubanId'>): string[] {
+  const keys: string[] = []
+  if (film.tmdbId != null) keys.push(`tmdb:${film.tmdbId}`)
+  if (film.doubanId) keys.push(`douban:${film.doubanId}`)
+  const year = String(film.year || '').trim()
+  for (const raw of [film.name, film.sourceTitle]) {
+    if (!raw) continue
+    const title = homeTitleKey(raw)
+    if (title) keys.push(`title:${title}|${year}`)
   }
+  return keys
+}
+
+function mergeCmsFilm(prev: CmsBrowseFilm, item: CmsBrowseFilm): CmsBrowseFilm {
+  const merged: CmsBrowseFilm = { ...prev }
+  if (!(typeof prev.voteAverage === 'number' && prev.voteAverage > 0) && typeof item.voteAverage === 'number' && item.voteAverage > 0) {
+    merged.voteAverage = item.voteAverage
+    merged.voteSource = item.voteSource ?? item.verifiedBy
+  }
+  if (!prev.verifiedBy) merged.verifiedBy = item.verifiedBy
+  if (!prev.poster && item.poster) merged.poster = item.poster
+  if (!prev.backdrop && item.backdrop) merged.backdrop = item.backdrop
+  if (!prev.overview && item.overview) merged.overview = item.overview
+  if (!(prev.genres?.length) && item.genres?.length) merged.genres = item.genres
+  if (!prev.category && item.category) merged.category = item.category
+  if (!(prev.moods?.length) && item.moods?.length) merged.moods = item.moods
+  if (!prev.posterHd && item.posterHd) merged.posterHd = item.posterHd
+  if (!prev.sourceTitle && item.sourceTitle) merged.sourceTitle = item.sourceTitle
+  if (!prev.tmdbId && item.tmdbId) {
+    merged.tmdbId = item.tmdbId
+    merged.tmdbMediaType = item.tmdbMediaType
+  }
+  if (!prev.doubanId && item.doubanId) merged.doubanId = item.doubanId
+  if (!prev.region && item.region) merged.region = item.region
+  if (!prev.runtime && item.runtime) merged.runtime = item.runtime
+  return merged
+}
+
+/** 同片只留一个占位：轨内、轨间、缓存冷启动都走这一条去重路径。 */
+function dedupeHomeFilms(list: CmsBrowseFilm[]): CmsBrowseFilm[] {
   const out: CmsBrowseFilm[] = []
+  const seen = new Map<string, number>()
   for (const film of list) {
-    if (film.isAdult || !film.poster || isCmsTrailerName(film.name)) continue
-    if (HOME_ADULT_TEXT_RE.test(`${film.name || ''} ${film.type || ''}`)) continue
-    if (HOME_LIVE_TYPE_RE.test(film.type || '')) continue
-    if (HOME_EVENT_TITLE_RE.test(film.name)) continue
-    if (/(月\d+日|\d{2}-\d{2}赛季|足球|篮球)/.test(film.name) && HOME_LIVE_TITLE_RE.test(film.name)) continue
-    const key = homeTitleKey(film.name)
-    if (!key || seen.has(key)) continue
-    seen.add(key)
-    out.push({ ...film, voteAverage: undefined, voteSource: 'none', verifiedBy: undefined, score: undefined, posterHd: false })
+    const keys = homeIdentityKeys(film)
+    const hit = keys.map(key => seen.get(key)).find(index => index != null)
+    if (hit == null) {
+      const index = out.length
+      out.push({ ...film })
+      for (const key of keys) seen.set(key, index)
+      continue
+    }
+    out[hit] = mergeCmsFilm(out[hit], film)
+    for (const key of homeIdentityKeys(out[hit])) seen.set(key, hit)
   }
   return out
 }
 
+/** 未收录池：保留明确成人向条目（不删不藏），统一排到末尾；普通条目占前 36 位。 */
+function sanitizeHomeUnknown(list: CmsBrowseFilm[], recognized: CmsBrowseFilm[]): CmsBrowseFilm[] {
+  const seen = new Set<string>()
+  const seenTitles = new Set<string>()
+  for (const film of recognized) {
+    for (const key of homeIdentityKeys(film)) seen.add(key)
+    const titleKey = homeTitleKey(film.name)
+    if (titleKey) seenTitles.add(titleKey)
+  }
+  const out: CmsBrowseFilm[] = []
+  for (const film of list) {
+    if (!film.poster || isCmsTrailerName(film.name)) continue
+    if (HOME_LIVE_TYPE_RE.test(film.type || '')) continue
+    if (HOME_EVENT_TITLE_RE.test(film.name)) continue
+    if (/(月\d+日|\d{2}-\d{2}赛季|足球|篮球)/.test(film.name) && HOME_LIVE_TITLE_RE.test(film.name)) continue
+    const keys = homeIdentityKeys(film)
+    const titleKey = homeTitleKey(film.name)
+    // 同片不跨轨重复：身份键（ID / 片名+年份）或归一化片名任一命中已收录轨都排除；轨内同理。
+    if (keys.length === 0 || keys.some(key => seen.has(key)) || (titleKey && seenTitles.has(titleKey))) continue
+    for (const key of keys) seen.add(key)
+    if (titleKey) seenTitles.add(titleKey)
+    const adult = isExplicitAdultUnknown(film)
+    out.push({
+      ...film,
+      ...(adult ? { isAdult: true } : {}),
+      voteAverage: undefined,
+      voteSource: 'none',
+      verifiedBy: undefined,
+      score: undefined,
+      posterHd: false,
+    })
+  }
+  const ordinary: CmsBrowseFilm[] = []
+  const adults: CmsBrowseFilm[] = []
+  for (const film of out) {
+    if (isExplicitAdultUnknown(film)) adults.push(film)
+    else ordinary.push(film)
+  }
+  const adultKeep = adults.slice(0, HOME_UNKNOWN_LIMIT)
+  const ordinaryKeep = ordinary.slice(0, Math.max(0, HOME_UNKNOWN_LIMIT - adultKeep.length))
+  return [...ordinaryKeep, ...adultKeep]
+}
+
 /** 把服务端已核对评分池（TMDB / 豆瓣）合并进首页已识别列表：同片合并评分，补回被上游换池挤掉的高分片。 */
 function mergeVerifiedPool(base: CmsBrowseFilm[], pool: CmsBrowseFilm[]): CmsBrowseFilm[] {
-  const out = [...base]
-  const byKey = new Map(out.map((film, index) => [film.key, index]))
-  const byTitle = new Map<string, number>()
-  const titleKey = (film: CmsBrowseFilm) => `${homeTitleKey(film.name || film.sourceTitle || '')}|${film.year || ''}`
-  out.forEach((film, index) => {
-    byTitle.set(titleKey(film), index)
-    if (film.sourceTitle) byTitle.set(`${homeTitleKey(film.sourceTitle)}|${film.year || ''}`, index)
-  })
-  for (const item of pool) {
-    if (item.verifiedBy !== 'tmdb' && item.verifiedBy !== 'douban') continue
-    const index = byKey.get(item.key) ?? byTitle.get(titleKey(item))
-    if (index == null) {
-      byKey.set(item.key, out.length)
-      byTitle.set(titleKey(item), out.length)
-      if (item.sourceTitle) byTitle.set(`${homeTitleKey(item.sourceTitle)}|${item.year || ''}`, out.length)
-      out.push(item)
-      continue
-    }
-    const prev = out[index]
-    const merged: CmsBrowseFilm = { ...prev }
-    if (!(typeof prev.voteAverage === 'number' && prev.voteAverage > 0) && typeof item.voteAverage === 'number' && item.voteAverage > 0) {
-      merged.voteAverage = item.voteAverage
-      merged.voteSource = item.voteSource ?? item.verifiedBy
-    }
-    if (!prev.verifiedBy) merged.verifiedBy = item.verifiedBy
-    if (!prev.poster && item.poster) merged.poster = item.poster
-    if (!prev.backdrop && item.backdrop) merged.backdrop = item.backdrop
-    if (!prev.overview && item.overview) merged.overview = item.overview
-    if (!(prev.genres?.length) && item.genres?.length) merged.genres = item.genres
-    if (!prev.category && item.category) merged.category = item.category
-    if (!(prev.moods?.length) && item.moods?.length) merged.moods = item.moods
-    if (!prev.posterHd && item.posterHd) merged.posterHd = item.posterHd
-    if (!prev.sourceTitle && item.sourceTitle) merged.sourceTitle = item.sourceTitle
-    if (!prev.tmdbId && item.tmdbId) {
-      merged.tmdbId = item.tmdbId
-      merged.tmdbMediaType = item.tmdbMediaType
-    }
-    if (!prev.doubanId && item.doubanId) merged.doubanId = item.doubanId
-    if (!prev.region && item.region) merged.region = item.region
-    out[index] = merged
-  }
-  return out
+  return dedupeHomeFilms([...base, ...pool.filter(item => item.verifiedBy === 'tmdb' || item.verifiedBy === 'douban')])
 }
 
 const RECENT_SEARCH_KEY = 'only-us-recent-searches-v1'
@@ -2037,6 +2123,8 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     ),
   )
   const [homeCmsLoading, setHomeCmsLoading] = useState(() => !cachedCmsHome)
+  const [homeCmsError, setHomeCmsError] = useState('')
+  const [homeCmsReloadKey, setHomeCmsReloadKey] = useState(0)
   const [unknownExpanded, setUnknownExpanded] = useState(false)
   const initialHomeFilters = useMemo(() => readHomeFilters(), [])
   const [activeGenre, setActiveGenre] = useState(() => (initialHomeFilters.genre === '全部' ? '全部' : initialHomeFilters.genre))
@@ -2385,6 +2473,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   useEffect(() => {
     let cancelled = false
     const controller = new AbortController()
+    const hasInitialCache = Boolean(cachedCmsHome)
     const load = async () => {
       try {
         const response = await browseCmsHome(controller.signal)
@@ -2420,7 +2509,8 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
         }
         if (cancelled) return
         if (lastError && matches.size === 0) {
-          // 识别接口整体失败：不把未核对的原始候选当推荐位展示；沿用已有缓存或 TMDB 热门兜底。
+          // 识别接口整体失败：不把未核对的原始候选当推荐位展示；有缓存继续用缓存，没缓存给可重试错误态。
+          if (!hasInitialCache) setHomeCmsError('首页片单暂时没加载出来')
           return
         }
         const recognizedFromCandidates = candidates
@@ -2431,11 +2521,15 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
           film => film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban',
         )
         const recognizedFilms = mergeVerifiedPool(recognizedFromCandidates, verifiedPool)
-        const recognizedKeys = new Set(recognizedFilms.flatMap(film => [film.key, homeTitleKey(film.sourceTitle || film.name), homeTitleKey(film.name)]))
-        // 未收录区先挡掉成人/无海报，再对已核对条目与未收录条目做近重复去重。
-        const unknownFilms = sanitizeHomeUnknown([...candidates, ...rawFallback].filter(film => !recognizedKeys.has(film.key)), recognizedFilms).slice(0, 60)
+        // 未收录区不删不藏成人向条目（明确成人标题统一沉底），对已核对条目与未收录条目做同片去重。
+        const recognizedKeys = new Set(recognizedFilms.flatMap(film => homeIdentityKeys(film)))
+        const unknownFilms = sanitizeHomeUnknown(
+          [...candidates, ...rawFallback].filter(film => !recognizedKeys.has(film.key)),
+          recognizedFilms,
+        )
         setHomeCmsFilms(recognizedFilms)
         setHomeCmsFallback(unknownFilms)
+        setHomeCmsError('')
         setUnknownExpanded(false)
         writeCachedCmsHome({
           ...response,
@@ -2444,7 +2538,8 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
           recognizedAt: Date.now(),
         })
       } catch {
-        // 拉不到就沿用缓存/旧热门兜底，不把首页打空。
+        // 拉不到就沿用缓存，不把首页打空；无缓存时给错误态，绝不回退旧 TMDB 分区。
+        if (!cancelled && !hasInitialCache) setHomeCmsError('首页片单暂时没加载出来')
       } finally {
         if (!cancelled) setHomeCmsLoading(false)
       }
@@ -2454,12 +2549,12 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
       cancelled = true
       controller.abort()
     }
-  }, [])
+  }, [homeCmsReloadKey, cachedCmsHome])
 
   const allFilms = useMemo(() => [...films, ...DEMO_FILMS], [films])
-  // 服务端候选已按类型/权重排好；识别后仍保持原顺序。
+  // 服务端候选已按类型/权重排好；识别后仍保持原顺序，合并层再做一次同片去重。
   const homeCmsCatalog = useMemo(
-    () => homeCmsFilms.filter(film => film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban').map(cmsBrowseToCatalog),
+    () => dedupeHomeFilms(homeCmsFilms.filter(film => film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban')).map(cmsBrowseToCatalog),
     [homeCmsFilms],
   )
   // 未收录池以服务端返回为准：海报失败只在卡片内显示占位，不再把卡片从池子里移除，
@@ -2472,7 +2567,10 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     () => homeCmsCatalog.filter(item => !(typeof item.voteAverage === 'number' && item.voteAverage > 0)).length,
     [homeCmsCatalog],
   )
-  const useCmsHome = homeCmsCatalog.length > 0
+  const homeCmsHasData = homeCmsFilms.length > 0 || homeCmsFallback.length > 0
+  const homeCmsPending = homeCmsLoading && !homeCmsHasData
+  const homeCmsFailed = !homeCmsLoading && !homeCmsHasData
+  const useCmsHome = homeCmsHasData
   const trendingWithSources = useMemo(
     () => trending.map(item => attachLocalSources(item, allFilms)),
     [trending, allFilms],
@@ -2506,8 +2604,11 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   )
   const cmsGenreRail = useMemo(() => {
     if (!useCmsHome) return []
-    return homeCmsCatalog.filter(item => matchHomeFilters(item))
-  }, [useCmsHome, homeCmsCatalog, matchHomeFilters])
+    const matched = homeCmsCatalog.filter(item => matchHomeFilters(item))
+    if (!isAllGenre) return matched
+    // 首页无筛选时高分片只占「高分推荐」，不在「今晚可看」重复占位；筛选态只保留单轨，故不排除。
+    return matched.filter(item => !(typeof item.voteAverage === 'number' && item.voteAverage >= 7.0))
+  }, [useCmsHome, homeCmsCatalog, matchHomeFilters, isAllGenre])
   const homeFacetCounts = useMemo(() => {
     if (!useCmsHome) return { categories: {} as Record<string, number>, genres: {} as Record<string, number>, moods: {} as Record<string, number>, durations: {} as Record<string, number> }
     const categories: Record<string, number> = {}
@@ -2532,7 +2633,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     }
     return { categories, genres, moods, durations }
   }, [useCmsHome, homeCmsCatalog, matchHomeFilters])
-  // 有「今晚可看」时首页只推有线路的采集站片；核对完成前保留原有 TMDB 热门铺首屏，接口异常也退回它兜底。
+  // 有首页片单时只消费 CMS 三轨；核对完成前渲染同版式骨架，绝不先闪旧 TMDB 分区。
   const railItems = useCmsHome ? cmsGenreRail : isAllGenre ? trendingWithSources : discoverWithSources
   const catalogPage = isAllGenre ? trendingPage : discoverPage
   const catalogTotalPages = isAllGenre ? trendingTotalPages : discoverTotalPages
@@ -2544,7 +2645,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   const topRatedRail = useMemo(() => {
     if (!isAllGenre) return []
     if (useCmsHome) {
-      // 只从已核对池按真实评分降序取，门槛 ≥ 7.0；不拿 6.x 凑数，也不因和「今晚可看」重叠而漏掉高分剧。
+      // 只从已核对池按真实评分降序取，门槛 ≥ 7.0；不拿 6.x 凑数，且与「今晚可看」互斥不重复占位。
       return homeCmsCatalog
         .filter(
           item =>
@@ -3494,7 +3595,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
                 </div>
               )}
             </div>
-            <button className="primary" type="submit" disabled={!query.trim()}>
+            <button className="primary" type="submit" disabled={!query.trim() || mode === 'loading'} aria-busy={mode === 'loading' ? 'true' : undefined}>
               {mode === 'loading' ? '搜索中' : '搜索'}
             </button>
           </form>
@@ -3634,7 +3735,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
         </div>
       )}
 
-      {mode === 'idle' && !useCmsHome && (
+      {mode === 'idle' && !homeCmsPending && !homeCmsFailed && !useCmsHome && (
         <div
           className="genre-chips"
           role="group"
@@ -3709,6 +3810,25 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
         </div>
       )}
 
+      {mode === 'idle' && homeCmsPending && <HomeRailsSkeleton narrow={isNarrow} />}
+
+      {mode === 'idle' && homeCmsFailed && (
+        <div className="discover-empty home-cms-error" role="alert">
+          <strong>{homeCmsError || '首页片单暂时没加载出来'}</strong>
+          <span>没有拿旧热门糊弄你；检查一下网络，再重新加载一次。</span>
+          <button
+            type="button"
+            onClick={() => {
+              setHomeCmsLoading(true)
+              setHomeCmsError('')
+              setHomeCmsReloadKey(key => key + 1)
+            }}
+          >
+            重新加载
+          </button>
+        </div>
+      )}
+
       {mode === 'idle' && useCmsHome && hasHomeFilter && railItems.length === 0 && (
         <div className="home-filter-empty" role="status">
           <strong>这个组合暂时没有可播片</strong>
@@ -3717,7 +3837,10 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
         </div>
       )}
 
-      {(mode === 'idle' || searchEmpty) && (railItems.length > 0 || (isAllGenre && homeCmsUnknownCatalog.length > 0)) && (
+      {(mode === 'idle' || searchEmpty) &&
+        !homeCmsPending &&
+        !(mode === 'idle' && homeCmsFailed) &&
+        (railItems.length > 0 || (isAllGenre && homeCmsUnknownCatalog.length > 0)) && (
         <section className="home-rails" id="catalog-trending" aria-label={isAllGenre ? homeRailTitle : `${activeGenre}电影`}>
           {railItems.length > 0 && (
           <RevealRail className="home-rail">
@@ -3956,7 +4079,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
         </section>
       )}
 
-      {mode === 'idle' && !isAllGenre && discoverLoading && railItems.length === 0 && (
+      {mode === 'idle' && !useCmsHome && !homeCmsPending && !homeCmsFailed && !isAllGenre && discoverLoading && railItems.length === 0 && (
         <div className="catalog-section catalog-search-loading" role="status" aria-live="polite">
           <div className="catalog-trending-head">
             <div>
@@ -3979,11 +4102,11 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
         </div>
       )}
 
-      {mode === 'idle' && !isAllGenre && !discoverLoading && discoverError && (
+      {mode === 'idle' && !useCmsHome && !isAllGenre && !discoverLoading && discoverError && (
         <p className="discover-error is-warning">{discoverError}</p>
       )}
 
-      {mode === 'idle' && !trendingLoading && trendingError && (
+      {mode === 'idle' && !useCmsHome && !trendingLoading && trendingError && (
         <p className="discover-error is-warning">{trendingError}</p>
       )}
 

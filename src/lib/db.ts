@@ -343,7 +343,7 @@ function filmFromLegacy(item: Record<string, unknown>, index: number): Film | nu
     url: normalized,
     license: '我的片源',
     note: '本机保存',
-    tone: ['#8b7cff', '#5b8def'],
+    tone: ['var(--accent-violet)', 'var(--info)'],
     sources: [source],
     defaultSourceId: source.id,
     createdAt: now,
