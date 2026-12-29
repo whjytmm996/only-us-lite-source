@@ -645,6 +645,7 @@ function CatalogResultCard({
   adult = false,
   onOpen,
   onPrefetch,
+  onPosterError,
 }: {
   item: CatalogFilm
   index?: number
@@ -652,6 +653,7 @@ function CatalogResultCard({
   adult?: boolean
   onOpen: (trigger?: HTMLButtonElement) => void
   onPrefetch?: () => void
+  onPosterError?: () => void
 }) {
   const local = item.localSources && item.localSources.length > 0
   const rating = typeof item.voteAverage === 'number' && item.voteAverage > 0 ? item.voteAverage.toFixed(1) : ''
@@ -707,7 +709,10 @@ function CatalogResultCard({
             fetchPriority={priority && index < 2 ? 'high' : undefined}
             decoding="async"
             onLoad={() => setPosterLoaded(true)}
-            onError={() => setPosterBroken(true)}
+            onError={() => {
+              setPosterBroken(true)
+              onPosterError?.()
+            }}
           />
         ) : (
           <span className="catalog-cover-fallback">
@@ -1857,10 +1862,22 @@ function cmsBrowseToCatalog(film: CmsBrowseFilm): CatalogFilm {
 }
 
 /** 首页去重键：忽略标点与国语/粤语、片名尾部年份这类同剧变体。 */
+function homeSeasonNumber(raw: string): string {
+  if (/^\d+$/.test(raw)) return raw
+  const digit: Record<string, string> = { 一: '1', 二: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9', 两: '2' }
+  if (raw === '十') return '10'
+  if (raw.includes('十')) {
+    const [tens, ones] = raw.split('十')
+    return `${tens ? digit[tens] ?? '' : '1'}${ones ? digit[ones] ?? '' : '0'}`
+  }
+  return digit[raw] ?? raw
+}
+
 function homeTitleKey(name: string): string {
   return name
     .toLowerCase()
     .replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）[\]【】_/|]+/g, '')
+    .replace(/第([一二三四五六七八九十两]+|\d+)季$/u, (_, raw: string) => homeSeasonNumber(raw))
     .replace(/^(.{2,}?)(?:国语|粤语|普通话|原声版?)$/u, '$1')
     .replace(/^(.{2,}?)(?:19|20)\d{2}$/u, '$1')
     .replace(/^(?:电视剧|电影|大电影|动画|剧场版|后宫|新)(?=.)/, '')
@@ -1971,6 +1988,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   )
   const [homeCmsLoading, setHomeCmsLoading] = useState(() => !cachedCmsHome)
   const [unknownExpanded, setUnknownExpanded] = useState(false)
+  const [brokenUnknownKeys, setBrokenUnknownKeys] = useState<Set<string>>(() => new Set())
   const initialHomeFilters = useMemo(() => readHomeFilters(), [])
   const [activeGenre, setActiveGenre] = useState(() => (initialHomeFilters.genre === '全部' ? '全部' : initialHomeFilters.genre))
   const [activeCategory, setActiveCategory] = useState<HomeCategory>(() => initialHomeFilters.category)
@@ -2360,6 +2378,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
         const unknownFilms = sanitizeHomeUnknown([...candidates, ...rawFallback].filter(film => !recognizedKeys.has(film.key)), recognizedFilms).slice(0, 60)
         setHomeCmsFilms(recognizedFilms)
         setHomeCmsFallback(unknownFilms)
+        setBrokenUnknownKeys(new Set())
         setUnknownExpanded(false)
         writeCachedCmsHome({
           ...response,
@@ -2386,7 +2405,10 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     () => homeCmsFilms.filter(film => film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban').map(cmsBrowseToCatalog),
     [homeCmsFilms],
   )
-  const homeCmsUnknownCatalog = useMemo(() => homeCmsFallback.map(cmsBrowseToCatalog), [homeCmsFallback])
+  const homeCmsUnknownCatalog = useMemo(
+    () => homeCmsFallback.filter(film => !brokenUnknownKeys.has(`cms-${film.key}`)).map(cmsBrowseToCatalog),
+    [homeCmsFallback, brokenUnknownKeys],
+  )
   const homeCmsUnratedCount = useMemo(
     () => homeCmsCatalog.filter(item => !(typeof item.voteAverage === 'number' && item.voteAverage > 0)).length,
     [homeCmsCatalog],
@@ -3846,6 +3868,14 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
                     index={index}
                     onOpen={trigger => void openDetail(item, trigger)}
                     onPrefetch={() => prefetchDetail(item)}
+                    onPosterError={() =>
+                      setBrokenUnknownKeys(prev => {
+                        if (prev.has(item.id)) return prev
+                        const next = new Set(prev)
+                        next.add(item.id)
+                        return next
+                      })
+                    }
                   />
                 ))}
               </div>

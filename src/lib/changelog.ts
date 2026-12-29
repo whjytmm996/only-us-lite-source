@@ -11,6 +11,13 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.9.7',
+    date: '2026-12-29',
+    items: [
+      '「片源站新上 · 未收录」海报加载失败时自动撤下卡片，不再展示无海报占位；同剧季数写法（如「两天一夜4」与「两天一夜第四季」）归并为同一去重键',
+    ],
+  },
+  {
     version: '1.9.6',
     date: '2026-12-29',
     items: [
