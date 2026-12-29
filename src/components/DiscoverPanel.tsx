@@ -225,12 +225,19 @@ function RevealRail({ children, className = '' }: { children: ReactNode; classNa
     if (!node) return
     const observer = new IntersectionObserver(
       entries => {
-        if (entries.some(entry => entry.isIntersecting)) {
+        if (
+          entries.some(
+            entry =>
+              entry.isIntersecting &&
+              // 展开后的长轨道高度可能超过视口，30% 永远达不到；高度超过视口 3.3 倍时改为露出即揭示
+              (entry.intersectionRatio >= 0.3 || entry.boundingClientRect.height > window.innerHeight / 0.3),
+          )
+        ) {
           setRevealed(true)
           observer.disconnect()
         }
       },
-      { threshold: 0.3 },
+      { threshold: [0, 0.3] },
     )
     observer.observe(node)
     return () => observer.disconnect()

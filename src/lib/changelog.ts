@@ -11,6 +11,13 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.9.9',
+    date: '2026-12-29',
+    items: [
+      '修复展开「片源站新上 · 未收录」后轨道标题与前排卡片迟迟不显示的问题：长轨道进入视口即揭示',
+    ],
+  },
+  {
     version: '1.9.8',
     date: '2026-12-29',
     items: [
