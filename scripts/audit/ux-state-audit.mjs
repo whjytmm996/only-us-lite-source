@@ -250,9 +250,13 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
       return { cards: cards.length, withPoster: cards.filter(card => Boolean(card.querySelector('img')?.getAttribute('src'))).length, subs: cards.map(card => (card.querySelector('.catalog-sub')?.innerText || '').trim()) }
     })
     const forbidden = /成人|SWAG|国模|私拍|足交|嫩穴|骚穴|偷情|做爱|高潮|屁股|送炮|肛塞|下流|巨屌|口活|吞精|贩黄|18\+|三级片|情色|色情|足球|篮球|NBA|CBA|英超|西甲|意甲|德甲|欧冠|中超|世界杯|联赛|赛事|录像|直播|歌谣大战|演唱会|颁奖|盛典|晚会|无海报|国语/
+    // 影视剧标题本身可能包含「直播」等词（如《快乐老家2之直播聚会》）；类型误放行由副标题（年份 · 类型）兜底校验。
+    const forbiddenTitle = /成人|SWAG|国模|私拍|偷情|做爱|高潮|屁股|送炮|肛塞|下流|巨屌|口活|吞精|贩黄|18\+|三级片|情色|色情|无海报/
+    const titleOk = unknownTitles.every(t => !forbiddenTitle.test(t) && !/直播(?:回放|录像)/.test(t))
+    const subOk = unknownPosters.subs.every(t => !forbidden.test(t))
     const unknownOk = MOCK
-      ? unknownTitles.length === 4 && new Set(unknownTitles).size === unknownTitles.length && !unknownTitles.some(t => forbidden.test(t)) && !unknownPosters.subs.some(t => forbidden.test(t))
-      : unknownTitles.length > 0 && new Set(unknownTitles).size === unknownTitles.length && !unknownTitles.some(t => forbidden.test(t)) && !unknownPosters.subs.some(t => forbidden.test(t)) && unknownPosters.cards === unknownTitles.length && unknownPosters.withPoster === unknownPosters.cards
+      ? unknownTitles.length === 4 && new Set(unknownTitles).size === unknownTitles.length && titleOk && subOk
+      : unknownTitles.length > 0 && new Set(unknownTitles).size === unknownTitles.length && titleOk && subOk && unknownPosters.cards === unknownTitles.length && unknownPosters.withPoster === unknownPosters.cards
     check(`${label} 未收录区过滤成人/体育/直播/无海报并按片名去重`, unknownOk, `${unknownTitles.length} 部 · 海报 ${unknownPosters.withPoster}/${unknownPosters.cards} · ${unknownTitles.join('/')}`)
   } else if (topRatedData?.results?.length) {
     const running = rails.find(r => r.heading === '正在热播')

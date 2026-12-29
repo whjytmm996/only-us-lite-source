@@ -1077,6 +1077,17 @@ try {
     await attachApi(page)
     await page.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 45000 })
     await page.waitForSelector('.catalog-card', { timeout: 30000 })
+    // 等 CMS 识别与高分轨落盘后再断言，避免只拿到半加载的首个轨道。
+    await page
+      .waitForFunction(
+        () => {
+          const rails = [...document.querySelectorAll('.home-rail')]
+          return rails.length >= 2 && rails.some(rail => /高分(精选|推荐)/.test(rail.querySelector('h3')?.textContent || ''))
+        },
+        null,
+        { timeout: 25000 },
+      )
+      .catch(() => {})
     await sleep(350)
     const reducedHome = await page.evaluate(() => {
       const copy = document.querySelector('.hero-copy')
