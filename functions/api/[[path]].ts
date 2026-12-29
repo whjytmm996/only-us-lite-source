@@ -288,21 +288,100 @@ const POSTER_TTL = 7 * 24 * 3600
 const POSTER_PATH_RE = /^\/t\/p\/(?:w\d+|h\d+|original)\/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp)$/i
 const DOUBAN_POSTER_RE = /^douban:(img\d+\.doubanio\.com)\/(view\/photo\/[a-z0-9_]+\/public\/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp))$/i
 const POSTER_MAX_BYTES = 1.5 * 1024 * 1024
+const CMS_POSTER_TIMEOUT_MS = 8000
+const CMS_POSTER_MAX_HOPS = 2
+const CMS_POSTER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
+
+/** 阻止站内图片代理被拿去做内网探测：只允许公网 http(s)、标准端口、无凭据。 */
+function isPrivatePosterHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (!host) return true
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return true
+  if (host.includes(':')) {
+    return host === '::' || host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80') || host.startsWith('::ffff:')
+  }
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    const octets = host.split('.').map(Number)
+    if (octets.some(value => !Number.isInteger(value) || value < 0 || value > 255)) return true
+    const [a, b] = octets
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224
+  }
+  return false
+}
+
+function parseCmsPosterUrl(upstream: string): URL | null {
+  if (!upstream.startsWith('cms:')) return null
+  try {
+    const parsed = new URL(upstream.slice(4))
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
+    if (parsed.username || parsed.password) return null
+    if (parsed.port && parsed.port !== '80' && parsed.port !== '443') return null
+    if (isPrivatePosterHost(parsed.hostname)) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+async function posterCacheDigest(value: string): Promise<string> {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
+  return Array.from(new Uint8Array(bytes).slice(0, 16)).map(byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/** 外部 CMS 海报取图：手动跟随重定向并逐跳校验目标，最多 2 跳，超时 8 秒。 */
+async function fetchCmsPoster(target: URL): Promise<Response | null> {
+  let current = target
+  for (let hop = 0; hop <= CMS_POSTER_MAX_HOPS; hop += 1) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), CMS_POSTER_TIMEOUT_MS)
+    try {
+      const res = await fetch(current.toString(), {
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: { accept: 'image/avif,image/webp,image/*', 'user-agent': CMS_POSTER_UA },
+      })
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location')
+        try { await res.body?.cancel() } catch { /* 忽略清理失败 */ }
+        if (!location || hop === CMS_POSTER_MAX_HOPS) return null
+        let next: URL
+        try { next = new URL(location, current) } catch { return null }
+        const validated = parseCmsPosterUrl(`cms:${next.toString()}`)
+        if (!validated) return null
+        current = validated
+        continue
+      }
+      return res
+    } catch {
+      return null
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  return null
+}
 
 /**
- * 海报走站内代理。国内直连 image.tmdb.org 一张要 3.5 秒，还占着浏览器的连接数；
- * 这里从边缘取回后缓存一份（浏览器再缓存 7 天），之后同一张图基本是就近返回。
- * 只放行 TMDB 与豆瓣图床的固定图片路径，不能当通用图片代理用。
+ * 海报走站内代理。TMDB / 豆瓣图床 / 外部 CMS 图床统一从边缘取回并缓存 7 天。
+ * CMS 图床带本站 Referer 常被 403/503，服务端不带 Referer 取图；只允许公网 http(s)、
+ * 标准端口、无凭据，重定向逐跳校验，响应必须是图片且不超过 1.5MB。
  */
 async function posterProxy(ctx: Ctx, url: URL): Promise<Response> {
   const upstream = url.searchParams.get('u') ?? ''
   const douban = DOUBAN_POSTER_RE.exec(upstream)
-  if (!POSTER_PATH_RE.test(upstream) && !douban) {
+  const cmsTarget = parseCmsPosterUrl(upstream)
+  const tmdb = POSTER_PATH_RE.test(upstream)
+  if (!tmdb && !douban && !cmsTarget) {
     return json({ error: '图片地址无效', code: 'invalid_poster' }, { status: 400 })
   }
   const cache = typeof caches !== 'undefined' ? caches.default : undefined
   // 缓存键放在本站域名下的固定前缀里，只认路径部分；和真实请求地址分开，避免互相串。
-  const cachePath = douban ? `/douban/${douban[1]}/${douban[2]}` : upstream
+  const cachePath = douban
+    ? `/douban/${douban[1]}/${douban[2]}`
+    : cmsTarget
+      ? `/cms/${await posterCacheDigest(cmsTarget.toString())}`
+      : upstream
   const cacheKey = new Request(`${url.origin}/api/poster-cache${cachePath}`, { method: 'GET' })
   if (cache) {
     const hit = await cache.match(cacheKey)
@@ -313,17 +392,28 @@ async function posterProxy(ctx: Ctx, url: URL): Promise<Response> {
     }
   }
 
-  // 豆瓣图床带我方 Referer 会返回 403，必须用豆瓣自己的 Referer 取；TMDB 仍直取。
-  const target = douban ? `https://${douban[1]}/${douban[2]}` : `https://image.tmdb.org${upstream}`
-  const response = await fetch(target, {
-    headers: {
-      accept: 'image/avif,image/webp,image/*',
-      ...(douban ? { referer: 'https://movie.douban.com/', 'user-agent': 'Mozilla/5.0 (compatible; OnlyUsPoster/1.0)' } : {}),
-    },
-  })
-  if (!response.ok) return json({ error: '图片获取失败', code: 'poster_upstream' }, { status: 502 })
+  let response: Response | null
+  if (cmsTarget) {
+    response = await fetchCmsPoster(cmsTarget)
+  } else {
+    // 豆瓣图床带我方 Referer 会返回 403，必须用豆瓣自己的 Referer 取；TMDB 仍直取。
+    const target = douban ? `https://${douban[1]}/${douban[2]}` : `https://image.tmdb.org${upstream}`
+    try {
+      response = await fetch(target, {
+        headers: {
+          accept: 'image/avif,image/webp,image/*',
+          ...(douban ? { referer: 'https://movie.douban.com/', 'user-agent': 'Mozilla/5.0 (compatible; OnlyUsPoster/1.0)' } : {}),
+        },
+      })
+    } catch {
+      response = null
+    }
+  }
+  if (!response || !response.ok) return json({ error: '图片获取失败', code: 'poster_upstream' }, { status: 502 })
   const type = response.headers.get('content-type') ?? ''
   if (!type.startsWith('image/')) return json({ error: '图片格式无效', code: 'invalid_poster' }, { status: 502 })
+  const declared = Number(response.headers.get('content-length') ?? 0)
+  if (Number.isFinite(declared) && declared > POSTER_MAX_BYTES) return json({ error: '图片过大', code: 'invalid_poster' }, { status: 502 })
   const body = await response.arrayBuffer()
   if (body.byteLength > POSTER_MAX_BYTES) return json({ error: '图片过大', code: 'invalid_poster' }, { status: 502 })
 
@@ -489,10 +579,10 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
     }
 
     if (path === '/cms/home') {
-      const cacheUrl = new URL(url)
-      cacheUrl.searchParams.set('v', '9')
+      // 缓存键只保留路径 + 版本号：忽略外部附加 query，避免带不同参数的请求各建一份池子导致首页来回变。
+      const cacheUrl = new URL(url.pathname, url.origin)
+      cacheUrl.searchParams.set('v', '10')
       const fresh = url.searchParams.get('fresh') === '1'
-      cacheUrl.searchParams.delete('fresh')
       return await cachedCmsSearch(ctx, cacheUrl, () => browseCmsHome(ctx.env), fresh)
     }
 

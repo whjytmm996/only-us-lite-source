@@ -252,7 +252,7 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     const runningTitles = new Set(running?.titles ?? [])
     const liveRe = /(足球|篮球|NBA|CBA|英超|西甲|意甲|德甲|欧冠|中超|世界杯|联赛|赛事|录像)/i
     const cached = await page.evaluate(() => {
-      try { return JSON.parse(window.localStorage.getItem('only-us-cms-home-v6') || 'null')?.value ?? null } catch { return null }
+      try { return JSON.parse(window.localStorage.getItem('only-us-cms-home-v7') || 'null')?.value ?? null } catch { return null }
     })
     const recognized = Array.isArray(cached?.films) ? cached.films : []
     const ratedNames = recognized
@@ -276,9 +276,9 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
       const cards = [...document.querySelectorAll('.home-unknown-grid .catalog-card')]
       return { cards: cards.length, withPoster: cards.filter(card => Boolean(card.querySelector('img')?.getAttribute('src'))).length, subs: cards.map(card => (card.querySelector('.catalog-sub')?.innerText || '').trim()) }
     })
-    const forbidden = /成人|SWAG|国模|私拍|足交|嫩穴|骚穴|偷情|做爱|高潮|屁股|送炮|肛塞|下流|巨屌|口活|吞精|贩黄|18\+|三级片|情色|色情|足球|篮球|NBA|CBA|英超|西甲|意甲|德甲|欧冠|中超|世界杯|联赛|赛事|录像|直播|歌谣大战|演唱会|颁奖|盛典|晚会|无海报|国语/
+    const forbidden = /成人|SWAG|国模|私拍|足交|嫩穴|骚穴|偷情|做爱|高潮|屁股|送炮|肛塞|下流|巨屌|口活|吞精|精液|私处|轮奸|调教|SM|性虐|贩黄|18\+|三级片|情色|色情|足球|篮球|NBA|CBA|英超|西甲|意甲|德甲|欧冠|中超|世界杯|联赛|赛事|录像|直播|歌谣大战|演唱会|颁奖|盛典|晚会|无海报|国语/
     // 影视剧标题本身可能包含「直播」等词（如《快乐老家2之直播聚会》）；类型误放行由副标题（年份 · 类型）兜底校验。
-    const forbiddenTitle = /成人|SWAG|国模|私拍|偷情|做爱|高潮|屁股|送炮|肛塞|下流|巨屌|口活|吞精|贩黄|18\+|三级片|情色|色情|无海报/
+    const forbiddenTitle = /成人|SWAG|国模|私拍|偷情|做爱|高潮|屁股|送炮|肛塞|下流|巨屌|口活|吞精|精液|私处|轮奸|调教|性虐|贩黄|18\+|三级片|情色|色情|无海报/
     const titleOk = unknownTitles.every(t => !forbiddenTitle.test(t) && !/直播(?:回放|录像)/.test(t))
     const subOk = unknownPosters.subs.every(t => !forbidden.test(t))
     const unknownOk = MOCK

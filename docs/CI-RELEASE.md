@@ -83,6 +83,13 @@ node scripts/deploy-verified.mjs --verify-only
 - `home-motion` 3 项：`hero-actions-fit` 改为检查真实圆点包围盒与按钮无重叠 + 2px 几何容差；`nav-top-bar` / `nav-scroll-bar` 背景统一读取 `--bg-0` token，RGB ±2 容差；CSS 注释同步改为 `--bg-0`。
 - 死代码：删除 `functions/lib/home-curated.json`、`scripts/build-home-curated.mjs`、`scripts/enrich-home-curated.mjs` 及后台 `titles/seed` 回填入口；旧 18+ 契约测试移到 `scripts/audit/archive/`；`adultFilms` 标注 `@deprecated since 1.9.2`。
 
+## 1.9.11（2026-12-29）
+
+- `/build.json` 发布指纹：`public/sw.js` 只对 `/`、`/index.html`、`/m/*` 的 `navigate` 请求走首页壳；`/build.json`、`/version.json`、`/sw.js` 在 fetch 入口直接放行，且 `handleNavigate` 只允许 `text/html` 写入 `/index.html` 壳缓存，避免 JSON 被当成 SPA 壳返回或毒化壳缓存。
+- 首页未收录池稳定：`functions/lib/cms.ts` 与 `DiscoverPanel.tsx` 同步补齐成人词根（如 `SM调教`）；`/api/cms/home` 缓存键固定为路径 + `v=10`，前端缓存代际升级到 `only-us-cms-home-v7`；外部 CMS 海报经 `/api/poster?u=cms:...` 走站内代理（公网 http(s)、标准端口、无凭据、逐跳重定向校验、8s 超时、图片类型与 1.5MB 限制），`CatalogResultCard` 海报失败只在卡片内显示占位，不再从 `homeCmsFallback` 移除卡片。
+- 选集真实集号：`CmsSources.tsx` 增加 `parseEpisodeNumber` / `buildLineEpisodeMeta` / `missingNumbersForMeta`，线路 chip 显示 `本线/全剧`，详情头部 `全 X 集` 取全剧最大集号；选集头、最新集入口、分组标签、跳集均按真实集号解析，缺集线路显示缺集提示，跳集缺失集号给明确提示不静默错跳。
+- 本地回归：`npm run build` 通过（`stamp-sw` 因脏工作区按设计拒绝生成指纹）；`npm run lint` 0 errors / 43 warnings（基线不变）；`p1-episode-line-gate` 19/19；`ux-state-audit` MOCK 功能项全过（仅本地静态服务器 favicon 404 console 项不适用）；SW 控制下 `/build.json` 返回 `application/json` 且 `/index.html` 壳缓存保持 HTML；`妈妈发疯了` 生产数据 mock 下 64/66、65/66 线路标签、缺第 40、49/49/66 集提示、跳缺失集不移动当前集均验证通过；`/api/poster` 代理公网海报 200、内网/非法地址 400。
+
 ## 1.9.5（2026-12-29）
 
 - 修复 1.9.4 线路干净度按 `line_id` 全局聚合导致的误判：`functions/lib/admin.ts` 改为 `cleanScopeTitleKey(title_name/title_id)::lineId` 归并三点抽检，dirty 同样按片名作用域；前端 `src/lib/line-cleanliness.ts` 的 `cleanLines/dirtyLines` 支持 `片名键::lineId`，旧 plain `lineId` 数据与 mock 继续兼容。

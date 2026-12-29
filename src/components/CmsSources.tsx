@@ -76,6 +76,104 @@ function qualityLabel(remarks: string): string {
   return hit ? hit[1].toUpperCase() : ''
 }
 
+type EpisodeUnit = '集' | '期' | '话' | '回'
+
+type EpisodeRow = {
+  index: number
+  episode: CmsLine['episodes'][number]
+  derived: boolean
+  explicit: boolean
+  number: number
+  unit: EpisodeUnit
+}
+
+type LineEpisodeMeta = {
+  mainRows: EpisodeRow[]
+  extraRows: EpisodeRow[]
+  mainCount: number
+  maxNumber: number
+  allExplicit: boolean
+  unit: EpisodeUnit
+}
+
+const DERIVED_EPISODE_RE = /(预告|花絮|特辑|彩蛋|解说|片段|幕后|抢先看)/
+const EMPTY_LINE_META: LineEpisodeMeta = { mainRows: [], extraRows: [], mainCount: 0, maxNumber: 0, allExplicit: false, unit: '集' }
+const MAX_REASONABLE_EPISODE = 5000
+
+/** 从真实集名解析集号：支持「第1集 / 第01集 / 第3期 / EP12 / 12」；解析失败返回 null，由调用方按位置兜底。 */
+function parseEpisodeNumber(rawName: string): { number: number; unit: EpisodeUnit } | null {
+  const name = String(rawName ?? '').trim()
+  if (!name) return null
+  const numbered = /第\s*0*(\d+)\s*([集期话回])/u.exec(name)
+  let number = numbered ? Number(numbered[1]) : 0
+  let unit = numbered ? (numbered[2] as EpisodeUnit) : '集'
+  if (!numbered) {
+    const english = /(?:^|[^A-Za-z])(?:EP?|Episode)\s*0*(\d+)\b/i.exec(name)
+    const tail = /^0*(\d+)\s*([集期话回])?$/u.exec(name)
+    const match = english ?? tail
+    if (match) {
+      number = Number(match[1])
+      unit = ((match[2] as EpisodeUnit | undefined) ?? '集')
+    }
+  }
+  if (!Number.isInteger(number) || number < 1 || number > MAX_REASONABLE_EPISODE) return null
+  return { number, unit }
+}
+
+/** 按单条线路构建真实集号元数据：总集数取真实最大集号，缺集只在全部正片都有明确集号时计算。 */
+function buildLineEpisodeMeta(line: CmsLine | undefined): LineEpisodeMeta {
+  const episodes = line?.episodes ?? []
+  const rows: EpisodeRow[] = episodes.map((episode, index) => {
+    const derived = DERIVED_EPISODE_RE.test(episode.name ?? '')
+    const parsed = derived ? null : parseEpisodeNumber(episode.name ?? '')
+    return {
+      index,
+      episode,
+      derived,
+      explicit: Boolean(parsed),
+      number: parsed?.number ?? index + 1,
+      unit: parsed?.unit ?? '集',
+    }
+  })
+  const mainRows = rows.filter(row => !row.derived).sort((a, b) => a.number - b.number || a.index - b.index)
+  const extraRows = rows.filter(row => row.derived).sort((a, b) => a.index - b.index)
+  const explicitRows = mainRows.filter(row => row.explicit)
+  const maxNumber = explicitRows.length > 0
+    ? Math.max(...explicitRows.map(row => row.number), mainRows.length)
+    : mainRows.length
+  const allExplicit = mainRows.length > 0 && explicitRows.length === mainRows.length
+  return {
+    mainRows,
+    extraRows,
+    mainCount: mainRows.length,
+    maxNumber,
+    allExplicit,
+    unit: explicitRows[0]?.unit ?? '集',
+  }
+}
+
+/** 缺集要对照全剧最大集号算：某条线只到第 65 集（其他线有 66 集）也要标出缺第 66 集。 */
+function missingNumbersForMeta(meta: LineEpisodeMeta, seriesMax: number): number[] {
+  const ceiling = Math.max(meta.maxNumber, seriesMax, 0)
+  if (!meta.allExplicit || meta.mainCount === 0 || ceiling > 1000) return []
+  const present = new Set(meta.mainRows.map(row => row.number))
+  const missing: number[] = []
+  for (let number = 1; number <= ceiling; number += 1) {
+    if (!present.has(number)) missing.push(number)
+  }
+  return missing
+}
+
+function formatEpisodeNumber(number: number, unit: EpisodeUnit): string {
+  return `第 ${number} ${unit}`
+}
+
+function formatMissingNumbers(numbers: number[], unit: EpisodeUnit): string {
+  const shown = numbers.slice(0, 6)
+  const label = `第 ${shown.join('、')} ${unit}`
+  return numbers.length > shown.length ? `缺 ${numbers.length} ${unit}（如${label}）` : `缺${label}`
+}
+
 /** 详情页里自动加载的在线播放源：进来就查，选好集数点一下就能看。 */
 export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFilm, onCatalogState, goButtonRef, goSoloButtonRef }: Props) {
   const cacheKey = cmsCacheKey(title, year)
@@ -93,6 +191,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
   const [episodeChoice, setEpisodeChoice] = useState<number | null>(null)
   const [episodeGroup, setEpisodeGroup] = useState(0)
   const [episodeJump, setEpisodeJump] = useState('')
+  const [episodeJumpNotice, setEpisodeJumpNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   // 同一采集站的线路折成一组：默认只看每组最快的一条，想看镜像线路再展开。
@@ -247,25 +346,26 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
     stableFallbackLine ??
     orderedLines[0]
   const episodes = line?.episodes ?? []
-  // 集序治理：按集号数值排序，预告/花絮/解说等衍生不进正片网格；默认续看，否则第 1 集。
-  const derivedWord = /(预告|花絮|特辑|彩蛋|解说|片段|幕后|抢先看)/
-  const episodeNumber = (name: string, fallback: number) => {
-    const nums = name.match(/\d+/g)
-    if (!nums?.length) return fallback
-    return Number(nums[0])
-  }
-  const sortedEpisodeIndices = episodes
-    .map((episode, index) => ({ index, episode }))
-    .sort((a, b) => {
-      const na = episodeNumber(a.episode.name, Number.MAX_SAFE_INTEGER)
-      const nb = episodeNumber(b.episode.name, Number.MAX_SAFE_INTEGER)
-      if (na !== nb) return na - nb
-      return a.index - b.index
-    })
-    .map(item => item.index)
-  const mainEpisodeIndices = sortedEpisodeIndices.filter(index => !derivedWord.test(episodes[index]?.name ?? ''))
-  const extraEpisodeIndices = sortedEpisodeIndices.filter(index => derivedWord.test(episodes[index]?.name ?? ''))
-  const firstEpisodeIndex = mainEpisodeIndices[0] ?? sortedEpisodeIndices[0] ?? 0
+  // 集序治理：按真实集号排序与展示，预告/花絮/解说等衍生不进正片网格；默认续看，否则第 1 集。
+  // 同一部片各线路集数可能不同（64/65/66 集），线路 chip 显示「本线/全剧」，详情头部统一用全剧最大集号。
+  const lineMetaById = useMemo(() => {
+    const map = new Map<string, LineEpisodeMeta>()
+    if (film) for (const item of film.lines) map.set(item.id, buildLineEpisodeMeta(item))
+    return map
+  }, [film])
+  const seriesEpisodeCount = useMemo(() => {
+    if (!film) return 0
+    let max = 0
+    for (const item of film.lines) max = Math.max(max, lineMetaById.get(item.id)?.maxNumber ?? 0)
+    return max
+  }, [film, lineMetaById])
+  const selectedMeta = line ? lineMetaById.get(line.id) ?? buildLineEpisodeMeta(line) : EMPTY_LINE_META
+  const mainRows = selectedMeta.mainRows
+  const selectedMissingNumbers = missingNumbersForMeta(selectedMeta, seriesEpisodeCount)
+  const episodeCeiling = Math.max(1, selectedMeta.maxNumber, seriesEpisodeCount)
+  const mainEpisodeIndices = mainRows.map(row => row.index)
+  const extraEpisodeIndices = selectedMeta.extraRows.map(row => row.index)
+  const firstEpisodeIndex = mainEpisodeIndices[0] ?? extraEpisodeIndices[0] ?? 0
   const latestEpisodeIndex = mainEpisodeIndices[mainEpisodeIndices.length - 1] ?? firstEpisodeIndex
   let resumeEpisode: { index: number; time: number; updatedAt: number } | null = null
   if (film && progress?.length) {
@@ -292,6 +392,16 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       ? episodeChoice
       : Math.min(defaultEpisodeIndex, Math.max(0, episodes.length - 1))
   const autoResume = episodeChoice === null && Boolean(resumeEpisode) && safeIndex === resumeEpisode?.index
+  const selectedEpisode = episodes[safeIndex]
+  const selectedIsExtra = DERIVED_EPISODE_RE.test(selectedEpisode?.name ?? '')
+  const safeRow = mainRows.find(row => row.index === safeIndex)
+  const currentEpisodeLabel = selectedIsExtra
+    ? (selectedEpisode?.name ?? '')
+    : formatEpisodeNumber(safeRow?.number ?? safeIndex + 1, safeRow?.unit ?? selectedMeta.unit)
+  const latestRow = mainRows[mainRows.length - 1]
+  const latestEpisodeLabel = latestRow
+    ? formatEpisodeNumber(latestRow.number, latestRow.unit)
+    : formatEpisodeNumber(latestEpisodeIndex + 1, '集')
   // 选集按每 50 集分组：长剧不再把 256 个按钮平铺，当前集所在组自动展开并滚动可见。
   const EPISODE_GROUP_SIZE = 50
   const episodeGroupCount = Math.max(1, Math.ceil(mainEpisodeIndices.length / EPISODE_GROUP_SIZE))
@@ -304,15 +414,28 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
     const position = mainEpisodeIndices.indexOf(index)
     if (position >= 0) setEpisodeGroup(Math.floor(position / EPISODE_GROUP_SIZE))
     setEpisodeChoice(index)
+    setEpisodeJumpNotice('')
     revealEpisodeRef.current = index
   }
   const jumpToEpisode = () => {
     const raw = Number.parseInt(episodeJump.trim(), 10)
-    if (!Number.isFinite(raw) || mainEpisodeIndices.length === 0) return
-    const wanted = Math.min(Math.max(raw, 1), mainEpisodeIndices.length)
-    let position = mainEpisodeIndices.findIndex(index => episodeNumber(episodes[index]?.name ?? '', 0) === wanted)
-    if (position < 0) position = wanted - 1
-    chooseEpisode(mainEpisodeIndices[Math.min(Math.max(position, 0), mainEpisodeIndices.length - 1)])
+    if (!Number.isFinite(raw) || mainRows.length === 0) return
+    if (raw < 1 || raw > episodeCeiling) {
+      setEpisodeJumpNotice(`请输入 1–${episodeCeiling} 之间的集数`)
+      return
+    }
+    const targetRow = mainRows.find(row => row.number === raw)
+    if (!targetRow) {
+      // 缺集不能静默按位置错跳：明确告诉用户缺的是哪一集，让用户选集或换线路。
+      const unit = selectedMeta.unit
+      setEpisodeJumpNotice(
+        selectedMissingNumbers.includes(raw)
+          ? `本线路缺${formatEpisodeNumber(raw, unit)}，可在下方选集里选，或换一条线路补看`
+          : `本线路没有${formatEpisodeNumber(raw, unit)}，请从下方选集里选`,
+      )
+      return
+    }
+    chooseEpisode(targetRow.index)
     setEpisodeJump('')
   }
   useEffect(() => {
@@ -386,8 +509,9 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
   const visibleLineGroups = useMemo(() => groupLines(visibleLines), [visibleLines])
 
   const trailerOnly = Boolean(film && isCmsTrailerName(film.name))
-  const episodeCount = episodes.length
-  const updateStatus = episodes.length > 1 ? `全 ${episodes.length} 集` : ''
+  // 详情头部用跨线路统一的最大集号，不随选中线路 64/65/66 来回变。
+  const episodeCount = seriesEpisodeCount
+  const updateStatus = seriesEpisodeCount > 1 ? `全 ${seriesEpisodeCount} 集` : ''
   useEffect(() => {
     // 没有同名条目时上层要能说清「这里只有相近结果」，不然主按钮一直写着「选片源」却点不出东西。
     onCatalogState?.({
@@ -471,6 +595,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
     setFilmKey(key)
     setLineId('')
     setEpisodeChoice(null)
+    setEpisodeJumpNotice('')
     setExpandedLinesFor(null)
     setWatermarkNotice('')
   }
@@ -479,6 +604,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
     userPickedRef.current = true
     setLineId(id)
     setEpisodeChoice(null)
+    setEpisodeJumpNotice('')
     setWatermarkNotice('')
   }
 
@@ -704,7 +830,19 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                         const bad = !locked && isLineBad(item.id)
                         const state = speed?.ok ? '可以播' : speed ? '可试播' : '检测中'
                         const quality = qualityLabel(film.remarks)
-                        const episodeLabel = item.episodes.length > 1 ? `${item.episodes.length} 集` : ''
+                        const meta = lineMetaById.get(item.id)
+                        const itemMainCount = meta?.mainCount ?? buildLineEpisodeMeta(item).mainCount
+                        const itemMaxNumber = meta?.maxNumber ?? buildLineEpisodeMeta(item).maxNumber
+                        // 线路集数：本线正片集数；与全剧最大集号不同时显示「本线/全剧」（如 64/66 集），避免 64/65/66 三个数字看着像 bug。
+                        const episodeLabel = itemMainCount > 1
+                          ? seriesEpisodeCount > itemMainCount
+                            ? `${itemMainCount}/${seriesEpisodeCount} 集`
+                            : `${itemMainCount} 集`
+                          : ''
+                        const lineMissing = meta ? missingNumbersForMeta(meta, seriesEpisodeCount) : []
+                        const lineTitle = itemMainCount > 1
+                          ? `本线路 ${itemMainCount} 集，全剧 ${seriesEpisodeCount || itemMaxNumber} 集${lineMissing.length > 0 ? `；${formatMissingNumbers(lineMissing, meta?.unit ?? '集')}` : ''}`
+                          : undefined
                         const cleanState = lineCleanlinessOf(item.id, item.sourceName, film?.name)
                         const marked = isDirtyLine(item)
                         const recommended = item.id === recommendedLineId && !marked
@@ -718,6 +856,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                               data-line-id={item.id}
                               className={`cms-line-chip${active ? ' is-active' : ''}${speed?.ok && speed.ms < 350 ? ' is-fast' : ''}${bad ? ' is-bad' : ''}${locked ? ' is-locked' : ''}${marked ? ' is-watermarked' : ''}${mirror ? ' is-mirror' : ''}`}
                               onClick={() => pickLine(item.id)}
+                              title={lineTitle}
                             >
                               <span className="cms-line-main">
                                 <strong>{mirror ? `镜像 ${index}` : group.name}</strong>
@@ -842,7 +981,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
               <div className="cms-field cms-episode-field">
                 <div className="cms-episode-head">
                   <span>
-                    选集 · 当前第 {safeIndex + 1} 集{autoResume ? ' · 续看' : ''}
+                    选集 · 当前{selectedIsExtra ? ` ${currentEpisodeLabel}` : currentEpisodeLabel}{autoResume ? ' · 续看' : ''}
                   </span>
                   {latestEpisodeIndex !== safeIndex && (
                     <button
@@ -850,16 +989,23 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                       className="set-link-btn cms-episode-latest"
                       onClick={() => chooseEpisode(latestEpisodeIndex)}
                     >
-                      看最新集（第 {latestEpisodeIndex + 1} 集）
+                      看最新集（{latestEpisodeLabel}）
                     </button>
                   )}
                 </div>
+                {selectedMissingNumbers.length > 0 && (
+                  <p className="cms-note cms-episode-missing" role="status">
+                    本线路 {selectedMeta.mainCount} 集 / 全剧 {Math.max(seriesEpisodeCount, selectedMeta.maxNumber)} 集，{formatMissingNumbers(selectedMissingNumbers, selectedMeta.unit)}；换线路可补看
+                  </p>
+                )}
                 <div className="cms-episode-tools">
                   {episodeGroupCount > 1 && (
                     <div className="cms-episode-groups" role="tablist" aria-label="选集分组">
                       {Array.from({ length: episodeGroupCount }, (_, group) => {
                         const start = group * EPISODE_GROUP_SIZE
                         const end = Math.min(mainEpisodeIndices.length, start + EPISODE_GROUP_SIZE)
+                        const firstRow = mainRows[start]
+                        const lastRow = mainRows[end - 1]
                         const active = group === activeEpisodeGroup
                         return (
                           <button
@@ -870,7 +1016,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                             className={`cms-episode-group-btn${active ? ' is-active' : ''}`}
                             onClick={() => setEpisodeGroup(group)}
                           >
-                            {start + 1}–{end}
+                            {firstRow && lastRow ? `${firstRow.number}–${lastRow.number}` : `${start + 1}–${end}`}
                           </button>
                         )
                       })}
@@ -882,12 +1028,15 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                       <input
                         type="number"
                         min={1}
-                        max={mainEpisodeIndices.length}
+                        max={episodeCeiling}
                         inputMode="numeric"
                         value={episodeJump}
-                        placeholder={`1–${mainEpisodeIndices.length}`}
-                        aria-label={`跳转到第几集，共 ${mainEpisodeIndices.length} 集`}
-                        onChange={event => setEpisodeJump(event.target.value)}
+                        placeholder={`1–${episodeCeiling}`}
+                        aria-label={`跳转到第几集，至第 ${episodeCeiling} ${selectedMeta.unit}，本线路共 ${mainEpisodeIndices.length} 集`}
+                        onChange={event => {
+                          setEpisodeJump(event.target.value)
+                          if (episodeJumpNotice) setEpisodeJumpNotice('')
+                        }}
                         onKeyDown={event => {
                           if (event.key === 'Enter') {
                             event.preventDefault()
@@ -902,6 +1051,11 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                     <em>共 {mainEpisodeIndices.length} 集 · 每 {EPISODE_GROUP_SIZE} 集一组</em>
                   </div>
                 </div>
+                {episodeJumpNotice && (
+                  <p className="cms-note is-warn cms-episode-jump-notice" role="status">
+                    {episodeJumpNotice}
+                  </p>
+                )}
                 <div className="cms-episode-grid" role="listbox" aria-label="选择集数" ref={episodeGridRef}>
                   {visibleEpisodeIndices.map(index => {
                     const episode = episodes[index]
