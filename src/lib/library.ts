@@ -249,10 +249,10 @@ export function sourceUsableOnThisDevice(source: PlaybackSource): boolean {
   return !isLineLocked(lineId) && !isLineBad(lineId)
 }
 
-function isCleanDefaultSource(source: PlaybackSource): boolean {
+function isCleanDefaultSource(source: PlaybackSource, titleName?: string): boolean {
   const lineId = cmsLineIdOf(source.id)
   if (!lineId) return true
-  return lineCleanlinessOf(lineId, source.name.split(' · ')[0]) === 'clean'
+  return lineCleanlinessOf(lineId, source.name.split(' · ')[0], titleName) === 'clean'
 }
 
 export function defaultSource(film: Film): FilmSource | undefined {
@@ -260,7 +260,7 @@ export function defaultSource(film: Film): FilmSource | undefined {
   // 默认线路优先「已验证·画面干净」且本机健康（未锁定/未判坏）；没有已验证干净的线时才退回可用线，
   // 由开播前线路确认弹窗让用户选「换线 / 继续」，绝不静默把未抽检/水印线当默认。
   const usable = list.filter(sourceUsableOnThisDevice)
-  const cleanUsable = usable.filter(isCleanDefaultSource)
+  const cleanUsable = usable.filter(source => isCleanDefaultSource(source, film.title))
   const preferredPool = cleanUsable.length > 0 ? cleanUsable : usable
   // 上次在这台设备真出过帧的线路优先，但必须先过健康/锁定检查：
   // 记住的线后来被源站拒过，就不能每次都从死线开始赌。

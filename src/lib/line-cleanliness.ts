@@ -59,6 +59,15 @@ export function parseDirtyTokens(raw: string): string[] {
   ].slice(0, 80)
 }
 
+/** 片名归并键：与服务端 functions/lib/admin.ts 的 cleanScopeTitleKey 一致，用于按「片名 + 线路」匹配抽检记录。 */
+export function cleanTitleKey(name?: string | null): string {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）\[\]【】_/|]+/g, '')
+    .replace(/^(.{2,}?)(?:国语|粤语|普通话|原声版?)$/u, '$1')
+    .replace(/^(.{2,}?)(?:19|20)\d{2}$/u, '$1')
+}
+
 export function sourceKeyOfLineId(lineId: string): string {
   if (!lineId) return ''
   const cut = lineId.indexOf(':')
@@ -107,12 +116,19 @@ function load(): void {
   }
 }
 
+function lineIdOfCleanKey(key: string): string {
+  const idx = key.indexOf('::')
+  return idx >= 0 ? key.slice(idx + 2) : key
+}
+
 function saveRemote(tokens: string[], cleanLines: string[], dirtyLines: string[], blockedLines: string[]): void {
   remoteTokens = [...new Set(tokens)]
-  remoteCleanLines = [...new Set(cleanLines)].filter(id => !remoteBlockedLines.includes(id))
   remoteDirtyLines = [...new Set(dirtyLines)]
   remoteBlockedLines = [...new Set(blockedLines)]
-  remoteCleanLines = [...new Set(cleanLines)].filter(id => !remoteBlockedLines.includes(id) && !remoteDirtyLines.includes(id))
+  remoteCleanLines = [...new Set(cleanLines)].filter(key => {
+    const lineId = lineIdOfCleanKey(key)
+    return !remoteBlockedLines.includes(lineId) && !remoteDirtyLines.includes(lineId) && !remoteDirtyLines.includes(key)
+  })
   fetchedAt = Date.now()
   const storage = safeStorage()
   if (!storage) return
@@ -183,32 +199,36 @@ export function isSourceVerifiedClean(): boolean {
   return false
 }
 
-export function isLineDirty(lineId: string, sourceName?: string): boolean {
+export function isLineDirty(lineId: string, sourceName?: string, titleName?: string): boolean {
   if (!lineId) return false
   load()
   if (remoteBlockedLines.includes(lineId) || remoteDirtyLines.includes(lineId)) return true
+  const titleKey = cleanTitleKey(titleName)
+  if (titleKey && remoteDirtyLines.includes(`${titleKey}::${lineId}`)) return true
   const sourceId = sourceKeyOfLineId(lineId)
   const name = sourceName || lineSourceNames.get(lineId) || sourceIdNames.get(sourceId)
   return isSourceDirty(sourceId, name)
 }
 
-/** 只有后台线路级抽检全部通过（三点 clean）才返回 true。 */
-export function isLineVerifiedClean(lineId: string): boolean {
+/** 只有后台抽检全部通过（三点 clean）才返回 true；优先匹配「片名 + 线路」，plain lineId 兼容旧数据/测试。 */
+export function isLineVerifiedClean(lineId: string, titleName?: string): boolean {
   if (!lineId) return false
   load()
-  if (isLineDirty(lineId)) return false
-  return remoteCleanLines.includes(lineId)
+  if (isLineDirty(lineId, undefined, titleName)) return false
+  if (remoteCleanLines.includes(lineId)) return true
+  const titleKey = cleanTitleKey(titleName)
+  return Boolean(titleKey) && remoteCleanLines.includes(`${titleKey}::${lineId}`)
 }
 
 /** 三态：dirty（已知脏/屏蔽）/ clean（后台三点抽检 clean）/ unknown（未实测，禁止标干净）。 */
-export function lineCleanlinessOf(lineId: string, sourceName?: string): LineCleanliness {
-  if (isLineDirty(lineId, sourceName)) return 'dirty'
-  if (isLineVerifiedClean(lineId)) return 'clean'
+export function lineCleanlinessOf(lineId: string, sourceName?: string, titleName?: string): LineCleanliness {
+  if (isLineDirty(lineId, sourceName, titleName)) return 'dirty'
+  if (isLineVerifiedClean(lineId, titleName)) return 'clean'
   return 'unknown'
 }
 
-export function lineCleanlinessLabel(lineId: string, sourceName?: string): string {
-  const state = lineCleanlinessOf(lineId, sourceName)
+export function lineCleanlinessLabel(lineId: string, sourceName?: string, titleName?: string): string {
+  const state = lineCleanlinessOf(lineId, sourceName, titleName)
   return state === 'clean' ? '已验证·画面干净' : state === 'dirty' ? '可能有推广水印' : '未抽检'
 }
 

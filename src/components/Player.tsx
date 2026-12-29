@@ -411,9 +411,9 @@ function preferLocalSource(roomSource: FilmSource, list: FilmSource[]): FilmSour
  *
  * 锁定的线路直接不进候选：锁的意义就是「别在死线上耗时间」。
  */
-function isCleanFallbackSource(source: FilmSource): boolean {
+function isCleanFallbackSource(source: FilmSource, titleName?: string): boolean {
   const lineId = cmsLineIdOf(source.id)
-  return !lineId || lineCleanlinessOf(lineId) === 'clean'
+  return !lineId || lineCleanlinessOf(lineId, undefined, titleName) === 'clean'
 }
 
 function pickFallbackSource(
@@ -422,13 +422,14 @@ function pickFallbackSource(
   tried?: Set<string>,
   verified?: Set<string>,
   cleanOnly = false,
+  titleName?: string,
 ): FilmSource | undefined {
   if (list.length < 2) return undefined
   const index = Math.max(0, list.findIndex(item => item.id === source.id))
   const rest = list.slice(index + 1).filter(item => item.id !== source.id)
   const rawPool = rest.length ? rest : list.filter(item => item.id !== source.id)
   // 自动换线只考虑已验证·画面干净（非采集站本机直链放行）；cleanOnly 时没有干净线直接返回空，交给确认弹窗。
-  const pool = cleanOnly ? rawPool.filter(isCleanFallbackSource) : rawPool
+  const pool = cleanOnly ? rawPool.filter(item => isCleanFallbackSource(item, titleName)) : rawPool
   if (pool.length === 0) return undefined
   const host = hostOf(source.url)
   const usable = pool.filter(item => {
@@ -444,7 +445,7 @@ function pickFallbackSource(
       })
   const healthy = fallbackPool.length ? fallbackPool : pool
   // 有已验证干净线路时只在干净线路里挑（即使它更慢/同域名）；非干净线只留作确认弹窗的候选。
-  const cleanHealthy = healthy.filter(isCleanFallbackSource)
+  const cleanHealthy = healthy.filter(item => isCleanFallbackSource(item, titleName))
   const preferredHealthy = cleanHealthy.length ? cleanHealthy : healthy
   const listOrder = new Map(preferredHealthy.map((item, index) => [item.id, index]))
   // 同一优先级里按真实账本排序：播过且快的排前，失败/卡顿多的靠后；没记录的保持原顺序。
@@ -1115,7 +1116,7 @@ export function Player({
   const shouldAskCleanFallback = (_from: FilmSource, next: FilmSource): boolean => {
     const nextLine = cmsLineIdOf(next.id)
     if (!nextLine) return false
-    return lineCleanlinessOf(nextLine) !== 'clean'
+    return lineCleanlinessOf(nextLine, undefined, title) !== 'clean'
   }
 
   const failover = (source: FilmSource, diagnostic: Diagnostic) => {
@@ -1141,7 +1142,7 @@ export function Player({
     const video = videoRef.current
     const list = sourcesRef.current
     // 试过的线路排后面；预算用完就彻底停手，绝不无限轮询。起播探活成功的线优先。
-    const next = pickFallbackSource(source, list, triedSourceIdsRef.current, warmVerifiedRef.current)
+    const next = pickFallbackSource(source, list, triedSourceIdsRef.current, warmVerifiedRef.current, false, title)
     if (next && shouldAskCleanFallback(source, next)) {
       setSourcePhase('ready')
       setSwapNote({ filmId: state.filmId, text: '没有已验证干净的备用线路：首帧可能含水印，换线还是继续' })
@@ -2433,10 +2434,10 @@ export function Player({
       const tried = new Set(triedSourceIdsRef.current)
       tried.add(cur.id)
       const candidates: FilmSource[] = []
-      const first = pickFallbackSource(cur, list, tried, undefined, true)
+      const first = pickFallbackSource(cur, list, tried, undefined, true, title)
       if (first) candidates.push(first)
       if (first) {
-        const second = pickFallbackSource(first, list, new Set([...tried, first.id]), undefined, true)
+        const second = pickFallbackSource(first, list, new Set([...tried, first.id]), undefined, true, title)
         if (second && second.id !== first.id && second.id !== cur.id) candidates.push(second)
       }
       if (!candidates.length) return
@@ -2485,7 +2486,7 @@ export function Player({
         setSourcingSeconds(0)
         const swap = onSwapSourceRef.current
         if (swap) {
-          const warmFallback = pickFallbackSource(cur, sourcesRef.current, triedSourceIdsRef.current, warmVerifiedRef.current)
+          const warmFallback = pickFallbackSource(cur, sourcesRef.current, triedSourceIdsRef.current, warmVerifiedRef.current, false, title)
           if (warmFallback && shouldAskCleanFallback(cur, warmFallback)) {
             window.clearTimeout(longTimer)
             setSourcePhase('ready')
@@ -2505,7 +2506,7 @@ export function Player({
         // 加入者只拿到房间带来的线路清单（没有 cms 索引）时，上层换线回调是空的。
         // 这时必须由播放器自己切下一条，否则首帧永远等不到——第二个人卡 9 秒就是这么来的。
         const fallbackSource = current
-          ? pickFallbackSource(current, sourcesRef.current, triedSourceIdsRef.current, warmVerifiedRef.current, true)
+          ? pickFallbackSource(current, sourcesRef.current, triedSourceIdsRef.current, warmVerifiedRef.current, true, title)
           : undefined
         if (!fallbackSource) {
           // 没有可换的线（全被锁定，或只剩这一条）：必须给出口，不能静默干等。
@@ -2924,7 +2925,7 @@ export function Player({
       if (!v || v.paused || v.readyState >= 3) return
       const current = currentSourceRef.current
       if (!current || stallSwapsRef.current >= 2) return
-      const next = pickFallbackSource(current, sourcesRef.current, triedSourceIdsRef.current)
+      const next = pickFallbackSource(current, sourcesRef.current, triedSourceIdsRef.current, undefined, false, title)
       if (!next) return
       // 次数由 failover 里的 takeAutoSwapBudget 统一扣，避免两条路径各记一套把人算糊涂。
       failover(current, {

@@ -971,7 +971,7 @@ function CatalogDetailPanel({
 
   const launch = (film: Film, source: PlaybackSource | undefined, solo: boolean) => {
     if (source) {
-      const risk = cmsLinePlayRisk(source)
+      const risk = cmsLinePlayRisk(source, film.title)
       if (risk && !isLinePlayAcked(risk.ackKey)) {
         setLineGate({ film, source, risk, solo: solo && Boolean(onPlaySolo) })
         return

@@ -138,28 +138,48 @@ export type CleanlinessPayload = {
   updatedAt: number
 }
 
-type LineCheckRow = { line_id: string; checkpoint: string; result: string; checked_at: number }
+type LineCheckRow = { line_id: string; title_id?: string | null; title_name?: string | null; checkpoint: string; result: string; checked_at: number }
 
-/** 汇总线路三点抽检：最近一次任一点 dirty 即 dirty；三点都 clean 才 clean；其余 unknown。 */
-function summarizeChecks(rows: Array<{ line_id: string; checkpoint: string; result: string; checked_at: number }>): Map<string, 'clean' | 'dirty' | 'unknown'> {
+/** 与前台 src/lib/line-cleanliness.ts 的 cleanTitleKey 保持完全一致：按片名归并同一部剧。 */
+export function cleanScopeTitleKey(name?: string | null): string {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）\[\]【】_/|]+/g, '')
+    .replace(/^(.{2,}?)(?:国语|粤语|普通话|原声版?)$/u, '$1')
+    .replace(/^(.{2,}?)(?:19|20)\d{2}$/u, '$1')
+}
+
+function checkScopeKey(row: Pick<LineCheckRow, 'line_id' | 'title_id' | 'title_name'>): string {
+  const titleKey = cleanScopeTitleKey(row.title_name || row.title_id || '')
+  return titleKey ? `${titleKey}::${row.line_id}` : row.line_id
+}
+
+/** 汇总「片名 + 线路」三点抽检：最近一次任一点 dirty 即 dirty；三点都 clean 才 clean；其余 unknown。 */
+function summarizeChecks(rows: LineCheckRow[]): Map<string, 'clean' | 'dirty' | 'unknown'> {
   const latest = new Map<string, Map<string, string>>()
   const ordered = [...rows].sort((a, b) => b.checked_at - a.checked_at)
   for (const row of ordered) {
-    let map = latest.get(row.line_id)
+    const scope = checkScopeKey(row)
+    let map = latest.get(scope)
     if (!map) {
       map = new Map()
-      latest.set(row.line_id, map)
+      latest.set(scope, map)
     }
     if (!map.has(row.checkpoint)) map.set(row.checkpoint, row.result)
   }
   const out = new Map<string, 'clean' | 'dirty' | 'unknown'>()
-  for (const [lineId, map] of latest) {
+  for (const [scope, map] of latest) {
     const results = [...map.values()]
-    if (results.includes('dirty')) out.set(lineId, 'dirty')
-    else if (map.get('start') === 'clean' && map.get('mid') === 'clean' && map.get('end') === 'clean') out.set(lineId, 'clean')
-    else out.set(lineId, 'unknown')
+    if (results.includes('dirty')) out.set(scope, 'dirty')
+    else if (map.get('start') === 'clean' && map.get('mid') === 'clean' && map.get('end') === 'clean') out.set(scope, 'clean')
+    else out.set(scope, 'unknown')
   }
   return out
+}
+
+function lineIdOfCleanKey(key: string): string {
+  const idx = key.indexOf('::')
+  return idx >= 0 ? key.slice(idx + 2) : key
 }
 
 async function loadLineStateSets(env: AdminEnv): Promise<{ clean: Set<string>; dirty: Set<string>; blocked: Set<string>; sourceDirty: Set<string>; sourceBlocked: Set<string> }> {
@@ -181,16 +201,21 @@ async function loadLineStateSets(env: AdminEnv): Promise<{ clean: Set<string>; d
     else if (sourceDirty.has(sourceId)) dirty.add(row.id)
     else if (row.cleanliness_override === 'blocked') blocked.add(row.id)
     else if (row.cleanliness_override === 'dirty') dirty.add(row.id)
-    else if (row.cleanliness_override === 'clean') clean.add(row.id)
   }
-  const checkRows = await database.prepare('SELECT line_id, checkpoint, result, checked_at FROM line_cleanliness_checks ORDER BY checked_at DESC, id DESC LIMIT 5000').all<LineCheckRow>().catch(() => ({ results: [] as LineCheckRow[] }))
-  for (const [lineId, state] of summarizeChecks(checkRows.results ?? [])) {
+  const checkRows = await database.prepare('SELECT line_id, title_id, title_name, checkpoint, result, checked_at FROM line_cleanliness_checks ORDER BY checked_at DESC, id DESC LIMIT 5000').all<LineCheckRow>().catch(() => ({ results: [] as LineCheckRow[] }))
+  for (const [scope, state] of summarizeChecks(checkRows.results ?? [])) {
+    const lineId = lineIdOfCleanKey(scope)
     const sourceId = lineId.split(':')[0] || ''
-    if (sourceBlocked.has(sourceId) || blocked.has(lineId)) { clean.delete(lineId); blocked.add(lineId); continue }
-    if (sourceDirty.has(sourceId) || state === 'dirty') { clean.delete(lineId); dirty.add(lineId); continue }
-    if (state === 'clean') clean.add(lineId)
+    if (sourceBlocked.has(sourceId) || blocked.has(lineId)) { clean.delete(scope); blocked.add(lineId); continue }
+    if (sourceDirty.has(sourceId)) { clean.delete(scope); dirty.add(lineId); continue }
+    // 单部片抽检出的水印只对该片生效（同线路换片可能无水印），不能扩散成整条线路全局脏。
+    if (state === 'dirty') { clean.delete(scope); dirty.add(scope); continue }
+    if (state === 'clean') clean.add(scope)
   }
-  for (const lineId of dirty) clean.delete(lineId)
+  for (const key of [...clean]) {
+    const lineId = lineIdOfCleanKey(key)
+    if (dirty.has(lineId) || dirty.has(key) || blocked.has(lineId) || blocked.has(key)) clean.delete(key)
+  }
   for (const lineId of blocked) { clean.delete(lineId); dirty.delete(lineId) }
   return { clean, dirty, blocked, sourceDirty, sourceBlocked }
 }
@@ -252,9 +277,13 @@ async function resolveTitleIdForCheck(env: AdminEnv, titleIdRaw: string, titleNa
   return titleIdRaw || 'unknown'
 }
 
-async function checkStateOfLine(env: AdminEnv, lineId: string): Promise<'clean' | 'dirty' | 'unknown'> {
-  const rows = await db(env).prepare('SELECT line_id, checkpoint, result, checked_at FROM line_cleanliness_checks WHERE line_id = ? ORDER BY checked_at DESC, id DESC LIMIT 200').bind(lineId).all<LineCheckRow>().catch(() => ({ results: [] as LineCheckRow[] }))
-  return summarizeChecks(rows.results ?? []).get(lineId) ?? 'unknown'
+async function checkStateOfLine(env: AdminEnv, lineId: string, titleName?: string, titleId?: string): Promise<'clean' | 'dirty' | 'unknown'> {
+  const rows = await db(env).prepare('SELECT line_id, title_id, title_name, checkpoint, result, checked_at FROM line_cleanliness_checks WHERE line_id = ? ORDER BY checked_at DESC, id DESC LIMIT 200').bind(lineId).all<LineCheckRow>().catch(() => ({ results: [] as LineCheckRow[] }))
+  const summary = summarizeChecks(rows.results ?? [])
+  const titleKey = cleanScopeTitleKey(titleName || titleId || '')
+  const scope = titleKey ? `${titleKey}::${lineId}` : lineId
+  if (summary.has(scope)) return summary.get(scope) ?? 'unknown'
+  return titleKey ? 'unknown' : summary.get(lineId) ?? 'unknown'
 }
 
 async function syncTitleLineCleanliness(env: AdminEnv, lineId: string, titleId: string, sourceId: string, state: 'clean' | 'dirty' | 'unknown'): Promise<void> {
@@ -291,12 +320,13 @@ async function recordLineCheck(env: AdminEnv, body: Record<string, unknown>, act
   const timeSec = Number.isFinite(timeRaw) && timeRaw >= 0 && timeRaw <= 86400 ? Math.round(timeRaw) : null
   const database = db(env)
   const titleId = await resolveTitleIdForCheck(env, titleIdRaw, titleName)
-  const beforeState = await checkStateOfLine(env, lineId)
+  const beforeState = await checkStateOfLine(env, lineId, titleName, titleIdRaw)
   const insert = await database.prepare(
     'INSERT INTO line_cleanliness_checks (title_id, title_name, line_id, source_id, source_name, checkpoint, result, time_sec, note, checked_by, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).bind(titleId, titleName || null, lineId, sourceId, sourceName || null, checkpoint, result, timeSec, note || null, actor.slice(0, 80) || 'manual', Date.now()).run()
-  const afterState = await checkStateOfLine(env, lineId)
-  await syncTitleLineCleanliness(env, lineId, titleId, sourceId, afterState)
+  const afterState = await checkStateOfLine(env, lineId, titleName, titleId)
+  // 只把 clean 同步到 title_lines 供后台统计；dirty 留在按片名归并的抽检表里，避免污染同线路其他影片。
+  if (afterState === 'clean') await syncTitleLineCleanliness(env, lineId, titleId, sourceId, afterState)
   await recomputeCleanLineCounts(env)
   await writeAudit(env, actor, 'line_check_record', 'line', lineId, { state: beforeState, title_id: titleId }, { state: afterState, checkpoint, result, time_sec: timeSec, note }, note)
   const id = Number((insert.meta as { last_row_id?: number } | undefined)?.last_row_id ?? 0)
