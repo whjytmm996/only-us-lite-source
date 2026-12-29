@@ -260,3 +260,8 @@ Don't：
 - 状态：卡片 hover/focus-visible/pressed；搜索按钮 loading(`aria-busy`+disabled)/disabled；按钮/chipts active 按压；空态真文案（高分/筛选/搜索/加载失败）；骨架屏 reduced-motion 静止。
 - 动效：状态切换 150–300ms，缓动 `cubic-bezier(.22,1,.36,1)`；`--dur-fast 150ms / --dur-base 220ms / --dur-hover 240ms / --dur-move 280ms / --dur-reveal 280ms`；移除 Ken Burns、封面扫光、空态轨道循环；保留加载 spinner/shimmer、状态呼吸、Hero 轮播进度条（状态指示）；reduced-motion 双通道全局兜底。
 - 检查：`npm run check:design` PASS（token 213 / legacy 73 / 裸色值 0 / 间距刻度外 0 / 圆角字面量 0）；`home-motion-audit` 56 项、`ux-state-audit` 57 项。
+
+## 1.9.13 交互补记（2026-12-29）
+
+- Hero 背景图失败时用海报模糊层 `.hero-bg-fallback` + 低饱和渐变兜底，主图 `onError` 隐藏，不再出现首屏纯黑。
+- 房间全失败态只保留一层错误卡（`.room-failure-veil`），逐条列出自动尝试过的线路与原因；与顶部 toast、右栏当前片源统一读取 `playingSourceName`。

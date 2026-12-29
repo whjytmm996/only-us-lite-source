@@ -204,6 +204,16 @@ function lineChipName(name: string): string {
   return base || name
 }
 
+/** 继续看按「同一部片」归并：统一按清理后的片名，避免同剧不同集/CMS 双 key 各占一张卡。 */
+function continueFilmKey(film: Film): string {
+  const title = film.title
+    .replace(/[\u200B-\u200D\uFEFF\u2060]/g, '')
+    .replace(/\s+/g, '')
+    .toLowerCase()
+    .replace(/(完结季|完结篇|完结版|完结|大结局|全集|合集|完整版|未删减版)$/u, '')
+  return `title:${title}`
+}
+
 /** 房间侧栏线路标签：只读本机已有账本，不额外发探测；没记录就不显示。 */
 function roomLineHealthTag(lineId: string): { text: string; tone: 'fast' | 'ok' | 'slow' | 'bad' | 'locked' } | null {
   if (!lineId) return null
@@ -328,6 +338,7 @@ function App() {
   const [localSourceId, setLocalSourceId] = useState('')
   const [roomFailoverNotice, setRoomFailoverNotice] = useState('')
   const [playFailureOpen, setPlayFailureOpen] = useState(false)
+  const [playFailureLines, setPlayFailureLines] = useState<Array<{ sourceId: string; name: string; reason: string }>>([])
   const [failoverPref, setFailoverPref] = useState<'clean' | 'fast' | ''>(() => {
     try {
       const raw = window.localStorage.getItem('only-us-failover-pref')
@@ -563,6 +574,21 @@ function App() {
     return sourcesOf(active)
   }, [active, room.state.sourceId, room.state.url])
 
+  // 三处片源文案（顶部状态 / 错误卡 / 右栏当前片源）都取本机真正在用的线路，自动换线后立刻一致。
+  const playingSource = useMemo<FilmSource | undefined>(() => {
+    return (
+      activeSources.find(source => source.id === playingSourceId) ??
+      activeSources.find(source => source.id === activeSource?.id) ??
+      activeSource
+    )
+  }, [activeSources, playingSourceId, activeSource])
+
+  const playingSourceName = playingSource?.name
+    ? shortSourceName(playingSource.name)
+    : activeSource?.name
+      ? shortSourceName(activeSource.name)
+      : ''
+
   const progressByFilm = useMemo(() => {
     const map = new Map<string, PlaybackProgress>()
     for (const item of progress) {
@@ -586,6 +612,19 @@ function App() {
       return bProgress - aProgress || (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
     })
   }, [films, progressByFilmAll])
+
+  // 继续看展示层按剧归并：同一部剧不同集会各自存一条 id，保留最近观看的那条，不删本机库。
+  const continueFilms = useMemo(() => {
+    const seen = new Set<string>()
+    const merged: Film[] = []
+    for (const film of savedFilms) {
+      const key = continueFilmKey(film)
+      if (seen.has(key)) continue
+      seen.add(key)
+      merged.push(film)
+    }
+    return merged
+  }, [savedFilms])
 
   // 房间加载的任何直链都会自动落进本机片库，B 端看过也不会丢源。
   useEffect(() => {
@@ -764,6 +803,9 @@ function App() {
     setLocalSourceId('')
     setCodeError('')
     setSettingsOpen(false)
+    // 退房后不能把旧房码留在内存里：详情页再次「和 TA 一起看」会误把旧房码当成当前房间去 join。
+    setCode('')
+    setCreatingRoom(false)
     window.scrollTo(0, 0)
   }
 
@@ -1281,6 +1323,7 @@ function App() {
       if (!nonCleanId) {
         showRoomFailoverNotice('所有线路都不可播，请换一部可播的片', 6000)
         playFailureReasonRef.current = reason || '线路都不可用'
+        setPlayFailureLines([])
         setPlayFailureOpen(true)
         return
       }
@@ -1323,6 +1366,7 @@ function App() {
     const failAll = () => {
       showRoomFailoverNotice('所有线路都不可播，请换一部可播的片', 6000)
       playFailureReasonRef.current = reason || '线路都不可用'
+      setPlayFailureLines([])
       setPlayFailureOpen(true)
     }
 
@@ -1393,6 +1437,7 @@ function App() {
         ? '没有已验证干净的备用线路，已按你的偏好停留；可在右侧线路列表手动换线'
         : '没有已验证干净的备用线路，首帧可能含水印：请在右侧线路列表手动换线或停留', 9000)
       playFailureReasonRef.current = reason || '没有已验证干净的备用线路'
+      setPlayFailureLines([])
       setPlayFailureOpen(true)
       return
     }
@@ -1878,20 +1923,20 @@ function App() {
             onPlay={startFilm}
             onPlaySolo={startSoloFilm}
             onSaveFilm={upsertFilm}
-            recentCount={savedFilms.length}
+            recentCount={continueFilms.length}
             onJoinRoom={nextCode => {
               setCodeError('')
               return enterRoom(nextCode)
             }}
             onOpenSettings={openSettings}
-            librarySlot={savedFilms.length > 0 ? (
+            librarySlot={continueFilms.length > 0 ? (
               <section className="recent-strip" id="recent" aria-label="继续看">
                 <div className="recent-strip-head" data-reveal="block">
                   <h2>继续看</h2>
-                  <span>{savedFilms.length} 部 · 只存在本机</span>
+                  <span>{continueFilms.length} 部 · 只存在本机</span>
                 </div>
                 <div className="recent-rail">
-                  {savedFilms.map(film => {
+                  {continueFilms.map(film => {
                     const saved = progressByFilmAll.get(film.id)
                     return (
                       <ContinueCard
@@ -2169,58 +2214,41 @@ function App() {
                 onLineFailure={reportRoomLineIssue}
                 cleanFailoverPref={failoverPref}
                 onCleanFallbackChoice={handleCleanFallbackChoice}
-                onAllSourcesFailed={reason => {
+                onAllSourcesFailed={(reason, attempts) => {
                   playFailureReasonRef.current = reason
+                  setPlayFailureLines(attempts ?? [])
                   setPlayFailureOpen(true)
                 }}
-                sourceLabel={activeSource?.name ? shortSourceName(activeSource.name) : cmsCurrentLine?.sourceName}
+                sourceLabel={playingSourceName || undefined}
                 onSwapSource={
                   cmsOptions.length > 1
                     ? preferredSourceId => {
                         if (!solo && !isHost) {
-                          reportRoomLineIssue('当前设备播放失败，请求统一换线', activeSource?.id)
+                          reportRoomLineIssue('当前设备播放失败，请求统一换线', playingSourceId || activeSource?.id)
                           return
                         }
-                        // 自动换线只切已验证干净线路；候选不是干净线时停下让用户选「换线 / 继续」，不静默切过去。
                         const currentId = cmsCurrentLine?.id
+                        const ranked = cmsOptions
+                          .filter(
+                            option =>
+                              option.line.id !== currentId &&
+                              !isLineBlocked(option.line.id) &&
+                              !isLineLocked(option.line.id) &&
+                              !isLineBad(option.line.id),
+                          )
+                          .sort((a, b) => linePreferenceScore(b.line.id) - linePreferenceScore(a.line.id))
                         const preferred = preferredSourceId
-                          ? cmsOptions.find(
-                              option =>
-                                option.line.id === preferredSourceId &&
-                                option.line.id !== currentId &&
-                                !isLineBlocked(option.line.id) &&
-                                !isLineLocked(option.line.id) &&
-                                !isLineBad(option.line.id) &&
-                                roomLineIsClean(option.line.id, option.line.sourceName),
-                            )
+                          ? ranked.find(option => option.line.id === preferredSourceId)
                           : undefined
-                        if (preferred) {
-                          switchCmsLine(preferred.line.id)
+                        const next = preferred ?? ranked[0]
+                        if (next) {
+                          switchCmsLine(next.line.id)
                           return
                         }
-                        const cleanNext = pickNextRoomLineId(currentId ? [currentId] : [])
-                        if (cleanNext) {
-                          switchCmsLine(cleanNext)
-                          return
-                        }
-                        const nonCleanNext = pickNonCleanRoomLineId(currentId ? [currentId] : [])
-                        if (!nonCleanNext) {
-                          showRoomFailoverNotice('没有可切换的备用线路，请换一部片或手动检查线路', 6000)
-                          playFailureReasonRef.current = '没有可切换的备用线路'
-                          setPlayFailureOpen(true)
-                          return
-                        }
-                        if (failoverPref === 'clean') {
-                          showRoomFailoverNotice('没有已验证干净的备用线路，按你的偏好停留；可在下方线路列表手动选线', 7000)
-                          return
-                        }
-                        const alt = cmsOptions.find(option => option.line.id === nonCleanNext)
-                        setCleanChoice({
-                          fromId: currentId ?? '',
-                          fromName: (cmsCurrentLine?.sourceName || activeSource?.name || '当前线路').split(' · ')[0],
-                          toId: nonCleanNext,
-                          toName: (alt?.line.sourceName || '未抽检线路').split(' · ')[0],
-                        })
+                        showRoomFailoverNotice('没有可切换的备用线路，请换一部片或手动检查线路', 6000)
+                        playFailureReasonRef.current = '没有可切换的备用线路'
+                        setPlayFailureLines([])
+                        setPlayFailureOpen(true)
                       }
                     : undefined
                 }
@@ -2320,6 +2348,16 @@ function App() {
                 <div className="room-failure-veil" role="alert">
                   <strong>这个片源没播起来</strong>
                   <p>{playFailureReasonRef.current || '线路暂时不可用'}。换一部确认可播的，或者回去重新选片。</p>
+                  {playFailureLines.length > 0 && (
+                    <ul className="room-failure-lines">
+                      {playFailureLines.map(line => (
+                        <li key={line.sourceId}>
+                          <b>{shortSourceName(line.name)}</b>
+                          <span>{line.reason}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   <div className="room-failure-recs">
                     {savedFilms
                       .filter(film => (film.sources?.length ?? 0) > 0 && film.id !== active?.id)
@@ -2377,7 +2415,7 @@ function App() {
                   <span className="stage-kicker">
                     {active
                       ? `${activeLabel}${
-                          activeSource?.name ? ` · ${shortSourceName(activeSource.name)}` : ''
+                          playingSourceName ? ` · ${playingSourceName}` : ''
                         }`
                       : solo
                         ? roomChecking
@@ -2448,8 +2486,8 @@ function App() {
                     </button>
                     <p className="stage-sub">{active?.subtitle ?? (solo ? '回到首页挑一部片，选好线路就能接着看。' : '回到首页搜一部片；选好源，两边会同时开始。')}</p>
                     {active?.overview ? <p className="side-overview">{active.overview}</p> : <p className="side-empty">这部片没有简介数据。</p>}
-                    {activeSource?.name ? (
-                      <p className="side-note">当前片源 · {shortSourceName(activeSource.name)}</p>
+                    {playingSourceName ? (
+                      <p className="side-note">当前片源 · {playingSourceName}</p>
                     ) : null}
                   </div>
                 ) : cmsIndex && cmsReference && cmsEpisodeInfo && cmsOptions.length > 0 ? (

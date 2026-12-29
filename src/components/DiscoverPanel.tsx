@@ -547,19 +547,40 @@ function HeroCarousel({
     >
       {(() => {
         const image = current.backdrop ?? current.poster
+        const fallbackImage = current.poster ?? current.backdrop
+        const fallbackSize = current.provider === 'cms' ? 'original' : 'w1280'
+        const fallbackUrl = fallbackImage ? posterSrc(fallbackImage, fallbackSize) : ''
         return (
-          <img
-            key={current.id}
-            className={`hero-bg is-active${current.provider === 'cms' && !current.backdrop ? ' is-cms' : ''}`}
-            src={posterSrc(image, current.provider === 'cms' ? 'original' : 'w1280')}
-            srcSet={current.provider === 'cms' ? undefined : `${posterSrc(image, 'w780')} 780w, ${posterSrc(image, 'w1280')} 1280w`}
-            sizes="100vw"
-            alt=""
-            aria-hidden="true"
-            loading="eager"
-            fetchPriority="high"
-            decoding="async"
-          />
+          <>
+            {/* 背景图失败时不能露纯黑：先用海报模糊铺底，背景加载成功后再由 img 覆盖。 */}
+            <div
+              key={`fallback-${current.id}`}
+              className="hero-bg-fallback"
+              aria-hidden="true"
+              style={{
+                backgroundColor: 'var(--bg-2)',
+                backgroundImage: `radial-gradient(circle at 72% 36%, color-mix(in srgb, var(--accent-violet) 26%, transparent), transparent 62%)${
+                  fallbackUrl ? `, url("${fallbackUrl}")` : ''
+                }`,
+              }}
+            />
+            <img
+              key={current.id}
+              className={`hero-bg is-active${current.provider === 'cms' && !current.backdrop ? ' is-cms' : ''}`}
+              src={posterSrc(image, current.provider === 'cms' ? 'original' : 'w1280')}
+              srcSet={current.provider === 'cms' ? undefined : `${posterSrc(image, 'w780')} 780w, ${posterSrc(image, 'w1280')} 1280w`}
+              sizes="100vw"
+              alt=""
+              aria-hidden="true"
+              loading="eager"
+              fetchPriority="high"
+              decoding="async"
+              onError={event => {
+                event.currentTarget.style.opacity = '0'
+                event.currentTarget.style.visibility = 'hidden'
+              }}
+            />
+          </>
         )
       })()}
       {pendingIndex !== null && <div className="hero-swap-skeleton" aria-hidden="true" />}
@@ -1915,8 +1936,10 @@ function homeSeasonNumber(raw: string): string {
 
 function homeTitleKey(name: string): string {
   return name
+    .replace(/[\u200B-\u200D\uFEFF\u2060]/g, '')
     .toLowerCase()
     .replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）[\]【】_/|]+/g, '')
+    .replace(/(?:完结季|完结篇|完结版|完结|大结局|全集|合集|完整版|未删减版)$/u, '')
     .replace(/第([一二三四五六七八九十两]+|\d+)季$/u, (_, raw: string) => homeSeasonNumber(raw))
     .replace(/^(.{2,}?)(?:国语|粤语|普通话|原声版?)$/u, '$1')
     .replace(/^(.{2,}?)(?:19|20)\d{2}$/u, '$1')
@@ -1951,7 +1974,11 @@ function homeIdentityKeys(film: Pick<CmsBrowseFilm, 'name' | 'sourceTitle' | 'ye
   for (const raw of [film.name, film.sourceTitle]) {
     if (!raw) continue
     const title = homeTitleKey(raw)
-    if (title) keys.push(`title:${title}|${year}`)
+    if (title) {
+      // 首页展示层按归一化片名兜底去重：同名不同年（如 1997 电影 / 2012 剧版）也不并排重复占位。
+      keys.push(`title:${title}`)
+      keys.push(`title:${title}|${year}`)
+    }
   }
   return keys
 }
@@ -2127,6 +2154,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   const [homeCmsError, setHomeCmsError] = useState('')
   const [homeCmsReloadKey, setHomeCmsReloadKey] = useState(0)
   const [unknownExpanded, setUnknownExpanded] = useState(false)
+  const [topRatedExpanded, setTopRatedExpanded] = useState(false)
   const initialHomeFilters = useMemo(() => readHomeFilters(), [])
   const [activeGenre, setActiveGenre] = useState(() => (initialHomeFilters.genre === '全部' ? '全部' : initialHomeFilters.genre))
   const [activeCategory, setActiveCategory] = useState<HomeCategory>(() => initialHomeFilters.category)
@@ -2475,6 +2503,11 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     let cancelled = false
     const controller = new AbortController()
     const hasInitialCache = Boolean(cachedCmsHome)
+    // 当日快照已在本机：直接展示缓存的三轨，不再重拉 /cms/home + /cms/recognize 覆盖池子。
+    if (cachedCmsHome && homeCmsReloadKey === 0) {
+      setHomeCmsLoading(false)
+      return
+    }
     const load = async () => {
       try {
         // 发布冷启动/瞬时 5xx 时自动再试一次，期间保持骨架，不把一次抖动直接甩成错误态。
@@ -2678,6 +2711,8 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   }, [isAllGenre, useCmsHome, homeCmsCatalog, topRatedWithSources, topRatedFallback, trendingWithSources, isNarrow])
   const unknownPreview = isNarrow ? 6 : 12
   const visibleUnknownRail = unknownExpanded ? homeCmsUnknownCatalog : homeCmsUnknownCatalog.slice(0, unknownPreview)
+  const topRatedPreview = isNarrow ? 6 : 12
+  const visibleTopRatedRail = topRatedExpanded ? topRatedRail : topRatedRail.slice(0, topRatedPreview)
   // 本地热门目录零延迟先出，远程结果由下方 effect 150ms 后补充。
   const localSuggestions = useMemo(() => {
     const keyword = query.trim().toLowerCase()
@@ -3992,6 +4027,16 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
                 </div>
                 <div className="rail-actions">
                   <span className="rail-count">{topRatedRail.length} 部</span>
+                  {useCmsHome && topRatedRail.length > topRatedPreview && (
+                    <button
+                      className="rail-more"
+                      type="button"
+                      aria-expanded={topRatedExpanded}
+                      onClick={() => setTopRatedExpanded(value => !value)}
+                    >
+                      {topRatedExpanded ? '收起' : '展开全部'}
+                    </button>
+                  )}
                   {!useCmsHome && (
                     <RailNav
                       show={topRatedRailCarousel.showNav}
@@ -4008,7 +4053,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
               {useCmsHome ? (
                 topRatedRail.length > 0 ? (
                   <div className="catalog-grid rail-grid home-cms-grid home-high-grid" role="list" aria-label="高分推荐影片">
-                    {topRatedRail.map((item, index) => (
+                    {visibleTopRatedRail.map((item, index) => (
                       <CatalogResultCard
                         key={item.id}
                         item={item}

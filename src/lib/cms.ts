@@ -211,20 +211,24 @@ export async function browseCms(query: string, signal?: AbortSignal): Promise<Cm
   return requestCms<CmsBrowseResponse>(new URLSearchParams({ wd, compact: '1' }), signal)
 }
 
-/** 首页可播片单缓存：服务端已缓存 10 分钟，前端只缓存完成 TMDB/豆瓣识别后的最终结果。 */
-const HOME_CACHE_KEY = 'only-us-cms-home-v8'
-const HOME_CACHE_TTL = 10 * 60 * 1000
-let homeMemoryCache: { at: number; value: CmsHomeResponse } | null = null
+/** 首页可播片单缓存：按上海自然日固定一份快照，刷新不重拉、不覆盖当天已识别的片单。 */
+const HOME_CACHE_KEY = 'only-us-cms-home-v9'
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
+function shanghaiDayKey(now = Date.now()): string {
+  return new Date(now + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10)
+}
+let homeMemoryCache: { day: string; value: CmsHomeResponse } | null = null
 
 export function readCachedCmsHome(): CmsHomeResponse | null {
-  if (homeMemoryCache && Date.now() - homeMemoryCache.at < HOME_CACHE_TTL) return homeMemoryCache.value
+  const today = shanghaiDayKey()
+  if (homeMemoryCache && homeMemoryCache.day === today) return homeMemoryCache.value
   try {
     const raw = window.localStorage.getItem(HOME_CACHE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as { at?: number; value?: CmsHomeResponse }
     if (!parsed?.at || !parsed.value || !Array.isArray(parsed.value.films) || typeof parsed.value.recognizedAt !== 'number') return null
-    if (Date.now() - parsed.at > HOME_CACHE_TTL) return null
-    homeMemoryCache = { at: parsed.at, value: parsed.value }
+    if (shanghaiDayKey(parsed.at) !== today) return null
+    homeMemoryCache = { day: today, value: parsed.value }
     return parsed.value
   } catch {
     return null
@@ -232,9 +236,10 @@ export function readCachedCmsHome(): CmsHomeResponse | null {
 }
 
 export function writeCachedCmsHome(value: CmsHomeResponse): void {
-  homeMemoryCache = { at: Date.now(), value }
+  const at = Date.now()
+  homeMemoryCache = { day: shanghaiDayKey(at), value }
   try {
-    window.localStorage.setItem(HOME_CACHE_KEY, JSON.stringify({ at: Date.now(), value }))
+    window.localStorage.setItem(HOME_CACHE_KEY, JSON.stringify({ at, value }))
   } catch {
     // 隐私模式/配额满：只留内存缓存
   }
