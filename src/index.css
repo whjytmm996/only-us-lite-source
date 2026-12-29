@@ -19136,11 +19136,24 @@ body:has(.catalog-modal) .first-hint {
 .search-cms-extra{margin:14px 0 6px}
 
 .cms-episode-field{display:flex;flex-direction:column;gap:8px}
+.cms-episode-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.cms-episode-latest{flex-shrink:0;font-size:var(--text-xs);opacity:.92}
 .cms-episode-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px;max-height:168px;overflow:auto;padding:2px}
 .cms-episode-btn{appearance:none;border:1px solid var(--line,rgba(127,127,127,.28));background:transparent;color:inherit;border-radius:var(--radius-sm,6px);padding:7px 6px;font-size:var(--text-caption);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cms-episode-btn.is-active{font-weight:700;border-color:currentColor}
 .cms-episode-extra{margin-top:4px}
 .cms-episode-extra summary{cursor:pointer;font-size:var(--text-caption);opacity:.8}
+
+
+.line-gate-backdrop{width:min(440px,calc(100vw - 32px));max-width:none;margin:auto;padding:0;border:0;border-radius:var(--radius-lg);background:transparent;color:var(--ink-1);overflow:visible}
+.line-gate-backdrop::backdrop{background:color-mix(in srgb,var(--bg-0) 82%,transparent)}
+.line-gate-card{display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:20px;border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--surface-1);box-shadow:0 24px 64px color-mix(in srgb,var(--bg-0) 70%,transparent)}
+.line-gate-title{font-size:var(--text-lg);line-height:1.35}
+.line-gate-desc{margin:0;color:var(--ink-2);font-size:var(--text-sm);line-height:1.65}
+.line-gate-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-top:4px}
+.line-gate-actions button{appearance:none;min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:var(--radius-pill);background:transparent;color:var(--ink-1);font:inherit;font-size:var(--text-sm);cursor:pointer}
+.line-gate-actions button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.line-gate-confirm{border-color:transparent;background:var(--accent);font-weight:650}
 
 .recent-searches{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:10px 0 6px;font-size:var(--text-caption);opacity:.9}
 .recent-search-chip,.recent-search-clear{appearance:none;border:1px solid var(--line,rgba(127,127,127,.28));background:transparent;color:inherit;border-radius:var(--radius-pill);padding:4px 10px;font:inherit;cursor:pointer}

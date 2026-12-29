@@ -443,6 +443,16 @@ async function runCmsEntry(label) {
     JSON.stringify(cmsLayout),
   )
   await page.locator('.cms-play-go.is-solo').first().click({ force: true, timeout: 5000 })
+  // 1.9.3：采集站未抽检线路开播前会弹确认；单人入口同样要显式点「继续播放」。
+  for (let i = 0; i < 30; i++) {
+    const confirm = page.locator('.line-gate-confirm').first()
+    if (await confirm.isVisible().catch(() => false)) {
+      await confirm.click().catch(() => {})
+      break
+    }
+    if (await page.locator('.room-page').isVisible().catch(() => false)) break
+    await sleep(100)
+  }
   await page.waitForSelector('.room-page', { timeout: 10000 })
   await page.waitForSelector('.player-shell:not(.is-empty)', { timeout: 15000 })
   await sleep(1200)

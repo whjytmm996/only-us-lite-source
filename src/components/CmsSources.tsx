@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Film, PlaybackSource } from '../lib/library'
-import { buildCmsPlayable, searchCms, type CmsFilm, type CmsLine, type CmsSearchResponse } from '../lib/cms'
+import { buildCmsPlayable, cmsFilmId, searchCms, type CmsFilm, type CmsLine, type CmsSearchResponse } from '../lib/cms'
+import type { PlaybackProgress } from '../lib/db'
 import {
   episodeProbeTarget,
   isLineBad,
@@ -33,6 +34,8 @@ type Props = {
   title: string
   /** TMDB 年份，用来在同名条目里挑最接近的那一部。 */
   year?: number
+  /** 本机观看进度：多集剧默认续看最近一集，没有进度才从第 1 集开始。 */
+  progress?: PlaybackProgress[]
   onPlay: (film: Film, source?: PlaybackSource) => void
   /** 详情页「自己先看」：直通单人播放，不创建双人邀请流程。 */
   onPlaySolo?: (film: Film, source?: PlaybackSource) => void
@@ -102,7 +105,7 @@ function qualityLabel(remarks: string): string {
 }
 
 /** 详情页里自动加载的在线播放源：进来就查，选好集数点一下就能看。 */
-export function CmsSources({ title, year, onPlay, onPlaySolo, onSaveFilm, onCatalogState, goButtonRef, goSoloButtonRef }: Props) {
+export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFilm, onCatalogState, goButtonRef, goSoloButtonRef }: Props) {
   const cacheKey = cmsCacheKey(title, year)
   const [loading, setLoading] = useState(!getCachedCmsSearch(cacheKey))
   const [error, setError] = useState('')
@@ -114,7 +117,7 @@ export function CmsSources({ title, year, onPlay, onPlaySolo, onSaveFilm, onCata
   const [expandedEntriesFor, setExpandedEntriesFor] = useState<string | null>(null)
   const showAllEntries = expandedEntriesFor === title
   const [lineId, setLineId] = useState('')
-  // null = 没手选过：自动落到最新正片；手选后保留，换片/换线清空重算。
+  // null = 没手选过：优先续看进度，否则第 1 集；手选（含「看最新集」）后保留，换片/换线清空重算。
   const [episodeChoice, setEpisodeChoice] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
@@ -265,7 +268,7 @@ export function CmsSources({ title, year, onPlay, onPlaySolo, onSaveFilm, onCata
     recommendedLine ??
     orderedLines[0]
   const episodes = line?.episodes ?? []
-  // 集序治理：按集号数值排序，预告/花絮/解说等衍生不进正片网格，默认选最新正片。
+  // 集序治理：按集号数值排序，预告/花絮/解说等衍生不进正片网格；默认续看，否则第 1 集。
   const derivedWord = /(预告|花絮|特辑|彩蛋|解说|片段|幕后|抢先看)/
   const episodeNumber = (name: string, fallback: number) => {
     const nums = name.match(/\d+/g)
@@ -283,12 +286,50 @@ export function CmsSources({ title, year, onPlay, onPlaySolo, onSaveFilm, onCata
     .map(item => item.index)
   const mainEpisodeIndices = sortedEpisodeIndices.filter(index => !derivedWord.test(episodes[index]?.name ?? ''))
   const extraEpisodeIndices = sortedEpisodeIndices.filter(index => derivedWord.test(episodes[index]?.name ?? ''))
-  const defaultEpisodeIndex =
-    mainEpisodeIndices.length > 0 ? mainEpisodeIndices[mainEpisodeIndices.length - 1] : (sortedEpisodeIndices[0] ?? 0)
+  const firstEpisodeIndex = mainEpisodeIndices[0] ?? sortedEpisodeIndices[0] ?? 0
+  const latestEpisodeIndex = mainEpisodeIndices[mainEpisodeIndices.length - 1] ?? firstEpisodeIndex
+  let resumeEpisode: { index: number; time: number; updatedAt: number } | null = null
+  if (film && progress?.length) {
+    const latestByFilm = new Map<string, PlaybackProgress>()
+    for (const item of progress) {
+      if (item.completed || !(item.duration > 0) || item.time < 3 || item.time >= item.duration - 5) continue
+      const prev = latestByFilm.get(item.filmId)
+      if (!prev || (Number(item.updatedAt) || 0) > (Number(prev.updatedAt) || 0)) latestByFilm.set(item.filmId, item)
+    }
+    for (const index of mainEpisodeIndices) {
+      const episode = episodes[index]
+      if (!episode) continue
+      const hit = latestByFilm.get(cmsFilmId(film.key, episode.name))
+      if (!hit) continue
+      const stamp = Number(hit.updatedAt) || 0
+      if (!resumeEpisode || stamp > resumeEpisode.updatedAt) {
+        resumeEpisode = { index, time: hit.time, updatedAt: stamp }
+      }
+    }
+  }
+  const defaultEpisodeIndex = resumeEpisode?.index ?? firstEpisodeIndex
   const safeIndex =
     episodeChoice !== null && episodes[episodeChoice]
       ? episodeChoice
       : Math.min(defaultEpisodeIndex, Math.max(0, episodes.length - 1))
+  const autoResume = episodeChoice === null && Boolean(resumeEpisode) && safeIndex === resumeEpisode?.index
+  const episodeGridRef = useRef<HTMLDivElement>(null)
+  const revealEpisodeRef = useRef<number | null>(null)
+  const chooseEpisode = (index: number) => {
+    setEpisodeChoice(index)
+    revealEpisodeRef.current = index
+  }
+  useEffect(() => {
+    const reveal = revealEpisodeRef.current
+    if (reveal === null || reveal !== safeIndex) return
+    const grid = episodeGridRef.current
+    if (!grid) return
+    revealEpisodeRef.current = null
+    const frame = window.requestAnimationFrame(() => {
+      grid.querySelector<HTMLElement>(`[data-episode-index="${reveal}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [safeIndex, line?.id])
   const selectedProxyNeeded = Boolean(speeds[line?.id ?? '']?.ok && speeds[line?.id ?? '']?.path === 'proxy')
   const playable = useMemo(
     () => (film && line ? buildCmsPlayable(film, line.id, safeIndex, { preferProxy: selectedProxyNeeded }) : null),
@@ -671,6 +712,7 @@ export function CmsSources({ title, year, onPlay, onPlaySolo, onSaveFilm, onCata
                               type="button"
                               role="radio"
                               aria-checked={active}
+                              data-line-id={item.id}
                               className={`cms-line-chip${active ? ' is-active' : ''}${speed?.ok && speed.ms < 350 ? ' is-fast' : ''}${bad ? ' is-bad' : ''}${locked ? ' is-locked' : ''}${marked ? ' is-watermarked' : ''}${mirror ? ' is-mirror' : ''}`}
                               onClick={() => pickLine(item.id)}
                             >
@@ -794,8 +836,21 @@ export function CmsSources({ title, year, onPlay, onPlaySolo, onSaveFilm, onCata
             </div>
             {episodes.length > 1 && (
               <div className="cms-field cms-episode-field">
-                <span>选集 · 当前第 {safeIndex + 1} 集</span>
-                <div className="cms-episode-grid" role="listbox" aria-label="选择集数">
+                <div className="cms-episode-head">
+                  <span>
+                    选集 · 当前第 {safeIndex + 1} 集{autoResume ? ' · 续看' : ''}
+                  </span>
+                  {latestEpisodeIndex !== safeIndex && (
+                    <button
+                      type="button"
+                      className="set-link-btn cms-episode-latest"
+                      onClick={() => chooseEpisode(latestEpisodeIndex)}
+                    >
+                      看最新集（第 {latestEpisodeIndex + 1} 集）
+                    </button>
+                  )}
+                </div>
+                <div className="cms-episode-grid" role="listbox" aria-label="选择集数" ref={episodeGridRef}>
                   {mainEpisodeIndices.map(index => {
                     const episode = episodes[index]
                     const active = index === safeIndex
@@ -805,8 +860,9 @@ export function CmsSources({ title, year, onPlay, onPlaySolo, onSaveFilm, onCata
                         type="button"
                         role="option"
                         aria-selected={active}
+                        data-episode-index={index}
                         className={`cms-episode-btn${active ? ' is-active' : ''}`}
-                        onClick={() => setEpisodeChoice(index)}
+                        onClick={() => chooseEpisode(index)}
                       >
                         {episode.name}
                       </button>
@@ -823,8 +879,9 @@ export function CmsSources({ title, year, onPlay, onPlaySolo, onSaveFilm, onCata
                           <button
                             key={`${index}-${episode.url}`}
                             type="button"
+                            data-episode-index={index}
                             className={`cms-episode-btn${index === safeIndex ? ' is-active' : ''}`}
-                            onClick={() => setEpisodeChoice(index)}
+                            onClick={() => chooseEpisode(index)}
                           >
                             {episode.name}
                           </button>

@@ -210,6 +210,17 @@ async function enterRoom(page) {
   ctaText = (await cta.innerText().catch(() => '')).trim()
   entered = await cta.isEnabled().catch(() => false)
   await cta.click().catch(() => {})
+  // 1.9.3：未抽检 / 已标水印的线路在开播前会弹确认；门禁走「继续播放」完成真实开播链路。
+  for (let i = 0; i < 30; i++) {
+    const confirm = page.locator('.line-gate-confirm').first()
+    if (await confirm.isVisible().catch(() => false)) {
+      await confirm.click().catch(() => {})
+      break
+    }
+    const inRoom = await page.evaluate(() => location.search.includes('room=')).catch(() => false)
+    if (inRoom) break
+    await sleep(100)
+  }
   await sleep(3200)
   return { cards, firstCardMs, perf, ctaText, entered, chips, chosen }
 }
