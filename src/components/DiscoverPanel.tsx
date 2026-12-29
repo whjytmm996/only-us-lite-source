@@ -3840,7 +3840,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
       {(mode === 'idle' || searchEmpty) &&
         !homeCmsPending &&
         !(mode === 'idle' && homeCmsFailed) &&
-        (railItems.length > 0 || (isAllGenre && homeCmsUnknownCatalog.length > 0)) && (
+        (railItems.length > 0 || topRatedRail.length > 0 || (isAllGenre && homeCmsUnknownCatalog.length > 0)) && (
         <section className="home-rails" id="catalog-trending" aria-label={isAllGenre ? homeRailTitle : `${activeGenre}电影`}>
           {railItems.length > 0 && (
           <RevealRail className="home-rail">

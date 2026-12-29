@@ -139,14 +139,23 @@ async function enterRoom(page) {
   // 否则桌面只算「页面打开后到首卡」会凭空比手机快几秒。
   const t0 = Date.now()
   await open(page, BASE + '/')
-  let cards = 0
+  // 首帧口径：骨架或真实卡片先出现即算首帧目录（1.9.12 冷启动先出同版式骨架）。
+  let firstPaintMs = -1
   for (let i = 0; i < 40; i++) {
-    cards = await page.locator('.catalog-card').count().catch(() => 0)
+    const n = await page.locator('.catalog-card').count().catch(() => 0)
+    if (n > 0) { firstPaintMs = Date.now() - t0; break }
+    await sleep(250)
+  }
+  // 交互口径：进详情/选线必须等真实三轨卡片，不能把骨架占位当可点卡片。
+  const realCards = page.locator('.home-rails:not(.home-rails-skeleton) .catalog-card')
+  let cards = 0
+  for (let i = 0; i < 90; i++) {
+    cards = await realCards.count().catch(() => 0)
     if (cards > 0) break
     await sleep(250)
   }
-  const firstCardMs = cards > 0 ? Date.now() - t0 : -1
-  const perf = cards > 0 ? await readPerf(page) : null
+  const firstCardMs = firstPaintMs > 0 ? firstPaintMs : cards > 0 ? Date.now() - t0 : -1
+  const perf = firstPaintMs > 0 ? await readPerf(page) : null
 
   // 首页头几张常是未上映片（复仇者联盟5 / 沙丘3 之类），采集站没有同名条目，只能给「相近结果」，
   // 那些条目的线路多是弱源，20 秒都不出帧——老脚本还在里面死等，把房间与慢源用例全带崩。
@@ -160,7 +169,7 @@ async function enterRoom(page) {
   let entered = false
   let goodChip = ''
   for (let idx = 0; idx < Math.min(cards, 6); idx++) {
-    const card = page.locator('.catalog-card').nth(idx)
+    const card = realCards.nth(idx)
     const view = card.locator('button:has-text("查看")').first()
     for (let i = 0; i < 12; i++) { if (await view.isEnabled().catch(() => false)) break; await sleep(300) }
     if (!(await view.isEnabled().catch(() => false))) continue
@@ -192,7 +201,7 @@ async function enterRoom(page) {
     }
     await page.locator('.dt-back').first().click().catch(() => {})
     await sleep(700)
-    cards = await page.locator('.catalog-card').count().catch(() => cards)
+    cards = await realCards.count().catch(() => cards)
   }
 
   if (chosen < 0) return { cards, firstCardMs, perf, ctaText: '无同名条目卡', entered: false, chips: 0 }
@@ -326,7 +335,9 @@ try {
     if (n > 0) { firstCard = Date.now() - home0; break }
     await sleep(250)
   }
-  await sleep(5000) // 等分类/海报稳定
+  // 等真实三轨卡片（非骨架）再统计首屏海报，避免把占位卡当海报。
+  await M.waitForSelector('.home-rails:not(.home-rails-skeleton) .catalog-card', { timeout: 30000 }).catch(() => {})
+  await sleep(1500) // 等分类/海报稳定
   const mPerf = await readPerf(M)
   perfSummary.mobile = { ...(mPerf ?? {}), firstCardPollMs: firstCard }
   const home = await M.evaluate(() => {

@@ -88,6 +88,16 @@ async function attachRoutes(page, { cms = { query: '单人测试片', sources: [
     if (p === '/api/catalog/search') return ok({ provider: 'tmdb', query: '', page: 1, totalPages: 0, totalResults: 0, results: [] })
     if (p === '/api/catalog/film/990001') return ok(FILM)
     if (p === '/api/cms/search') return ok(cms)
+    // 1.9.12 起首页三轨只消费已核对 CMS 片单，不再回退旧 TMDB 分区；夹具给一条已识别测试片。
+    if (p === '/api/cms/home') {
+      return ok({
+        updatedAt: Date.now(), sources: [], verifiedFilms: [], fallbackFilms: [],
+        films: [{ key: 'solotest', name: '单人测试片', year: '2025', type: '电影', remarks: '正片', poster: '/icon-512.png', lineCount: 1, siteCount: 1, episodeCount: 1 }],
+      })
+    }
+    if (p === '/api/cms/recognize') {
+      return ok({ matches: { solotest: { source: 'tmdb', tmdbId: 990001, tmdbMediaType: 'movie', title: '单人测试片', year: 2025, voteAverage: 7.5, genres: ['剧情'], poster: '/icon-512.png' } }, pending: [] })
+    }
     if (p === '/api/douban/suggest') return ok({ items: [] })
     if (p === '/api/douban/subject') return ok(null)
     if (p === '/api/catalog/hot-searches') return ok({ items: [] })
@@ -213,7 +223,6 @@ async function run(label, viewport) {
   await attachRoutes(page)
   await page.goto(BASE + '/', { waitUntil: 'domcontentloaded', timeout: 30000 })
   await page.waitForSelector('.home-rails:not(.home-rails-skeleton) .catalog-card', { timeout: 45000 })
-  await page.waitForTimeout(700)
   const landing = await page.evaluate(() => ({
     forcedAsk: document.querySelectorAll('[role=dialog], .mode-ask, .entry-ask, .ask-modal').length,
     text: document.body.innerText.includes('选片源，一起看'),
