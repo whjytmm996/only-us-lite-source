@@ -83,6 +83,12 @@ node scripts/deploy-verified.mjs --verify-only
 - `home-motion` 3 项：`hero-actions-fit` 改为检查真实圆点包围盒与按钮无重叠 + 2px 几何容差；`nav-top-bar` / `nav-scroll-bar` 背景统一读取 `--bg-0` token，RGB ±2 容差；CSS 注释同步改为 `--bg-0`。
 - 死代码：删除 `functions/lib/home-curated.json`、`scripts/build-home-curated.mjs`、`scripts/enrich-home-curated.mjs` 及后台 `titles/seed` 回填入口；旧 18+ 契约测试移到 `scripts/audit/archive/`；`adultFilms` 标注 `@deprecated since 1.9.2`。
 
+## 1.9.5（2026-12-29）
+
+- 修复 1.9.4 线路干净度按 `line_id` 全局聚合导致的误判：`functions/lib/admin.ts` 改为 `cleanScopeTitleKey(title_name/title_id)::lineId` 归并三点抽检，dirty 同样按片名作用域；前端 `src/lib/line-cleanliness.ts` 的 `cleanLines/dirtyLines` 支持 `片名键::lineId`，旧 plain `lineId` 数据与 mock 继续兼容。
+- 默认起播（`defaultSource`）、详情推荐、房间自动换线/成员端换线、无广告换线（`Player` fallback）均传入影片名匹配该片已验证干净线路；`line-gate` 的 `ackKey` 加入 `filmId ?? titleName`，不跨片免提示。
+- 发布门禁合计保持 330 项（不新增/不删减检查项，原有 mock 仍使用 plain `lineId` 兼容口径）。
+
 ## 1.9.4（2026-12-29）
 
 - 生产门禁合计更新为 330 项：`prod-audit` 21 项（新增 `/build.json` 直接返回 JSON 且 version/commit/builtAt 可核对）、`ux-state-audit` 55 项（三轨口径、未收录过滤、展开保留高分、Hero 同帧单背景）、`p1-episode-line-gate` 19 项（选集分组/跳集、续播询问、默认线路干净与稳定）。

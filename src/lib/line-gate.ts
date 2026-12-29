@@ -30,17 +30,18 @@ function readAcks(): string[] {
  * - 未抽检 / 已标水印：需要先确认一次，不静默起播；
  * - 非采集站线路（手动直链、本机片源）：不拦。
  */
-export function cmsLinePlayRisk(source: Pick<PlaybackSource, 'id' | 'name'>): LinePlayRisk | null {
+export function cmsLinePlayRisk(source: Pick<PlaybackSource, 'id' | 'name'> & { filmId?: string }, titleName?: string): LinePlayRisk | null {
   const parsed = parseCmsSourceId(source.id)
   if (!parsed) return null
   const sourceName = source.name.split(' · ')[0]?.trim() || source.name
-  const cleanliness = lineCleanlinessOf(parsed.lineId, sourceName)
+  const cleanliness = lineCleanlinessOf(parsed.lineId, sourceName, titleName)
   if (cleanliness === 'clean') return null
   return {
     lineId: parsed.lineId,
     sourceName,
     cleanliness,
-    ackKey: `${parsed.lineId}::${cleanliness}`,
+    // 确认按「线路 + 影片」记，不跨片免提示：同一线路换一部片仍需重新确认。
+    ackKey: `${parsed.lineId}::${source.filmId ?? titleName ?? ''}::${cleanliness}`,
   }
 }
 

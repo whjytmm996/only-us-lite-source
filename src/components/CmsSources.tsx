@@ -196,8 +196,8 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       const dirtyB = watermarkedIds.has(b.id)
       if (dirtyA !== dirtyB) return dirtyA ? 1 : -1
       // 已验证·画面干净 > 未抽检；未知线即使快也不能排到已验证线前面。
-      const verifiedA = !dirtyA && lineCleanlinessOf(a.id, a.sourceName) === 'clean'
-      const verifiedB = !dirtyB && lineCleanlinessOf(b.id, b.sourceName) === 'clean'
+      const verifiedA = !dirtyA && lineCleanlinessOf(a.id, a.sourceName, film?.name) === 'clean'
+      const verifiedB = !dirtyB && lineCleanlinessOf(b.id, b.sourceName, film?.name) === 'clean'
       if (verifiedA !== verifiedB) return verifiedA ? -1 : 1
       const badA = isLineBad(a.id) || isLineLocked(a.id)
       const badB = isLineBad(b.id) || isLineLocked(b.id)
@@ -226,7 +226,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
           !watermarkedIds.has(item.id) &&
           !isLineLocked(item.id) &&
           !isLineBad(item.id) &&
-          lineCleanlinessOf(item.id, item.sourceName) === 'clean',
+          lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'clean',
       )
     : []
   const recommendedLine = verifiedCleanLines[0]
@@ -512,7 +512,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
         !watermarkedIds.has(item.id) &&
         !isLineLocked(item.id) &&
         !isLineBad(item.id) &&
-        lineCleanlinessOf(item.id, item.sourceName) === 'clean',
+        lineCleanlinessOf(item.id, item.sourceName, film.name) === 'clean',
     )
     if (next) {
       setLineId(next.id)
@@ -703,7 +703,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                         const episodeLabel = item.episodes.length > 1 ? `${item.episodes.length} 集` : ''
                         const marked = watermarkedIds.has(item.id)
                         const recommended = item.id === recommendedLineId && !marked
-                        const cleanState = lineCleanlinessOf(item.id, item.sourceName)
+                        const cleanState = lineCleanlinessOf(item.id, item.sourceName, film?.name)
                         const mirror = linesExpanded && index > 0
                         return (
                           <div className="cms-src-row" key={item.id}>
@@ -806,7 +806,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                   ) : line ? (
                     <span className="cms-line-recommend is-unknown">
                       暂无已验证干净推荐线 · 当前默认 {sourceGroupName(line)}
-                      {lineCleanlinessOf(line.id, line.sourceName) === 'clean' ? '（已验证·画面干净）' : lineCleanlinessOf(line.id, line.sourceName) === 'dirty' ? '（已标可能有水印）' : '（未抽检）'}
+                      {lineCleanlinessOf(line.id, line.sourceName, film?.name) === 'clean' ? '（已验证·画面干净）' : lineCleanlinessOf(line.id, line.sourceName, film?.name) === 'dirty' ? '（已标可能有水印）' : '（未抽检）'}
                       ，开播前会请你确认换线或继续
                     </span>
                   ) : null}
@@ -830,7 +830,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
               <details className="cms-line-tech">
                 <summary>线路信息</summary>
                 <p>
-                  {allLineGroups.length} 个站点 · {film.lines.length} 条线路 · 已验证·画面干净 {allOrderedLines.filter(item => lineCleanlinessOf(item.id, item.sourceName) === 'clean').length} 条 · 未抽检 {allOrderedLines.filter(item => lineCleanlinessOf(item.id, item.sourceName) === 'unknown').length} 条 ·{' '}
+                  {allLineGroups.length} 个站点 · {film.lines.length} 条线路 · 已验证·画面干净 {allOrderedLines.filter(item => lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'clean').length} 条 · 未抽检 {allOrderedLines.filter(item => lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'unknown').length} 条 ·{' '}
                   {orderedLines.filter(item => speeds[item.id]?.ok).length} 条可以播；列表按干净度 &gt; 可播 &gt; 实测速度排序，推荐线固定选已验证干净线路中按原始顺序的第一条。
                 </p>
               </details>

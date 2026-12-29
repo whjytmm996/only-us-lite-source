@@ -1083,8 +1083,9 @@ function App() {
   // 房间脏线名单：本次房间任一端反馈过的线，双端同步生效，默认收进「更多线路」。
   const roomDirtyLines = useMemo(() => new Set(room.state.dirtyLines ?? []), [room.state.dirtyLines])
   const isRoomLineDirty = (lineId: string) => roomDirtyLines.has(lineId) || isLineWatermarked(lineId)
+  const roomCleanTitle = active?.title || room.state.title || ''
   const roomLineState = (lineId: string, sourceName?: string) =>
-    roomDirtyLines.has(lineId) ? 'dirty' : lineCleanlinessOf(lineId, sourceName)
+    roomDirtyLines.has(lineId) ? 'dirty' : lineCleanlinessOf(lineId, sourceName, roomCleanTitle)
   // 登记线路→源站名，源站级脏名单（后台配置或本机）只凭 lineId 也能命中。
   useEffect(() => {
     for (const line of cmsIndex?.lines ?? []) registerLineSource(line.id, line.sourceName)
@@ -1223,7 +1224,7 @@ function App() {
 
   const roomLineIsClean = (lineId: string, sourceName?: string): boolean => {
     if (isRoomLineDirty(lineId)) return false
-    return lineCleanlinessOf(lineId, sourceName) === 'clean'
+    return lineCleanlinessOf(lineId, sourceName, active?.title || room.state.title || '') === 'clean'
   }
 
   // 自动换线只挑「已验证·画面干净 + 未锁/未坏 + 本房间未标脏」的线路。
@@ -2296,18 +2297,18 @@ function App() {
               {cleanChoice && (
                 <div className="room-failure-veil" role="alert">
                   <strong>
-                    {cleanChoice.fromId && lineCleanlinessOf(cleanChoice.fromId) === 'clean'
+                    {cleanChoice.fromId && lineCleanlinessOf(cleanChoice.fromId, undefined, active?.title || room.state.title || '') === 'clean'
                       ? '干净线路暂时没加载出来'
                       : '没有已验证干净的备用线路'}
                   </strong>
                   <p>
-                    {cleanChoice.fromId && lineCleanlinessOf(cleanChoice.fromId) === 'clean'
+                    {cleanChoice.fromId && lineCleanlinessOf(cleanChoice.fromId, undefined, active?.title || room.state.title || '') === 'clean'
                       ? `「${cleanChoice.fromName}」是已验证干净线路，但当前设备暂时没恢复。候选「${cleanChoice.toName}」未抽检或已标水印，首帧可能含水印。`
                       : `当前线路「${cleanChoice.fromName}」不可用，且没有其他已验证干净的备用线路。候选「${cleanChoice.toName}」未抽检或已标水印，首帧可能含水印。`}
                   </p>
                   <div className="room-failure-actions">
                     <button type="button" onClick={() => resolveCleanChoice('switch')}>
-                      {lineCleanlinessOf(cleanChoice.toId) === 'dirty' ? '换到可能有水印线路' : '换到未抽检线路'}（{cleanChoice.toName}）
+                      {(cleanChoice.toId && lineCleanlinessOf(cleanChoice.toId, undefined, active?.title || room.state.title || '') === 'dirty') ? '换到可能有水印线路' : '换到未抽检线路'}（{cleanChoice.toName}）
                     </button>
                     <button type="button" className="is-ghost" onClick={() => resolveCleanChoice('stay')}>
                       等干净线路恢复
