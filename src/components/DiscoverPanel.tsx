@@ -3031,7 +3031,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     if (useCmsHome) {
       // 只挑图源可靠的片进 Hero：排除缺图与裸外链 CMS 图（易 403/超时把首屏打成纯黑）。
       const reliableHeroImage = (value?: string) =>
-        Boolean(value && (/^\/t\/p\//.test(value) || value.startsWith('douban:') || /^https?:\/\/image\.tmdb\.org\//i.test(value) || /^https?:\/\/img\d+\.doubanio\.com\//i.test(value)))
+        Boolean(value && (/^\/t\/p\//.test(value) || value.startsWith('douban:') || /^https?:\/\/image\.tmdb\.org\/t\/p\//i.test(value) || /^https?:\/\/img\d+\.doubanio\.com\/view\/photo\//i.test(value)))
       const withImage = homeCmsCatalog.filter(item => reliableHeroImage(item.backdrop) || reliableHeroImage(item.poster))
       const tonightTop = new Set(cmsGenreRail.slice(0, 5).map(item => item.id))
       const pool = withImage.filter(item => !tonightTop.has(item.id))
