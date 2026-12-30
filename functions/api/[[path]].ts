@@ -587,7 +587,7 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
       const shanghaiNow = nowMs + 8 * 60 * 60 * 1000
       const dayKey = new Date(shanghaiNow).toISOString().slice(0, 10)
       const nextShanghaiMidnight = (Math.floor(shanghaiNow / 86_400_000) + 1) * 86_400_000 - 8 * 60 * 60 * 1000
-      cacheUrl.searchParams.set('v', '11')
+      cacheUrl.searchParams.set('v', '12')
       cacheUrl.searchParams.set('day', dayKey)
       const fresh = url.searchParams.get('fresh') === '1'
       return await cachedCmsSearch(ctx, cacheUrl, () => browseCmsHome(ctx.env), fresh, Math.max(60_000, nextShanghaiMidnight - nowMs))

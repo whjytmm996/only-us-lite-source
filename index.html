@@ -34,7 +34,7 @@
           .replace(/[^A-Z0-9]/g, '')
           .slice(0, 6);
         if (path === '/admin' || (room.length === 6 && !/^\/m\//.test(location.pathname))) return;
-        for (const url of ['/api/catalog/trending?language=zh-CN&page=1', '/api/catalog/top-rated?language=zh-CN&page=1']) {
+        for (const url of ['/api/cms/home', '/api/catalog/trending?language=zh-CN&page=1', '/api/catalog/top-rated?language=zh-CN&page=1']) {
           const link = document.createElement('link');
           link.rel = 'preload';
           link.as = 'fetch';
