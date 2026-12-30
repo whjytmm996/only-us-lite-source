@@ -8966,3 +8966,14 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
 /* 房间错误卡 Radix 弹层 */
 .room-failure-backdrop { position: fixed; inset: 0; z-index: 130; background: var(--scrim-a72); }
 .room-failure-dialog { position: fixed; inset: 0; z-index: 131; width: auto; height: auto; margin: 0; border: 0; background: var(--scrim-a72); }
+
+/* 详情主按钮与 Hero 主 CTA 同一品牌主色；次按钮保持透明描边 */
+.dt .cms-play-actions .cms-play-go.primary {
+  background: var(--primary) !important;
+  border-color: transparent !important;
+  color: var(--ink-1) !important;
+}
+.dt .cms-play-actions .cms-play-go.primary:hover {
+  background: color-mix(in srgb, var(--primary) 82%, var(--ink-1)) !important;
+  color: var(--ink-1) !important;
+}

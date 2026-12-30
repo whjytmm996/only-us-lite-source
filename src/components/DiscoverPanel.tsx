@@ -468,7 +468,7 @@ function HeroCarousel({
     }
     const token = ++swapTokenRef.current
     setPendingIndex(target)
-    const urls = [...new Set([posterSrc(item.backdrop ?? item.poster, item.provider === 'cms' ? 'original' : 'w1280'), posterSrc(item.poster, 'w500')].filter(Boolean) as string[])]
+    const urls = [...new Set([posterSrc(item.backdrop ?? item.poster, 'w1280'), posterSrc(item.poster, 'w500')].filter(Boolean) as string[])]
     let settled = 0
     const finish = () => {
       if (token !== swapTokenRef.current) return
@@ -569,8 +569,8 @@ function HeroCarousel({
             <img
               key={current.id}
               className={`hero-bg is-active${current.provider === 'cms' && !current.backdrop ? ' is-cms' : ''}`}
-              src={posterSrc(image, current.provider === 'cms' ? 'original' : 'w1280')}
-              srcSet={current.provider === 'cms' ? undefined : `${posterSrc(image, 'w780')} 780w, ${posterSrc(image, 'w1280')} 1280w`}
+              src={posterSrc(image, 'w1280')}
+              srcSet={`${posterSrc(image, 'w780')} 780w, ${posterSrc(image, 'w1280')} 1280w`}
               sizes="100vw"
               alt=""
               aria-hidden="true"
@@ -3029,12 +3029,14 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   // 大图首页选 5 部：避开「今晚可看」前 5 部，避免首屏与第一轨完全重复；候选不足时才从剩余片单补齐。
   const heroItems = useMemo(() => {
     if (useCmsHome) {
+      // 只挑有图（背景或海报）的片进 Hero，缺图条目会把首屏打成纯黑渐变。
+      const withImage = homeCmsCatalog.filter(item => Boolean(item.backdrop || item.poster))
       const tonightTop = new Set(cmsGenreRail.slice(0, 5).map(item => item.id))
-      const pool = homeCmsCatalog.filter(item => !tonightTop.has(item.id))
+      const pool = withImage.filter(item => !tonightTop.has(item.id))
       const picked = pool.slice(0, 5)
       if (picked.length >= 5) return picked
       const pickedIds = new Set(picked.map(item => item.id))
-      return [...picked, ...homeCmsCatalog.filter(item => !pickedIds.has(item.id)).slice(0, 5 - picked.length)].slice(0, 5)
+      return [...picked, ...withImage.filter(item => !pickedIds.has(item.id)).slice(0, 5 - picked.length)].slice(0, 5)
     }
     const complete = trendingWithSources.filter(item => item.backdrop && item.overview)
     return (complete.length > 0 ? complete : trendingWithSources).slice(0, 5)
@@ -3047,7 +3049,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     const first = heroItems[0]
     const preloadUrls = [
       posterSrc(first.poster ?? first.backdrop, 'w342'),
-      posterSrc(first.backdrop ?? first.poster, first.provider === 'cms' ? 'original' : 'w780'),
+      posterSrc(first.backdrop ?? first.poster, 'w1280'),
     ].filter(Boolean) as string[]
     for (const url of new Set(preloadUrls)) {
       const img = new Image()
