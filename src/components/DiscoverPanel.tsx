@@ -3029,8 +3029,10 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   // 大图首页选 5 部：避开「今晚可看」前 5 部，避免首屏与第一轨完全重复；候选不足时才从剩余片单补齐。
   const heroItems = useMemo(() => {
     if (useCmsHome) {
-      // 只挑有图（背景或海报）的片进 Hero，缺图条目会把首屏打成纯黑渐变。
-      const withImage = homeCmsCatalog.filter(item => Boolean(item.backdrop || item.poster))
+      // 只挑图源可靠的片进 Hero：排除缺图与裸外链 CMS 图（易 403/超时把首屏打成纯黑）。
+      const reliableHeroImage = (value?: string) =>
+        Boolean(value && (/^\/t\/p\//.test(value) || value.startsWith('douban:') || /^https?:\/\/image\.tmdb\.org\//i.test(value) || /^https?:\/\/img\d+\.doubanio\.com\//i.test(value)))
+      const withImage = homeCmsCatalog.filter(item => reliableHeroImage(item.backdrop) || reliableHeroImage(item.poster))
       const tonightTop = new Set(cmsGenreRail.slice(0, 5).map(item => item.id))
       const pool = withImage.filter(item => !tonightTop.has(item.id))
       const picked = pool.slice(0, 5)

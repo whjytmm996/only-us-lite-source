@@ -8977,3 +8977,14 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
   background: color-mix(in srgb, var(--primary) 82%, var(--ink-1)) !important;
   color: var(--ink-1) !important;
 }
+
+/* 详情顶部主 CTA（桌面与移动悬浮）同用品牌主色，次按钮不跟随 */
+.dt-page .dt-play:not(.is-solo),
+.dt-mobile-cta-play {
+  background: var(--primary) !important;
+  color: var(--ink-1) !important;
+}
+.dt-page .dt-play:not(.is-solo):hover {
+  background: color-mix(in srgb, var(--primary) 82%, var(--ink-1)) !important;
+  color: var(--ink-1) !important;
+}
