@@ -8740,7 +8740,10 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
   max-height: none;
 }
 .settings-sheet {
-  position: relative;
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
   z-index: 121;
   overflow-y: auto;
   padding: 0;
@@ -8809,6 +8812,15 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
 .set-sign { margin: 0; color: var(--ink-3); font-size: var(--text-xs); text-align: center; }
 @media (max-width: 640px) {
   .settings-backdrop { align-items: flex-end; padding: 0; }
+  .settings-sheet {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    translate: 0 0;
+    transform: none;
+    border-radius: var(--r-3xl) var(--r-3xl) 0 0;
+  }
   .settings-body { padding: var(--s-4) var(--s-5) var(--s-6); }
 }
 
@@ -8820,6 +8832,11 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
 }
 .line-gate-card {
   --gate: var(--warn);
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 141;
+  transform: translate(-50%, -50%);
   width: min(440px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: var(--s-3);
   padding: var(--s-6); border: 1px solid color-mix(in srgb, var(--gate) 50%, var(--hairline));
   border-radius: var(--r-2xl); background: var(--bg-1); color: var(--ink-1);
@@ -8887,12 +8904,16 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
 .dt-mobile-cta { z-index: 30; }
 
 /* 卡片：暂无评分徽标不宽于真分、权重更低；hover 简介小字高对比 */
-.discover-panel .catalog-rating {
+.discover-panel .home-cms-grid .catalog-card .catalog-rating,
+.discover-panel :is(.catalog-grid, .rail-track, .home-rails) .catalog-card .catalog-rating {
+  min-width: 56px;
+  justify-content: center;
   background: var(--scrim-a72);
   color: var(--gold);
   font-weight: 700;
 }
-.discover-panel .catalog-rating.is-empty {
+.discover-panel .home-cms-grid .catalog-card .catalog-rating.is-empty,
+.discover-panel :is(.catalog-grid, .rail-track, .home-rails) .catalog-card .catalog-rating.is-empty {
   max-width: 56px;
   padding: 0 var(--s-2);
   overflow: hidden;
