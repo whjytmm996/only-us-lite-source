@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Toaster, toast } from 'sonner'
+import * as Dialog from '@radix-ui/react-dialog'
 import { Player } from './components/Player'
 import { ResumePromptDialog } from './components/ResumePromptDialog'
 import { DiscoverPanel } from './components/DiscoverPanel'
@@ -19,10 +21,10 @@ import {
   markLineVersionMismatch,
 } from './lib/line-probe'
 import { rememberLine } from './lib/last-line'
-import { isLineBlocked, lineCleanlinessOf, refreshLineCleanliness, registerLineSource } from './lib/line-cleanliness'
+import { isLineBlocked, lineCleanlinessOf, lineTrustLabel, refreshLineCleanliness, registerLineSource } from './lib/line-cleanliness'
 import { submitFeedback } from './lib/feedback'
 import { useRoom, type LinkState } from './lib/use-room'
-import { applySystemMotionPreference } from './lib/prefs'
+import { applySystemMotionPreference, usePreferences } from './lib/prefs'
 import { installGlobalDiagnostics, reportDiagnostic } from './lib/telemetry'
 import { isCmsApi, parseHttpUrl, titleFromUrl } from './lib/sources'
 import {
@@ -36,6 +38,7 @@ import {
 } from './lib/db'
 import type { RoomTakeover, SyncEvent } from './lib/types'
 import { guestTakeoverDecision, takeoverNoticeText, type GuestTakeoverReason } from './lib/takeover'
+import { buildLineEpisodeMeta, seriesEpisodeTotal } from './lib/episodes'
 import {
   buildCmsPlayable,
   cmsLineOptions,
@@ -351,6 +354,10 @@ function App() {
     try { window.localStorage.setItem('only-us-failover-pref', value) } catch { /* ignore */ }
   }
   const playFailureReasonRef = useRef('')
+  const [appPrefs] = usePreferences()
+  const appPrefsRef = useRef(appPrefs)
+  appPrefsRef.current = appPrefs
+  const roomAutoAttemptsRef = useRef<{ key: string; attempts: Array<{ lineId: string; sourceId: string; name: string; reason: string }> }>({ key: '', attempts: [] })
   const [progress, setProgress] = useState<PlaybackProgress[]>([])
   const [pendingStart, setPendingStart] = useState<{ film: Film; source?: FilmSource; time: number } | null>(null)
   const [resumePrompt, setResumePrompt] = useState<{
@@ -1005,6 +1012,7 @@ function App() {
     prefetchHls(source)
     setPlayFailureOpen(false)
     setRoomFailoverNotice('')
+    roomAutoAttemptsRef.current = { key: `${film.id}|${film.cmsEpisode?.name ?? ''}`, attempts: [] }
     // 没有显式指定进度时，从本机保存的观看位置继续；双方都会跳到同一时间点。
     const time = startTime ?? resumeTimeOf(film.id)
     room.push({
@@ -1129,8 +1137,6 @@ function App() {
   const roomDirtyLines = useMemo(() => new Set(room.state.dirtyLines ?? []), [room.state.dirtyLines])
   const isRoomLineDirty = (lineId: string) => roomDirtyLines.has(lineId) || isLineWatermarked(lineId)
   const roomCleanTitle = active?.title || room.state.title || ''
-  const roomLineState = (lineId: string, sourceName?: string) =>
-    roomDirtyLines.has(lineId) ? 'dirty' : lineCleanlinessOf(lineId, sourceName, roomCleanTitle)
   // 登记线路→源站名，源站级脏名单（后台配置或本机）只凭 lineId 也能命中。
   useEffect(() => {
     for (const line of cmsIndex?.lines ?? []) registerLineSource(line.id, line.sourceName)
@@ -1186,13 +1192,17 @@ function App() {
         ? cmsEpisodeInfo.index
         : alignLineIndex(cmsCurrentLine, cmsReference, cmsEpisodeInfo.index)
       : -1
+  const cmsRoomLine = cmsCurrentLine ?? cmsReference
+  const cmsRoomEpisodeMeta = buildLineEpisodeMeta(cmsRoomLine)
+  const cmsRoomEpisodeTotal = cmsIndex ? seriesEpisodeTotal(cmsIndex.lines) : cmsRoomEpisodeMeta.maxNumber
 
   const switchCmsLine = (
     nextLineId: string,
     dirtyLines?: string[],
-    options?: { takeover?: RoomTakeover; expectedVersion?: number },
+    options?: { takeover?: RoomTakeover; expectedVersion?: number; autoFailover?: boolean },
   ) => {
     if (!active || !cmsIndex || !cmsEpisodeInfo || !cmsReference) return
+    if (!options?.autoFailover) roomAutoAttemptsRef.current = { key: roomAttemptKey(), attempts: [] }
     const option = cmsLineOptions(cmsIndex, cmsReference, cmsEpisodeInfo.index).find(item => item.line.id === nextLineId)
     if (!option) return
     const oldDuration = activeCmsLineId ? lineDurationsRef.current.get(activeCmsLineId) : undefined
@@ -1262,33 +1272,14 @@ function App() {
   }
 
   const showRoomFailoverNotice = (text: string, ms = 4200) => {
+    if (!appPrefsRef.current.syncNotice) return
     setRoomFailoverNotice(text)
     if (roomFailoverTimerRef.current !== null) window.clearTimeout(roomFailoverTimerRef.current)
     roomFailoverTimerRef.current = window.setTimeout(() => setRoomFailoverNotice(''), ms)
   }
 
-  const roomLineIsClean = (lineId: string, sourceName?: string): boolean => {
-    if (isRoomLineDirty(lineId)) return false
-    return lineCleanlinessOf(lineId, sourceName, active?.title || room.state.title || '') === 'clean'
-  }
-
-  // 自动换线只挑「已验证·画面干净 + 未锁/未坏 + 本房间未标脏」的线路。
+  // 自动换线候选：未封禁/未锁/未判坏，脏线放最后；同层按健康账本与测速结果排。CMS 水印常态，不再因未抽检/脏线拦下自动换线。
   const pickNextRoomLineId = (exclude: string[]): string | undefined => {
-    const ranked = cmsOptions
-      .filter(
-        option =>
-          !exclude.includes(option.line.id) &&
-          !isLineBlocked(option.line.id) &&
-          !isLineLocked(option.line.id) &&
-          !isLineBad(option.line.id) &&
-          roomLineIsClean(option.line.id, option.line.sourceName),
-      )
-      .sort((a, b) => linePreferenceScore(b.line.id) - linePreferenceScore(a.line.id))
-    return ranked[0]?.line.id
-  }
-
-  // 无已验证干净备用线时，只拿来给确认弹窗当候选，不自动切。
-  const pickNonCleanRoomLineId = (exclude: string[]): string | undefined => {
     const ranked = cmsOptions
       .filter(
         option =>
@@ -1305,57 +1296,66 @@ function App() {
     return ranked[0]?.line.id
   }
 
-  const announceRoomLineSwitch = (nextLineId: string) => {
-    const option = cmsOptions.find(item => item.line.id === nextLineId)
-    const name = option?.line.sourceName || cmsCurrentLine?.sourceName || '备用线路'
-    const time = playerTimeRef.current || roomStateRef.current.time || 0
-    showRoomFailoverNotice(`正在换到 ${name} · 进度 ${formatClock(time)} 已保留 · 对方同步中`)
+  const roomAttemptKey = () => `${active?.id ?? ''}|${cmsEpisodeInfo?.name ?? ''}`
+
+  const recordRoomFailure = (failedLineId: string, reason: string) => {
+    const key = roomAttemptKey()
+    if (roomAutoAttemptsRef.current.key !== key) roomAutoAttemptsRef.current = { key, attempts: [] }
+    const attempts = roomAutoAttemptsRef.current.attempts
+    if (!attempts.some(item => item.lineId === failedLineId)) {
+      const option = cmsOptions.find(item => item.line.id === failedLineId)
+      attempts.push({
+        lineId: failedLineId,
+        sourceId: `cms-${failedLineId}-e1`,
+        name: option?.line.sourceName || failedLineId.split(':').pop() || '当前线路',
+        reason: reason || '线路加载失败',
+      })
+    }
+    return attempts
   }
 
-  // 房主统一决策：收到非房主端的失败上报后，切到下一条可用线；10 秒还没恢复就回退到上一条可用线。
+  const failAllRoomLines = (attempts: Array<{ lineId: string; sourceId: string; name: string; reason: string }>, fallbackReason: string) => {
+    const detail = attempts.map(item => `${shortSourceName(item.name)}（${item.reason}）`).join('；')
+    playFailureReasonRef.current = attempts.length > 1
+      ? `已自动尝试 ${attempts.length} 条线路均失败：${detail}`
+      : fallbackReason
+    setPlayFailureLines(attempts.map(item => ({ sourceId: item.sourceId, name: item.name, reason: item.reason })))
+    setPlayFailureOpen(true)
+  }
+
+  const announceRoomLineSwitch = (nextLineId: string, fromLineId?: string, reason?: string) => {
+    const nextName = cmsOptions.find(item => item.line.id === nextLineId)?.line.sourceName || '备用线路'
+    const fromName = cmsOptions.find(item => item.line.id === fromLineId)?.line.sourceName || '原线路'
+    const time = playerTimeRef.current || roomStateRef.current.time || 0
+    showRoomFailoverNotice(`正在从「${fromName}」自动换到「${nextName}」· 原因：${reason || '线路加载失败'} · 进度 ${formatClock(time)} 已保留, 对方同步中`, 9000)
+  }
+
+  // 房主统一决策：收到失败上报后按测速/可用顺序自动切下一条，最多自动尝试 3 条（含首条），全失败才出错误卡。
   const performHostRoomFailover = (failedLineId: string, reason: string) => {
     if (!active || !cmsIndex || solo) return
-    const history = roomLineHistoryRef.current
-    const previousUsable = history.findLast(
-      id => id !== failedLineId && cmsOptions.some(option => option.line.id === id) && roomLineIsClean(id),
-    )
-    const failedOption = cmsOptions.find(option => option.line.id === failedLineId)
-    const nextLineId = pickNextRoomLineId([failedLineId])
+    const attempts = recordRoomFailure(failedLineId, reason)
+    if (!appPrefsRef.current.autoFailover) {
+      failAllRoomLines(attempts, `${reason || '线路加载失败'}（自动换线已关闭，可手动选线）`)
+      return
+    }
+    if (attempts.length >= 3) {
+      failAllRoomLines(attempts, '已自动尝试 3 条线路均失败')
+      return
+    }
+    const nextLineId = pickNextRoomLineId(attempts.map(item => item.lineId))
     if (!nextLineId) {
-      const nonCleanId = pickNonCleanRoomLineId([failedLineId])
-      if (!nonCleanId) {
-        showRoomFailoverNotice('所有线路都不可播，请换一部可播的片', 6000)
-        playFailureReasonRef.current = reason || '线路都不可用'
-        setPlayFailureLines([])
-        setPlayFailureOpen(true)
-        return
-      }
-      if (failoverPref === 'clean') {
-        showRoomFailoverNotice('没有已验证干净的备用线路，按你的偏好停留；可在下方线路列表手动选线', 7000)
-        return
-      }
-      const altOption = cmsOptions.find(option => option.line.id === nonCleanId)
-      setCleanChoice({
-        fromId: failedLineId,
-        fromName: (failedOption?.line.sourceName || '当前线路').split(' · ')[0],
-        toId: nonCleanId,
-        toName: (altOption?.line.sourceName || '未抽检线路').split(' · ')[0],
-      })
+      failAllRoomLines(attempts, '没有其他可用线路')
       return
     }
     const baseTime = playerTimeRef.current || roomStateRef.current.time || 0
-    announceRoomLineSwitch(nextLineId)
-    switchCmsLine(nextLineId)
+    announceRoomLineSwitch(nextLineId, failedLineId, reason)
+    switchCmsLine(nextLineId, undefined, { autoFailover: true })
     if (roomFailoverTimerRef.current !== null) window.clearTimeout(roomFailoverTimerRef.current)
     roomFailoverTimerRef.current = window.setTimeout(() => {
       const stillLine = parseCmsSourceId(roomStateRef.current.sourceId)?.lineId ?? roomStateRef.current.sourceId
       const noProgress = playerTimeRef.current <= baseTime + 1
-      if ((stillLine === failedLineId || stillLine === nextLineId) && noProgress) {
-        const fallbackId = previousUsable && previousUsable !== nextLineId ? previousUsable : pickNextRoomLineId([failedLineId, nextLineId])
-        if (fallbackId) {
-          announceRoomLineSwitch(fallbackId)
-          switchCmsLine(fallbackId)
-        }
+      if (stillLine === nextLineId && noProgress) {
+        performHostRoomFailover(nextLineId, '换线后 10 秒仍未出画面')
       }
     }, 10_000)
   }
@@ -1366,85 +1366,57 @@ function App() {
     if (solo || isHost || !active) return
     const guard = roomGuardRef.current
     const takeover = buildTakeover(room.selfPeerId, guard.version, `${takeoverReason}: ${reason || '线路加载失败'}`)
-    const failAll = () => {
-      showRoomFailoverNotice('所有线路都不可播，请换一部可播的片', 6000)
-      playFailureReasonRef.current = reason || '线路都不可用'
-      setPlayFailureLines([])
-      setPlayFailureOpen(true)
-    }
-
-    // 本机有采集站索引：只自动切已验证干净线；没有干净备用线时停下让用户确认换线或停留。
+    // 本机有采集站索引：同样按测速/可用顺序自动切，最多 3 条（含首条）；全失败才出错误卡。
     if (cmsIndex && cmsEpisodeInfo && cmsReference) {
-      const nextLineId = pickNextRoomLineId([failedLineId])
-      if (!nextLineId) {
-        const nonCleanId = pickNonCleanRoomLineId([failedLineId])
-        if (!nonCleanId) {
-          failAll()
-          return
-        }
-        if (failoverPref === 'clean') {
-          showRoomFailoverNotice('没有已验证干净的备用线路，按你的偏好停留；可在下方线路列表手动选线', 7000)
-          return
-        }
-        const failedOption = cmsOptions.find(option => option.line.id === failedLineId)
-        const altOption = cmsOptions.find(option => option.line.id === nonCleanId)
-        setCleanChoice({
-          fromId: failedLineId,
-          fromName: (failedOption?.line.sourceName || '当前线路').split(' · ')[0],
-          toId: nonCleanId,
-          toName: (altOption?.line.sourceName || '未抽检线路').split(' · ')[0],
-          takeoverReason,
-        })
+      const attempts = recordRoomFailure(failedLineId, reason)
+      if (!appPrefsRef.current.autoFailover) {
+        failAllRoomLines(attempts, `${reason || '线路加载失败'}（自动换线已关闭，可手动选线）`)
         return
       }
-      announceRoomLineSwitch(nextLineId)
+      if (attempts.length >= 3) {
+        failAllRoomLines(attempts, '已自动尝试 3 条线路均失败')
+        return
+      }
+      const nextLineId = pickNextRoomLineId(attempts.map(item => item.lineId))
+      if (!nextLineId) {
+        failAllRoomLines(attempts, '没有其他可用线路')
+        return
+      }
+      announceRoomLineSwitch(nextLineId, failedLineId, takeoverNoticeText(takeoverReason))
       showRoomFailoverNotice(takeoverNoticeText(takeoverReason), 8000)
-      switchCmsLine(nextLineId, undefined, { takeover, expectedVersion: guard.version })
+      switchCmsLine(nextLineId, undefined, { takeover, expectedVersion: guard.version, autoFailover: true })
       return
     }
 
     // 加入者只拿到房间 sourceList（没有本机 CMS 索引）：只挑已验证干净线，绝不自动跳到未抽检/脏线。
     const failedSourceId = activeSource?.id || roomStateRef.current.sourceId
+    const attempts = recordRoomFailure(failedLineId, reason)
+    if (!appPrefsRef.current.autoFailover) {
+      failAllRoomLines(attempts, `${reason || '线路加载失败'}（自动换线已关闭，可手动选线）`)
+      return
+    }
+    if (attempts.length >= 3) {
+      failAllRoomLines(attempts, '已自动尝试 3 条线路均失败')
+      return
+    }
     const candidates = activeSources
       .filter(source => {
         if (source.id === failedSourceId) return false
         const lineId = fallbackLineIdOf(source)
         return (
           lineId !== failedLineId &&
+          !attempts.some(item => item.lineId === lineId) &&
           !isLineLocked(lineId) &&
-          !isLineBad(lineId) &&
-          roomLineIsClean(lineId, source.name.split(' · ')[0])
+          !isLineBad(lineId)
         )
       })
       .sort((a, b) => linePreferenceScore(fallbackLineIdOf(b)) - linePreferenceScore(fallbackLineIdOf(a)))
     const nextSource = candidates[0]
     if (!nextSource) {
-      const nonCleanSource = activeSources.find(source =>
-        source.id !== failedSourceId &&
-        fallbackLineIdOf(source) !== failedLineId &&
-        !isLineLocked(fallbackLineIdOf(source)) &&
-        !isLineBad(fallbackLineIdOf(source)),
-      )
-      if (nonCleanSource && failoverPref !== 'clean') {
-        setCleanChoice({
-          fromId: failedLineId,
-          fromName: (activeSource?.name || '当前线路').split(' · ')[0],
-          toId: fallbackLineIdOf(nonCleanSource),
-          toName: (nonCleanSource.name || '未抽检线路').split(' · ')[0],
-          source: nonCleanSource,
-          takeoverReason,
-        })
-        return
-      }
-      showRoomFailoverNotice(failoverPref === 'clean'
-        ? '没有已验证干净的备用线路，已按你的偏好停留；可在右侧线路列表手动换线'
-        : '没有已验证干净的备用线路，首帧可能含水印：请在右侧线路列表手动换线或停留', 9000)
-      playFailureReasonRef.current = reason || '没有已验证干净的备用线路'
-      setPlayFailureLines([])
-      setPlayFailureOpen(true)
+      failAllRoomLines(attempts, '没有其他可用线路')
       return
     }
-    announceRoomLineSwitch(fallbackLineIdOf(nextSource))
+    announceRoomLineSwitch(fallbackLineIdOf(nextSource), failedLineId, takeoverNoticeText(takeoverReason))
     showRoomFailoverNotice(takeoverNoticeText(takeoverReason), 8000)
     void switchSource(active, nextSource, undefined, { takeover, expectedVersion: guard.version })
   }
@@ -1759,8 +1731,6 @@ function App() {
   // 好友进出提示：只做人话提示，不发声、不弹窗拦截操作。进房第一帧记基线，
   // 免得「TA 本来就在房里」被当成刚进来；离开压 3 秒再确认，presence TTL 抖动不弹。
   // 1.3.60：提示变成「双人章 + 文案」，进来两个座位都亮，离开时 TA 那一颗暗下去。
-  const [peerNotice, setPeerNotice] = useState<{ text: string; kind: 'in' | 'out' } | null>(null)
-  const peerNoticeTimerRef = useRef<number | null>(null)
   const peerCountRef = useRef(room.peerCount)
   const peerWatchRef = useRef(false)
   useEffect(() => {
@@ -1777,9 +1747,9 @@ function App() {
     const prev = peerCountRef.current
     peerCountRef.current = room.peerCount
     const show = (text: string, kind: 'in' | 'out') => {
-      if (peerNoticeTimerRef.current) window.clearTimeout(peerNoticeTimerRef.current)
-      setPeerNotice({ text, kind })
-      peerNoticeTimerRef.current = window.setTimeout(() => setPeerNotice(null), 3200)
+      if (!appPrefsRef.current.syncNotice) return
+      if (kind === 'in') toast.success(text, { duration: 3200 })
+      else toast(text, { duration: 3200 })
     }
     if (room.peerCount > prev) {
       show('TA 进来了 · 一起看吧', 'in')
@@ -1789,10 +1759,6 @@ function App() {
       }, 3000)
     }
   }, [room.peerCount, view, solo])
-  useEffect(() => () => {
-    if (peerNoticeTimerRef.current) window.clearTimeout(peerNoticeTimerRef.current)
-  }, [])
-
   // 对端刚加入 / 重连时，Leader 立即用播放器真实 currentTime 发一帧快照。
   // room.state.time 只每 4 秒由 tick 更新，不能拿它当“当前进度”去招待新加入的人。
   useEffect(() => {
@@ -1875,15 +1841,7 @@ function App() {
 
   return (
     <div className={view === 'landing' ? 'shell shell-wide' : view === 'room' ? 'shell shell-room' : 'shell'}>
-      {view === 'room' && peerNotice && (
-        <div className={`presence-toast is-${peerNotice.kind}`} role="status" aria-live="polite">
-          <span className="presence-faces" aria-hidden="true">
-            <i className="presence-face is-self" />
-            <i className="presence-face is-peer" />
-          </span>
-          <span>{peerNotice.text}</span>
-        </div>
-      )}
+      <Toaster position="top-center" theme="dark" richColors closeButton toastOptions={{ style: { fontFamily: 'var(--font-sans)' } }} />
       {view !== 'room' && (
       <header className={`nav${navSolid && view === 'landing' ? ' is-solid' : ''}`}>
         <button className="brand" type="button" onClick={leaveRoom}>
@@ -2326,31 +2284,43 @@ function App() {
                 </div>
               )}
               {cleanChoice && (
-                <div className="room-failure-veil" role="alert">
-                  <strong>
-                    {cleanChoice.fromId && lineCleanlinessOf(cleanChoice.fromId, undefined, active?.title || room.state.title || '') === 'clean'
-                      ? '干净线路暂时没加载出来'
-                      : '没有已验证干净的备用线路'}
-                  </strong>
-                  <p>
-                    {cleanChoice.fromId && lineCleanlinessOf(cleanChoice.fromId, undefined, active?.title || room.state.title || '') === 'clean'
-                      ? `「${cleanChoice.fromName}」是已验证干净线路，但当前设备暂时没恢复。候选「${cleanChoice.toName}」未抽检或已标水印，首帧可能含水印。`
-                      : `当前线路「${cleanChoice.fromName}」不可用，且没有其他已验证干净的备用线路。候选「${cleanChoice.toName}」未抽检或已标水印，首帧可能含水印。`}
-                  </p>
-                  <div className="room-failure-actions">
-                    <button type="button" onClick={() => resolveCleanChoice('switch')}>
-                      {(cleanChoice.toId && lineCleanlinessOf(cleanChoice.toId, undefined, active?.title || room.state.title || '') === 'dirty') ? '换到可能有水印线路' : '换到未抽检线路'}（{cleanChoice.toName}）
-                    </button>
-                    <button type="button" className="is-ghost" onClick={() => resolveCleanChoice('stay')}>
-                      等干净线路恢复
-                    </button>
-                  </div>
-                </div>
+                <Dialog.Root open onOpenChange={next => { if (!next) setCleanChoice(null) }}>
+                  <Dialog.Portal>
+                    <Dialog.Overlay className="room-failure-backdrop" />
+                    <Dialog.Content className="room-failure-veil room-failure-dialog" aria-labelledby="clean-choice-title">
+                      <Dialog.Title asChild>
+                        <strong id="clean-choice-title">
+                          {cleanChoice.fromId && lineCleanlinessOf(cleanChoice.fromId, undefined, active?.title || room.state.title || '') === 'clean'
+                            ? '干净线路暂时没加载出来'
+                            : '没有已验证干净的备用线路'}
+                        </strong>
+                      </Dialog.Title>
+                      <Dialog.Description asChild>
+                        <p>
+                          {cleanChoice.fromId && lineCleanlinessOf(cleanChoice.fromId, undefined, active?.title || room.state.title || '') === 'clean'
+                            ? `「${cleanChoice.fromName}」是已验证干净线路，但当前设备暂时没恢复。候选「${cleanChoice.toName}」未抽检或已标水印，首帧可能含水印。`
+                            : `当前线路「${cleanChoice.fromName}」不可用，且没有其他已验证干净的备用线路。候选「${cleanChoice.toName}」未抽检或已标水印，首帧可能含水印。`}
+                        </p>
+                      </Dialog.Description>
+                      <div className="room-failure-actions">
+                        <button type="button" onClick={() => resolveCleanChoice('switch')}>
+                          {(cleanChoice.toId && lineCleanlinessOf(cleanChoice.toId, undefined, active?.title || room.state.title || '') === 'dirty') ? '换到可能有水印线路' : '换到未抽检线路'}（{cleanChoice.toName}）
+                        </button>
+                        <button type="button" className="is-ghost" onClick={() => resolveCleanChoice('stay')}>
+                          等干净线路恢复
+                        </button>
+                      </div>
+                    </Dialog.Content>
+                  </Dialog.Portal>
+                </Dialog.Root>
               )}
               {playFailureOpen && (
-                <div className="room-failure-veil" role="alert">
-                  <strong>这个片源没播起来</strong>
-                  <p>{playFailureReasonRef.current || '线路暂时不可用'}。换一部确认可播的，或者回去重新选片。</p>
+                <Dialog.Root open onOpenChange={next => { if (!next) setPlayFailureOpen(false) }}>
+                  <Dialog.Portal>
+                    <Dialog.Overlay className="room-failure-backdrop" />
+                    <Dialog.Content className="room-failure-veil room-failure-dialog" aria-labelledby="play-failure-title">
+                      <Dialog.Title asChild><strong id="play-failure-title">这个片源没播起来</strong></Dialog.Title>
+                      <Dialog.Description asChild><p>{playFailureReasonRef.current || '线路暂时不可用'}。换一部确认可播的，或者回去重新选片。</p></Dialog.Description>
                   {playFailureLines.length > 0 && (
                     <ul className="room-failure-lines">
                       {playFailureLines.map(line => (
@@ -2402,7 +2372,9 @@ function App() {
                       </button>
                     )}
                   </div>
-                </div>
+                    </Dialog.Content>
+                  </Dialog.Portal>
+                </Dialog.Root>
               )}
             </div>
 
@@ -2499,8 +2471,8 @@ function App() {
                       <strong>{(cmsCurrentLine ?? cmsReference).episodes.length > 1 ? '选集' : '线路'}</strong>
                       <div className="side-head-right">
                         <span>
-                          {(cmsCurrentLine ?? cmsReference).episodes.length > 1
-                            ? `${(cmsCurrentLine ?? cmsReference).episodes.length} 集`
+                          {cmsRoomEpisodeTotal > 1
+                            ? `${cmsRoomEpisodeTotal} 集`
                             : '片源线路'}
                         </span>
                         {hasNextEpisode && (
@@ -2533,13 +2505,10 @@ function App() {
                                 aria-pressed={(cmsLineId ?? cmsReference.id) === option.line.id}
                               >
                                 {lineChipName(option.line.sourceName)}
-                                {dirty ? (
-                                  <em className="line-dirty-tag">可能有推广水印</em>
-                                ) : roomLineState(option.line.id, option.line.sourceName) === 'clean' ? (
-                                  <em className="line-clean-tag">已验证·画面干净</em>
-                                ) : (
-                                  <em className="line-unknown-tag">未抽检</em>
-                                )}
+                                {(() => {
+                                  const trust = lineTrustLabel(option.line.id, option.line.sourceName, roomCleanTitle)
+                                  return <em className={trust === '已验证' ? 'line-clean-tag' : trust === '未抽检' ? 'line-unknown-tag' : 'line-dirty-tag'}>{trust}</em>
+                                })()}
                                 {tag && <em className={`line-tag is-${tag.tone}`}>{tag.text}</em>}
                                 <span>{option.line.episodes.length}集</span>
                               </button>
@@ -2573,18 +2542,18 @@ function App() {
                         )}
                       </div>
                     )}
-                    {(cmsCurrentLine ?? cmsReference).episodes.length > 1 && (
+                    {cmsRoomEpisodeMeta.mainCount > 1 && (
                       <div className="episode-grid" role="group" aria-label="切换集数">
-                        {(cmsCurrentLine ?? cmsReference).episodes.map((item, index) => (
+                        {cmsRoomEpisodeMeta.mainRows.map(row => (
                           <button
-                            key={`${index}-${item.url}`}
+                            key={`${row.index}-${row.episode.url}`}
                             type="button"
-                            className={`episode-cell${index === Math.max(cmsCurrentIndex, 0) ? ' is-current' : ''}`}
-                            onClick={() => switchCmsEpisode(index)}
-                            aria-current={index === Math.max(cmsCurrentIndex, 0)}
-                            title={item.name}
+                            className={`episode-cell${row.index === cmsCurrentIndex ? ' is-current' : ''}`}
+                            onClick={() => switchCmsEpisode(row.index)}
+                            aria-current={row.index === cmsCurrentIndex}
+                            title={row.episode.name}
                           >
-                            {index + 1}
+                            {row.number}
                           </button>
                         ))}
                       </div>
@@ -2613,13 +2582,10 @@ function App() {
                               aria-pressed={current}
                             >
                               {lineChipName(source.name)}
-                              {dirty ? (
-                                <em className="line-dirty-tag">可能有推广水印</em>
-                              ) : roomLineState(lineId, source.name) === 'clean' ? (
-                                <em className="line-clean-tag">已验证·画面干净</em>
-                              ) : (
-                                <em className="line-unknown-tag">未抽检</em>
-                              )}
+                              {(() => {
+                                const trust = lineTrustLabel(lineId, source.name, roomCleanTitle)
+                                return <em className={trust === '已验证' ? 'line-clean-tag' : trust === '未抽检' ? 'line-unknown-tag' : 'line-dirty-tag'}>{trust}</em>
+                              })()}
                               {tag && <em className={`line-tag is-${tag.tone}`}>{tag.text}</em>}
                               <span>1集</span>
                             </button>

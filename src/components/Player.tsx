@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { usePreferences } from '../lib/prefs'
 import type Hls from 'hls.js/light'
 import { castHls, ensureGoogleCast, watchCastState } from '../lib/cast'
 import { getSetting, saveSetting } from '../lib/db'
@@ -387,26 +388,6 @@ function pickLocalBest(list: FilmSource[], excludeId?: string): FilmSource | und
 }
 
 /**
- * 进房时要不要改走本机能放的那条线。
- *
- * 场景就是线上遇到的那个：房间给的那条线在这台设备上根本不通（wifi 出口被源站风控），
- * 而本机详情页早就测过另一条能放。以前不看账本，硬扛 8 秒再换；
- * 现在直接起本机能放的那条，一秒都不浪费。
- * 房间共享的 sourceId 不回写，本机换线只影响本地播放。
- */
-function preferLocalSource(roomSource: FilmSource, list: FilmSource[]): FilmSource | undefined {
-  const lineId = cmsLineIdOf(roomSource.id)
-  if (!lineId) return undefined
-  if (isLineLocked(lineId) || isLineBad(lineId)) return pickLocalBest(list, roomSource.id)
-  const health = lineHealthOf(lineId)
-  if (!health || (health.ok ?? 0) <= 0) {
-    // 房间那条在本机还没测过：别的线却测过能放，就先起能放的
-    return pickLocalBest(list, roomSource.id)
-  }
-  return undefined
-}
-
-/**
  * 换线选择：优先「不同域名 + 没被判过死刑」的线路。
  * 同域名换了还是同一个源站、同一套风控，等于没换。
  *
@@ -519,6 +500,9 @@ export function Player({
   onLocalSourceChange,
   onPresence,
 }: PlayerProps) {
+  const [prefs] = usePreferences()
+  const prefsRef = useRef(prefs)
+  prefsRef.current = prefs
   const shellRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const hlsRef = useRef<Hls | null>(null)
@@ -679,6 +663,7 @@ export function Player({
   }
   const [qualityLevels, setQualityLevels] = useState<Array<{ index: number; label: string }>>([])
   const [qualityLevel, setQualityLevel] = useState(-1)
+  const manualQualityRef = useRef(false)
   const [controlsVisible, setControlsVisible] = useState(true)
   const [controlsHovered, setControlsHovered] = useState(false)
   // 仅保留给旧客户端发来的 countdown 事件做兼容；新客户端不再显示倒计时。
@@ -802,7 +787,8 @@ export function Player({
     if (!video || video.readyState >= 2) return
     const match = resolveSource(sources, state)
     if (!match || String(match.id).startsWith('state-')) return
-    const preferred = preferLocalSource(match, sources) ?? match
+    // 用户选的 / 房间给的是哪条就播哪条；本机账本只用于真正失败后的换线，不能开局偷换线路。
+    const preferred = match
     const key = `${preferred.id}:${preferred.url}`
     if (loadedKeyRef.current === key) return
     pendingTimeRef.current = Math.max(0, pendingTimeRef.current ?? video.currentTime)
@@ -1168,6 +1154,10 @@ export function Player({
     const video = videoRef.current
     const list = sourcesRef.current
     // 试过的线路排后面；预算用完就彻底停手，绝不无限轮询。起播探活成功的线优先。
+    if (!prefsRef.current.autoFailover) {
+      finalizeAllFailures(source, diagnostic.reason || '线路加载失败（自动换线已关闭）')
+      return
+    }
     const next = pickFallbackSource(source, list, triedSourceIdsRef.current, warmVerifiedRef.current)
     if (next && shouldAskCleanFallback(source, next)) {
       setSourcePhase('ready')
@@ -1439,13 +1429,22 @@ export function Player({
       hls.on(HlsClass.Events.LEVEL_LOADED, () => setStage('Playlist 已加载'))
       // FRAG 事件每个分片都会触发，播放中持续 setState 只会白烧渲染；加载态看 Manifest / Playlist 足够。
       hls.on(HlsClass.Events.MANIFEST_PARSED, () => {
+        const levels = hls.levels ?? []
         setQualityLevels(
-          (hls.levels ?? []).map((level, index) => ({
+          levels.map((level, index) => ({
             index,
             label: level.height ? `${level.height}p` : `${Math.round((level.bitrate || 0) / 1000)}k`,
           })),
         )
-        setQualityLevel(hls.currentLevel ?? -1)
+        // 画质偏好：开启时优先最高档；用户还没手动选清晰度才接管。
+        if (prefsRef.current.preferHighQuality && levels.length > 1 && !manualQualityRef.current) {
+          const highest = levels.length - 1
+          hls.startLevel = highest
+          hls.currentLevel = highest
+          setQualityLevel(highest)
+        } else {
+          setQualityLevel(hls.currentLevel ?? -1)
+        }
       })
       hls.on(HlsClass.Events.LEVEL_SWITCHED, (_event, data) => {
         setQualityLevel(data.level ?? -1)
@@ -1985,9 +1984,8 @@ export function Player({
     // 房间给的那条在本机不通/没测过，就起本机账本里能放的那条（不回写房间共享状态）。
     // 但「切线路」是人明确点的：本机账本里没有这条（没测过）时必须照办，
     // 否则本机会偷偷留在老线路上——表现就是对方换了源、自己这边一动不动。
-    const source = state.event === 'sourceChange'
-      ? resolved
-      : preferLocalSource(resolved, sourcesRef.current) ?? resolved
+    // 进房首播严格使用选中/房间共享的线路；只有真失败才走 failover，不再开局按本机账本偷换。
+    const source = resolved
     const key = `${source.id}:${source.url}`
 
     // 显式重新加载同一片源：只应用共享时间/播放意图，不销毁 HLS。
@@ -2492,6 +2490,11 @@ export function Player({
           showFailoverNotice('这条线路有点慢，正在等房间统一换线', 7000)
           return
         }
+        if (!prefsRef.current.autoFailover) {
+          autoSwappedLinesRef.current.add(swapKey)
+          finalizeAllFailures(cur, '8 秒未出首帧（自动换线已关闭）')
+          return
+        }
         const canSwap = takeAutoSwapBudget(cur)
         if (!canSwap) {
           autoSwappedLinesRef.current.add(swapKey)
@@ -2710,6 +2713,7 @@ export function Player({
   const changeQuality = (level: number) => {
     const hls = hlsRef.current
     if (!hls) return
+    manualQualityRef.current = true
     hls.currentLevel = level
     setQualityLevel(level)
   }

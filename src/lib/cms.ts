@@ -6,6 +6,7 @@
   PlaybackSource,
 } from './library'
 import type { LinePath } from './line-probe'
+import { buildLineEpisodeMeta } from './episodes'
 
 /**
  * 苹果CMS（MacCMS v10）采集接口共享模型。
@@ -477,7 +478,7 @@ export function buildCmsPlayable(
       subtitle: [...new Set([target.name, film.year, film.type, film.remarks].filter(Boolean))].join(' · '),
       url: source.url,
       license: '苹果CMS 聚合',
-      note: `${sources.length}/${film.lines.length} 条线路 · ${reference.episodes.length} 集`,
+      note: `${sources.length}/${film.lines.length} 条线路 · ${buildLineEpisodeMeta(reference).mainCount} 集`,
       tone: ['var(--accent-violet)', 'var(--info)'],
       poster: film.poster || undefined,
       sources,

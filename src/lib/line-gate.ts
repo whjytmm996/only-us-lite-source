@@ -2,8 +2,9 @@ import type { PlaybackSource } from './library'
 import { parseCmsSourceId } from './cms'
 import { lineCleanlinessOf } from './line-cleanliness'
 
-const ACK_KEY = 'only-us-line-gate-ack-v1'
-const MAX_ACKS = 40
+// v2：按「线路 + 干净度」全站记住，不再按每部片重复弹；localStorage 跨会话生效。
+const ACK_KEY = 'only-us-line-gate-ack-v2'
+const MAX_ACKS = 200
 
 export type LinePlayRisk = {
   lineId: string
@@ -15,7 +16,7 @@ export type LinePlayRisk = {
 function readAcks(): string[] {
   if (typeof window === 'undefined') return []
   try {
-    const raw = window.sessionStorage.getItem(ACK_KEY)
+    const raw = window.localStorage.getItem(ACK_KEY)
     if (!raw) return []
     const list = JSON.parse(raw) as unknown
     return Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : []
@@ -26,8 +27,8 @@ function readAcks(): string[] {
 
 /**
  * 开播前的线路风险判定：
- * - 已验证·画面干净：直接放行；
- * - 未抽检 / 已标水印：需要先确认一次，不静默起播；
+ * - 已验证：直接放行；
+ * - 未抽检 / 已标水印：同一线路只确认一次；
  * - 非采集站线路（手动直链、本机片源）：不拦。
  */
 export function cmsLinePlayRisk(source: Pick<PlaybackSource, 'id' | 'name'> & { filmId?: string }, titleName?: string): LinePlayRisk | null {
@@ -40,8 +41,7 @@ export function cmsLinePlayRisk(source: Pick<PlaybackSource, 'id' | 'name'> & { 
     lineId: parsed.lineId,
     sourceName,
     cleanliness,
-    // 确认按「线路 + 影片」记，不跨片免提示：同一线路换一部片仍需重新确认。
-    ackKey: `${parsed.lineId}::${source.filmId ?? titleName ?? ''}::${cleanliness}`,
+    ackKey: `${parsed.lineId}::${cleanliness}`,
   }
 }
 
@@ -53,8 +53,8 @@ export function ackLinePlay(ackKey: string): void {
   if (typeof window === 'undefined' || !ackKey) return
   try {
     const next = [ackKey, ...readAcks().filter(item => item !== ackKey)].slice(0, MAX_ACKS)
-    window.sessionStorage.setItem(ACK_KEY, JSON.stringify(next))
+    window.localStorage.setItem(ACK_KEY, JSON.stringify(next))
   } catch {
-    // 隐私模式或存储受限时只放弃本次会话免提示，不影响继续播放。
+    // 隐私模式或存储受限时只放弃本机记住，不影响继续播放。
   }
 }

@@ -26,9 +26,10 @@ import {
 } from '../lib/cms-availability'
 import { prefetchHls } from '../lib/hls-prefetch'
 import { warmSourceHosts } from '../lib/preconnect'
-import { isLineBlocked, lineCleanlinessOf, refreshLineCleanliness, registerLineSource, sourceKeyOfLineId, type LineCleanliness } from '../lib/line-cleanliness'
+import { isLineBlocked, lineCleanlinessOf, lineTrustLabel, refreshLineCleanliness, registerLineSource, sourceKeyOfLineId, type LineCleanliness } from '../lib/line-cleanliness'
 import { submitFeedback } from '../lib/feedback'
 import { friendlyStorageError } from '../lib/user-error'
+import { DERIVED_EPISODE_RE, EMPTY_LINE_META, buildLineEpisodeMeta, formatEpisodeNumber, formatMissingNumbers, missingNumbersForMeta, seriesEpisodeTotal, type LineEpisodeMeta } from '../lib/episodes'
 
 type Props = {
   /** 详情页片名；聚合接口按这个名字查。 */
@@ -75,104 +76,6 @@ function matchLabel(film: CmsFilm, title: string): string {
 function qualityLabel(remarks: string): string {
   const hit = /(2160p|1080p|720p|480p|4k|8k|hd|高清|超清|蓝光|原画)/i.exec(remarks)
   return hit ? hit[1].toUpperCase() : ''
-}
-
-type EpisodeUnit = '集' | '期' | '话' | '回'
-
-type EpisodeRow = {
-  index: number
-  episode: CmsLine['episodes'][number]
-  derived: boolean
-  explicit: boolean
-  number: number
-  unit: EpisodeUnit
-}
-
-type LineEpisodeMeta = {
-  mainRows: EpisodeRow[]
-  extraRows: EpisodeRow[]
-  mainCount: number
-  maxNumber: number
-  allExplicit: boolean
-  unit: EpisodeUnit
-}
-
-const DERIVED_EPISODE_RE = /(预告|花絮|特辑|彩蛋|解说|片段|幕后|抢先看)/
-const EMPTY_LINE_META: LineEpisodeMeta = { mainRows: [], extraRows: [], mainCount: 0, maxNumber: 0, allExplicit: false, unit: '集' }
-const MAX_REASONABLE_EPISODE = 5000
-
-/** 从真实集名解析集号：支持「第1集 / 第01集 / 第3期 / EP12 / 12」；解析失败返回 null，由调用方按位置兜底。 */
-function parseEpisodeNumber(rawName: string): { number: number; unit: EpisodeUnit } | null {
-  const name = String(rawName ?? '').trim()
-  if (!name) return null
-  const numbered = /第\s*0*(\d+)\s*([集期话回])/u.exec(name)
-  let number = numbered ? Number(numbered[1]) : 0
-  let unit = numbered ? (numbered[2] as EpisodeUnit) : '集'
-  if (!numbered) {
-    const english = /(?:^|[^A-Za-z])(?:EP?|Episode)\s*0*(\d+)\b/i.exec(name)
-    const tail = /^0*(\d+)\s*([集期话回])?$/u.exec(name)
-    const match = english ?? tail
-    if (match) {
-      number = Number(match[1])
-      unit = ((match[2] as EpisodeUnit | undefined) ?? '集')
-    }
-  }
-  if (!Number.isInteger(number) || number < 1 || number > MAX_REASONABLE_EPISODE) return null
-  return { number, unit }
-}
-
-/** 按单条线路构建真实集号元数据：总集数取真实最大集号，缺集只在全部正片都有明确集号时计算。 */
-function buildLineEpisodeMeta(line: CmsLine | undefined): LineEpisodeMeta {
-  const episodes = line?.episodes ?? []
-  const rows: EpisodeRow[] = episodes.map((episode, index) => {
-    const derived = DERIVED_EPISODE_RE.test(episode.name ?? '')
-    const parsed = derived ? null : parseEpisodeNumber(episode.name ?? '')
-    return {
-      index,
-      episode,
-      derived,
-      explicit: Boolean(parsed),
-      number: parsed?.number ?? index + 1,
-      unit: parsed?.unit ?? '集',
-    }
-  })
-  const mainRows = rows.filter(row => !row.derived).sort((a, b) => a.number - b.number || a.index - b.index)
-  const extraRows = rows.filter(row => row.derived).sort((a, b) => a.index - b.index)
-  const explicitRows = mainRows.filter(row => row.explicit)
-  const maxNumber = explicitRows.length > 0
-    ? Math.max(...explicitRows.map(row => row.number), mainRows.length)
-    : mainRows.length
-  const allExplicit = mainRows.length > 0 && explicitRows.length === mainRows.length
-  return {
-    mainRows,
-    extraRows,
-    mainCount: mainRows.length,
-    maxNumber,
-    allExplicit,
-    unit: explicitRows[0]?.unit ?? '集',
-  }
-}
-
-/** 缺集要对照全剧最大集号算：某条线只到第 65 集（其他线有 66 集）也要标出缺第 66 集。 */
-function missingNumbersForMeta(meta: LineEpisodeMeta, seriesMax: number): number[] {
-  const ceiling = Math.max(meta.maxNumber, seriesMax, 0)
-  if (!meta.allExplicit || meta.mainCount === 0 || ceiling > 1000) return []
-  const present = new Set(meta.mainRows.map(row => row.number))
-  const missing: number[] = []
-  for (let number = 1; number <= ceiling; number += 1) {
-    if (!present.has(number)) missing.push(number)
-  }
-  return missing
-}
-
-function formatEpisodeNumber(number: number, unit: EpisodeUnit): string {
-  return `第 ${number} ${unit}`
-}
-
-function formatMissingNumbers(numbers: number[], unit: EpisodeUnit): string {
-  const shown = numbers.slice(0, 6)
-  const label = `第 ${shown.join('、')} ${unit}`
-  return numbers.length > shown.length ? `缺 ${numbers.length} ${unit}（如${label}）` : `缺${label}`
 }
 
 /** 详情页里自动加载的在线播放源：进来就查，选好集数点一下就能看。 */
@@ -292,36 +195,25 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
     const position = new Map(available.map((item, index) => [item.id, index]))
     const dirtyOf = (item: { id: string; sourceName: string }) =>
       isLineWatermarked(item.id) || lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'dirty'
+    // 顺序固定：干净度 > 可播/历史状态 > 原始顺序；测速只更新耗时标签，不再把线路列表来回重排。
     return available.toSorted((a, b) => {
-      const sa = speeds[a.id]
-      const sb = speeds[b.id]
-      // 干净度 > 可播 > 测速速度：脏线无论快慢都排到干净/未抽检线后面。
       const dirtyA = dirtyOf(a)
       const dirtyB = dirtyOf(b)
       if (dirtyA !== dirtyB) return dirtyA ? 1 : -1
-      // 已验证·画面干净 > 未抽检；未知线即使快也不能排到已验证线前面。
       const verifiedA = !dirtyA && lineCleanlinessOf(a.id, a.sourceName, film?.name) === 'clean'
       const verifiedB = !dirtyB && lineCleanlinessOf(b.id, b.sourceName, film?.name) === 'clean'
       if (verifiedA !== verifiedB) return verifiedA ? -1 : 1
       const badA = isLineBad(a.id) || isLineLocked(a.id)
       const badB = isLineBad(b.id) || isLineLocked(b.id)
       if (badA !== badB) return badA ? 1 : -1
-      const rankA = sa ? (sa.ok ? 0 : 2) : 1
-      const rankB = sb ? (sb.ok ? 0 : 2) : 1
-      if (rankA !== rankB) return rankA - rankB
-      if (rankA === 0 && sa && sb) {
-        const scoreA = sa.ms + (sa.path === 'proxy' ? 30 : 0)
-        const scoreB = sb.ms + (sb.path === 'proxy' ? 30 : 0)
-        if (scoreA !== scoreB) return scoreA - scoreB
-      }
       return (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0)
     })
-  }, [film, speeds, watermarkedIds])
+  }, [film, watermarkedIds])
   const cleanLines = allOrderedLines.filter(item => !isDirtyLine(item))
   const allLinesDirty = Boolean(film && allOrderedLines.length > 0 && cleanLines.length === 0)
   // 脏线不删：排序时放到干净线后面，默认折叠进「展开全部线路」，点开仍可主动选。
   const orderedLines = allOrderedLines
-  // P0-2 稳定推荐：只从「已验证·画面干净 + 未标水印 + 未封禁 + 未被健康账本判坏/锁定」的线路里，
+  // P0-2 稳定推荐：只从「已验证 + 未标水印 + 未封禁 + 未被健康账本判坏/锁定」的线路里，
   // 按条目原始顺序取第一条。不依赖瞬时测速回包，刷新/重开详情页不会跳线；无干净线时不给推荐。
   const verifiedCleanLines = film
     ? film.lines.filter(
@@ -354,12 +246,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
     if (film) for (const item of film.lines) map.set(item.id, buildLineEpisodeMeta(item))
     return map
   }, [film])
-  const seriesEpisodeCount = useMemo(() => {
-    if (!film) return 0
-    let max = 0
-    for (const item of film.lines) max = Math.max(max, lineMetaById.get(item.id)?.maxNumber ?? 0)
-    return max
-  }, [film, lineMetaById])
+  const seriesEpisodeCount = useMemo(() => (film ? seriesEpisodeTotal(film.lines) : 0), [film])
   const selectedMeta = line ? lineMetaById.get(line.id) ?? buildLineEpisodeMeta(line) : EMPTY_LINE_META
   const mainRows = selectedMeta.mainRows
   const selectedMissingNumbers = missingNumbersForMeta(selectedMeta, seriesEpisodeCount)
@@ -634,7 +521,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       note: `片名：${film.name} · 线路：${sourceGroupName(line)} · 水印位置：${checkpointLabel}`,
     }).then(result => setFeedbackNotice(result.ok ? '水印已反馈到后台工单' : ''))
     const currentSourceId = line.id.split(':')[0]
-    // 只自动换到已验证·画面干净且同站之外的第一条；没有就停手，让用户手动选线，不拿未抽检线凑数。
+    // 只自动换到已验证且同站之外的第一条；没有就停手，让用户手动选线，不拿未抽检线凑数。
     const next = film.lines.find(
       item =>
         item.id !== line.id &&
@@ -844,7 +731,6 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                         const lineTitle = itemMainCount > 1
                           ? `本线路 ${itemMainCount} 集，全剧 ${seriesEpisodeCount || itemMaxNumber} 集${lineMissing.length > 0 ? `；${formatMissingNumbers(lineMissing, meta?.unit ?? '集')}` : ''}`
                           : undefined
-                        const cleanState = lineCleanlinessOf(item.id, item.sourceName, film?.name)
                         const marked = isDirtyLine(item)
                         const recommended = item.id === recommendedLineId && !marked
                         const mirror = linesExpanded && index > 0
@@ -862,9 +748,14 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                               <span className="cms-line-main">
                                 <strong>{mirror ? `镜像 ${index}` : group.name}</strong>
                                 <span className="cms-line-tags">
-                                  {recommended && cleanState === 'clean' && <span className="cms-line-clean">推荐 · 已验证·画面干净</span>}
-                                  {!recommended && cleanState === 'unknown' && active && <span className="cms-line-unknown">未抽检 · 开播前确认</span>}
-                                  {marked && <span className="cms-line-dirty">已标水印 · 开播前确认</span>}
+                                  {(() => {
+                                    const trust = lineTrustLabel(item.id, item.sourceName, film?.name)
+                                    return (
+                                      <span className={trust === '已验证' ? 'cms-line-clean' : trust === '未抽检' ? 'cms-line-unknown' : 'cms-line-dirty'}>
+                                        {recommended ? `推荐 · ${trust}` : trust}
+                                      </span>
+                                    )
+                                  })()}
                                   {quality && <span className="cms-line-quality">{quality}</span>}
                                   {episodeLabel && <span>{episodeLabel}</span>}
                                 </span>
@@ -944,12 +835,12 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                   </button>
                   {recommendedLine ? (
                     <span className="cms-line-recommend">
-                      推荐线路 · {sourceGroupName(recommendedLine)} · 已验证·画面干净（按干净且可播 + 原始顺序选第一条，不随测速跳线）
+                      推荐线路 · {sourceGroupName(recommendedLine)} · 已验证（按干净且可播 + 原始顺序选第一条，不随测速跳线）
                     </span>
                   ) : line ? (
                     <span className="cms-line-recommend is-unknown">
                       暂无已验证干净推荐线 · 当前默认 {sourceGroupName(line)}
-                      {lineCleanlinessOf(line.id, line.sourceName, film?.name) === 'clean' ? '（已验证·画面干净）' : lineCleanlinessOf(line.id, line.sourceName, film?.name) === 'dirty' ? '（已标可能有水印）' : '（未抽检）'}
+                      {lineCleanlinessOf(line.id, line.sourceName, film?.name) === 'clean' ? '（已验证）' : lineCleanlinessOf(line.id, line.sourceName, film?.name) === 'dirty' ? '（已标可能有水印）' : '（未抽检）'}
                       ，开播前会请你确认换线或继续
                     </span>
                   ) : null}
@@ -973,8 +864,8 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
               <details className="cms-line-tech">
                 <summary>线路信息</summary>
                 <p>
-                  {allLineGroups.length} 个站点 · {film.lines.length} 条线路 · 已验证·画面干净 {allOrderedLines.filter(item => lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'clean').length} 条 · 未抽检 {allOrderedLines.filter(item => lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'unknown').length} 条 ·{' '}
-                  {orderedLines.filter(item => speeds[item.id]?.ok).length} 条可以播；列表按干净度 &gt; 可播 &gt; 实测速度排序，推荐线固定选已验证干净线路中按原始顺序的第一条。
+                  {allLineGroups.length} 个站点 · {film.lines.length} 条线路 · 已验证 {allOrderedLines.filter(item => lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'clean').length} 条 · 未抽检 {allOrderedLines.filter(item => lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'unknown').length} 条 ·{' '}
+                  {orderedLines.filter(item => speeds[item.id]?.ok).length} 条可以播；列表顺序固定（干净度 &gt; 可播状态 &gt; 原始顺序），测速只显示耗时、不重排；推荐线固定选已验证线路中按原始顺序的第一条。
                 </p>
               </details>
             </div>
