@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
-import { createPortal } from 'react-dom'
+import * as Dialog from '@radix-ui/react-dialog'
+import { Bell, Database, Film, MonitorPlay, Sparkles, X } from 'lucide-react'
+import { toast } from 'sonner'
 import { CHANGELOG } from '../lib/changelog'
-import { useNativeDialog } from '../lib/use-native-dialog'
+import { usePreferences, type AppPreferences } from '../lib/prefs'
 
 type Props = {
   open: boolean
@@ -16,132 +17,146 @@ function formatDate(value?: string): string {
   return `${year}年${month}月${day}日`
 }
 
+const TOGGLES: Array<{
+  key: keyof AppPreferences
+  title: string
+  hint: string
+  icon: typeof MonitorPlay
+}> = [
+  { key: 'preferHighQuality', title: '画质偏好', hint: '自动选最高清晰度，播放器里仍可手动改', icon: Sparkles },
+  { key: 'autoFailover', title: '自动换线', hint: '起播失败按测速/可用顺序自动换，最多试 3 条', icon: MonitorPlay },
+  { key: 'syncNotice', title: '同步提示', hint: '换线、接管等房间同步过程给出提示', icon: Bell },
+]
+
 export function SettingsSheet({ open, onClose, version }: Props) {
-  const [rendered, setRendered] = useState(open)
-  const dialogRef = useNativeDialog<HTMLDialogElement>(rendered)
-  const closing = !open
+  const [prefs, updatePrefs] = usePreferences()
   const latest = CHANGELOG[0]
   const older = CHANGELOG.slice(1, 8)
 
-  // 关闭时保留 200ms 播退出动画，再真正卸载；系统减弱动态效果时立即卸载。
-  useEffect(() => {
-    if (open) {
-      setRendered(true)
-      return
-    }
-    if (!rendered) return
-    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
-    const timer = window.setTimeout(() => setRendered(false), reduced ? 0 : 200)
-    return () => window.clearTimeout(timer)
-  }, [open, rendered])
-
-  if (!rendered) return null
-
-  return createPortal(
-    <dialog
-      ref={dialogRef}
-      className={`settings-backdrop${closing ? ' is-closing' : ''}`}
-      aria-label="设置"
-      onCancel={event => {
-        event.preventDefault()
-        if (!closing) onClose()
-      }}
-      onMouseDown={event => {
-        if (closing) return
-        if (event.target === event.currentTarget) onClose()
-      }}
-    >
-      <section className={`settings-sheet${closing ? ' is-closing' : ''}`}>
-        <span className="settings-grabber" aria-hidden="true" />
-        <header className="settings-head">
-          <div className="settings-heading">
-            <strong>设置</strong>
-            <span className="settings-eyebrow">ONLY US</span>
-          </div>
-          <button className="settings-close" type="button" onClick={onClose} aria-label="关闭设置">
-            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-              <path d="M3.2 3.2 12.8 12.8M12.8 3.2 3.2 12.8" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-            </svg>
-          </button>
-        </header>
-        <div className="settings-body">
-          <section className="set-about" aria-label="Only Us">
-            <span className="set-app-icon" aria-hidden="true">
-              <svg viewBox="0 0 32 32" width="27" height="27">
-                <rect x="4" y="7" width="18" height="13" rx="3" fill="currentColor" opacity=".94" />
-                <rect x="20" y="13" width="8" height="12" rx="3" fill="currentColor" opacity=".58" />
-                <circle cx="9" cy="13.5" r="1.6" fill="var(--bg-0)" />
-                <circle cx="17" cy="13.5" r="1.6" fill="var(--bg-0)" />
-              </svg>
-            </span>
-            <div className="set-about-text">
-              <strong>Only Us</strong>
-              <span>两个人的私人影院</span>
+  return (
+    <Dialog.Root open={open} onOpenChange={next => { if (!next) onClose() }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="settings-backdrop" />
+        <Dialog.Content className="settings-sheet" aria-label="设置">
+          <span className="settings-grabber" aria-hidden="true" />
+          <header className="settings-head">
+            <div className="settings-heading">
+              <Dialog.Title asChild><strong>设置</strong></Dialog.Title>
+              <span className="settings-eyebrow">ONLY US</span>
             </div>
-          </section>
-
-          <dl className="set-list">
-            <div className="set-row">
-              <dt>版本</dt>
-              <dd>V{version}</dd>
-            </div>
-            <div className="set-row">
-              <dt>动效</dt>
-              <dd>跟随系统</dd>
-            </div>
-            <div className="set-row">
-              <dt>数据</dt>
-              <dd>只存本机</dd>
-            </div>
-          </dl>
-          <p className="set-footnote">
-            片库与进度只保存在这台设备，不上传服务器；动效跟随系统「减弱动态效果」。
-          </p>
-
-          {latest && (
-            <section className="set-updates" aria-labelledby="set-updates-title">
-              <h3 className="set-section-title" id="set-updates-title">最近更新</h3>
-              <article className="set-release">
-                <header>
-                  <strong>V{latest.version}</strong>
-                  {latest.date ? <time dateTime={latest.date}>{formatDate(latest.date)}</time> : null}
-                </header>
-                <ul>
-                  {latest.items.map(item => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
-              </article>
-              {older.length > 0 && (
-                <details className="set-history">
-                  <summary>
-                    <span>历史版本</span>
-                    <i className="set-history-caret" aria-hidden="true" />
-                  </summary>
-                  <div className="set-history-inner">
-                    {older.map(entry => (
-                      <article className="set-release is-old" key={entry.version}>
-                        <header>
-                          <strong>V{entry.version}</strong>
-                          {entry.date ? <time dateTime={entry.date}>{formatDate(entry.date)}</time> : null}
-                        </header>
-                        <ul>
-                          {entry.items.map(item => (
-                            <li key={item}>{item}</li>
-                          ))}
-                        </ul>
-                      </article>
-                    ))}
-                  </div>
-                </details>
-              )}
+            <Dialog.Close asChild>
+              <button className="settings-close" type="button" aria-label="关闭设置">
+                <X size={14} strokeWidth={2} aria-hidden="true" />
+              </button>
+            </Dialog.Close>
+          </header>
+          <div className="settings-body">
+            <section className="set-about" aria-label="Only Us">
+              <span className="set-app-icon" aria-hidden="true"><Film size={26} /></span>
+              <div className="set-about-text">
+                <strong>Only Us</strong>
+                <span>两个人的私人影院</span>
+              </div>
             </section>
-          )}
 
-          <p className="set-sign">只属于你们两个人的私人影院</p>
-        </div>
-      </section>
-    </dialog>,
-    document.body,
+            <section className="set-prefs" aria-label="播放偏好">
+              <h3 className="set-section-title">偏好</h3>
+              <ul className="set-list">
+                {TOGGLES.map(item => {
+                  const Icon = item.icon
+                  const checked = prefs[item.key]
+                  const switchId = `pref-${item.key}`
+                  return (
+                    <li className="set-row is-switch" key={item.key}>
+                      <span className="set-row-icon" aria-hidden="true"><Icon size={17} /></span>
+                      <label className="set-row-text" htmlFor={switchId}>
+                        <strong>{item.title}</strong>
+                        <span>{item.hint}</span>
+                      </label>
+                      <button
+                        id={switchId}
+                        type="button"
+                        role="switch"
+                        aria-checked={checked}
+                        aria-label={item.title}
+                        className={`set-switch${checked ? ' is-on' : ''}`}
+                        onClick={() => {
+                          updatePrefs({ [item.key]: !checked })
+                          toast.success(`${item.title}已${!checked ? '开启' : '关闭'}`)
+                        }}
+                      >
+                        <span className="set-switch-thumb" aria-hidden="true" />
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            </section>
+
+            <section className="set-info" aria-label="应用信息">
+              <h3 className="set-section-title">应用信息</h3>
+              <dl className="set-list">
+                <div className="set-row is-static">
+                  <span className="set-row-icon" aria-hidden="true"><Film size={17} /></span>
+                  <dt>版本</dt>
+                  <dd>V{version}</dd>
+                </div>
+                <div className="set-row is-static">
+                  <span className="set-row-icon" aria-hidden="true"><Sparkles size={17} /></span>
+                  <dt>动效</dt>
+                  <dd>跟随系统</dd>
+                </div>
+                <div className="set-row is-static">
+                  <span className="set-row-icon" aria-hidden="true"><Database size={17} /></span>
+                  <dt>数据</dt>
+                  <dd>只存本机</dd>
+                </div>
+              </dl>
+            </section>
+            <p className="set-footnote">
+              片库、偏好与进度只保存在这台设备，不上传服务器；动效跟随系统「减弱动态效果」。
+            </p>
+
+            {latest && (
+              <section className="set-updates" aria-labelledby="set-updates-title">
+                <h3 className="set-section-title" id="set-updates-title">最近更新</h3>
+                <article className="set-release">
+                  <header>
+                    <strong>V{latest.version}</strong>
+                    {latest.date ? <time dateTime={latest.date}>{formatDate(latest.date)}</time> : null}
+                  </header>
+                  <ul>
+                    {latest.items.map(item => <li key={item}>{item}</li>)}
+                  </ul>
+                </article>
+                {older.length > 0 && (
+                  <details className="set-history">
+                    <summary>
+                      <span>历史版本</span>
+                      <i className="set-history-caret" aria-hidden="true" />
+                    </summary>
+                    <div className="set-history-inner">
+                      {older.map(entry => (
+                        <article className="set-release is-old" key={entry.version}>
+                          <header>
+                            <strong>V{entry.version}</strong>
+                            {entry.date ? <time dateTime={entry.date}>{formatDate(entry.date)}</time> : null}
+                          </header>
+                          <ul>
+                            {entry.items.map(item => <li key={item}>{item}</li>)}
+                          </ul>
+                        </article>
+                      ))}
+                    </div>
+                  </details>
+                )}
+              </section>
+            )}
+
+            <p className="set-sign">只属于你们两个人的私人影院</p>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }

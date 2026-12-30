@@ -302,3 +302,11 @@ export function resetLineCleanlinessForTest(): void {
   sourceIdNames.clear()
   inflight = null
 }
+
+/** 全站唯一线路信任标签：详情、房内顶部、右侧线路与错误卡都从这里取，禁止各写各的。 */
+export function lineTrustLabel(lineId: string, sourceName?: string, titleName?: string): '已验证' | '未抽检' | '已标水印' {
+  const state = lineCleanlinessOf(lineId, sourceName, titleName)
+  if (state === 'clean') return '已验证'
+  if (state === 'dirty') return '已标水印'
+  return '未抽检'
+}

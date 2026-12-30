@@ -12,7 +12,7 @@ import {
   type TouchEvent as ReactTouchEvent,
   type UIEvent as ReactUIEvent,
 } from 'react'
-import { createPortal } from 'react-dom'
+import * as Dialog from '@radix-ui/react-dialog'
 import type { Film, PlaybackSource } from '../lib/library'
 import type { PlaybackProgress } from '../lib/db'
 import { inferSourceKind, sourceUsableOnThisDevice, sourcesOf } from '../lib/library'
@@ -43,7 +43,6 @@ import { warmSourceHosts } from '../lib/preconnect'
 import { CmsSources } from './CmsSources'
 import { LineGateDialog } from './LineGateDialog'
 import { ackLinePlay, cmsLinePlayRisk, isLinePlayAcked, type LinePlayRisk } from '../lib/line-gate'
-import { useNativeDialog } from '../lib/use-native-dialog'
 import {
   applyCmsRecognition,
   browseCms,
@@ -438,7 +437,9 @@ function HeroCarousel({
   const current = items[index] ?? items[0]
   if (!current) return null
   const typeLabel = current.mediaType === 'tv' ? '剧集' : '电影'
-  const heroPoster = current.poster ?? current.backdrop
+  // 背景与右侧海报不复用同一素材：没有独立剧照时只展示背景，右侧不摆重复海报。
+  const hasDistinctBackdrop = Boolean(current.backdrop && current.backdrop !== current.poster)
+  const heroPoster = hasDistinctBackdrop ? current.poster ?? null : null
   const rating =
     typeof current.voteAverage === 'number' && current.voteAverage > 0 ? current.voteAverage.toFixed(1) : null
   const meta = [current.year, current.genres?.slice(0, 3).join(' / ')].filter(Boolean).join(' · ')
@@ -560,7 +561,7 @@ function HeroCarousel({
               aria-hidden="true"
               style={{
                 backgroundColor: 'var(--bg-2)',
-                backgroundImage: `radial-gradient(circle at 72% 36%, color-mix(in srgb, var(--accent-violet) 26%, transparent), transparent 62%)${
+                backgroundImage: `linear-gradient(180deg, rgba(20,16,32,0.18), rgba(8,7,14,0.62)), radial-gradient(circle at 72% 36%, color-mix(in srgb, var(--accent-violet) 32%, transparent), transparent 62%)${
                   fallbackUrl ? `, url("${fallbackUrl}")` : ''
                 }`,
               }}
@@ -1188,17 +1189,18 @@ function CatalogDetailPanel({
     }
     jumpToSources(catalogCandidates > 0)
   }
-  const confirmLineGate = () => {
+  const confirmLineGate = (remember: boolean) => {
     if (!lineGate) return
     const { film, source, risk, solo } = lineGate
-    ackLinePlay(risk.ackKey)
+    if (remember) ackLinePlay(risk.ackKey)
     setLineGate(null)
     if (solo && onPlaySolo) onPlaySolo(film, source)
     else onPlay(film, source)
   }
-  const switchLineFromGate = () => {
+  const switchLineFromGate = (remember: boolean) => {
     if (!lineGate) return
-    const { source } = lineGate
+    const { source, risk } = lineGate
+    if (remember) ackLinePlay(risk.ackKey)
     setLineGate(null)
     window.setTimeout(() => {
       sourceAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -1384,7 +1386,7 @@ function CatalogDetailPanel({
                 onClick={handlePrimaryPlay}
                 title={
                   catalogRecommendedLine
-                    ? `推荐线路：${catalogRecommendedLine}${catalogRecommendedState === 'clean' ? ' · 已验证·画面干净' : catalogRecommendedState === 'dirty' ? ' · 仅有脏线可用（可能有推广水印）' : ' · 未抽检'}`
+                    ? `推荐线路：${catalogRecommendedLine}${catalogRecommendedState === 'clean' ? ' · 已验证' : catalogRecommendedState === 'dirty' ? ' · 仅有脏线可用（可能有推广水印）' : ' · 未抽检'}`
                     : undefined
                 }
               >
@@ -1401,7 +1403,7 @@ function CatalogDetailPanel({
               {catalogRecommendedLine && (
                 <span className={`dt-line-hint${catalogRecommendedState === 'clean' ? ' is-clean' : catalogRecommendedState === 'dirty' ? ' is-dirty' : ' is-unknown'}`}>
                   推荐线路 · {catalogRecommendedLine}
-                  {catalogRecommendedState === 'clean' ? ' · 已验证·画面干净' : catalogRecommendedState === 'dirty' ? ' · 可能有推广水印' : ' · 未抽检'}
+                  {catalogRecommendedState === 'clean' ? ' · 已验证' : catalogRecommendedState === 'dirty' ? ' · 可能有推广水印' : ' · 未抽检'}
                 </span>
               )}
             </div>
@@ -1719,27 +1721,27 @@ function CatalogDetailModal({
   detailError: string
   onRetry: () => void
 }) {
-  const dialogRef = useNativeDialog<HTMLDialogElement>()
+  const pageRef = useRef<HTMLDivElement>(null)
   const [topbarSolid, setTopbarSolid] = useState(false)
 
   useEffect(() => {
-    const rootEl = dialogRef.current
+    const rootEl = pageRef.current
     const syncTopbar = () => setTopbarSolid((rootEl?.scrollTop ?? 0) > 120)
     rootEl?.addEventListener('scroll', syncTopbar, { passive: true })
     syncTopbar()
     return () => rootEl?.removeEventListener('scroll', syncTopbar)
-  }, [dialogRef])
+  }, [])
 
-  return createPortal(
-    <dialog
-      className={`dt-page${closing ? ' is-closing' : ''}`}
-      aria-label={`${detail.title} 详情`}
-      ref={dialogRef}
-      onCancel={event => {
-        event.preventDefault()
-        onClose()
-      }}
-    >
+  return (
+    <Dialog.Root open onOpenChange={next => { if (!next) onClose() }}>
+      <Dialog.Portal>
+        <Dialog.Content
+          className={`dt-page${closing ? ' is-closing' : ''}`}
+          aria-label={`${detail.title} 详情`}
+          ref={pageRef}
+        >
+          <Dialog.Title className="sr-only">{detail.title} 详情</Dialog.Title>
+          <Dialog.Description className="sr-only">影片详情与在线片源选择</Dialog.Description>
       <header className={`dt-topbar${topbarSolid ? ' is-scrolled' : ''}`}>
         <button className="dt-back" type="button" onClick={onClose} aria-label="返回首页">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -1777,8 +1779,9 @@ function CatalogDetailModal({
         )}
         <CatalogDetailPanel detail={detail} films={films} progress={progress} douban={douban} onPlay={onPlay} onPlaySolo={onPlaySolo} onSaveFilm={onSaveFilm} onOpenFilm={onOpenFilm} />
       </div>
-    </dialog>,
-    document.body,
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }
 
@@ -1791,18 +1794,13 @@ function DetailStateDialog({
   error?: string
   onClose: () => void
 }) {
-  const dialogRef = useNativeDialog<HTMLDialogElement>()
   const loading = kind === 'loading'
   return (
-    <dialog
-      ref={dialogRef}
-      className="dt-page dt-page-state"
-      aria-label={loading ? '正在打开影片详情' : '影片详情打不开'}
-      onCancel={event => {
-        event.preventDefault()
-        onClose()
-      }}
-    >
+    <Dialog.Root open onOpenChange={next => { if (!next) onClose() }}>
+      <Dialog.Portal>
+        <Dialog.Content className="dt-page dt-page-state" aria-label={loading ? '正在打开影片详情' : '影片详情打不开'}>
+          <Dialog.Title className="sr-only">{loading ? '正在打开影片详情' : '影片详情打不开'}</Dialog.Title>
+          <Dialog.Description className="sr-only">正在读取影片资料</Dialog.Description>
       <header className="dt-topbar">
         <button className="dt-back" type="button" onClick={onClose} aria-label="返回首页">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -1826,7 +1824,9 @@ function DetailStateDialog({
           </div>
         )}
       </div>
-    </dialog>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }
 
@@ -1897,6 +1897,67 @@ function suggestionMeta(item: CatalogFilm): string {
     item.year,
     item.voteAverage ? `★ ${item.voteAverage.toFixed(1)}` : '',
   ].filter(Boolean).join(' · ')
+}
+
+const SEARCH_ALIASES: Record<string, string> = {
+  '你的名子': '你的名字', '你的明字': '你的名字', '你的名字。': '你的名字',
+  '吞嗜星空': '吞噬星空', '吞噬心空': '吞噬星空', '斗破苍穷': '斗破苍穹',
+  '凡仁修仙传': '凡人修仙传', '凡人修先传': '凡人修仙传', '遮天蔽日': '遮天',
+  '庆余连': '庆余年', '狂飙1': '狂飙', '流浪地求': '流浪地球', '满江红2': '满江红',
+}
+
+function normalizeSearchText(value: string): string {
+  return value.toLowerCase().replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）\[\]【】_/|]+/g, '')
+}
+
+function editDistanceAtMost(a: string, b: string, max: number): boolean {
+  if (Math.abs(a.length - b.length) > max) return false
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i += 1) {
+    let last = i
+    for (let j = 1; j <= b.length; j += 1) {
+      const temp = prev[j]
+      prev[j] = Math.min(prev[j] + 1, last + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+      last = temp
+    }
+    if (prev[b.length] <= max && i === a.length) return true
+  }
+  return prev[b.length] <= max
+}
+
+function isSubsequence(short: string, long: string): boolean {
+  let i = 0
+  for (const ch of long) {
+    if (ch === short[i]) i += 1
+    if (i >= short.length) return true
+  }
+  return false
+}
+
+/** 空态兜底：简称、错别字、常见别名都给出可点的片名建议，不让用户对着空面板猜。 */
+function fuzzyTitleSuggestions(query: string, titles: string[]): string[] {
+  const raw = query.trim()
+  const key = normalizeSearchText(raw)
+  if (!key) return []
+  const out: string[] = []
+  const add = (title: string) => {
+    if (!title || out.includes(title) || titles.length > 0 && normalizeSearchText(title) === key) return
+    out.push(title)
+  }
+  const alias = SEARCH_ALIASES[raw] ?? SEARCH_ALIASES[key]
+  if (alias) {
+    for (const title of titles) if (normalizeSearchText(title).includes(normalizeSearchText(alias))) add(title)
+    if (out.length === 0) add(alias)
+  }
+  const maxDistance = key.length >= 6 ? 2 : key.length >= 3 ? 1 : 0
+  for (const title of titles) {
+    const norm = normalizeSearchText(title)
+    if (!norm) continue
+    if (norm.includes(key) || (key.length >= 2 && norm.length <= 18 && isSubsequence(key, norm))) add(title)
+    else if (maxDistance > 0 && norm.length <= 16 && editDistanceAtMost(key, norm, maxDistance)) add(title)
+    if (out.length >= 4) break
+  }
+  return out.slice(0, 4)
 }
 
 /** 采集站摘要 → 首页/轨道用的目录条目；没有 TMDB 身份，点开走本地详情再查片源线路。 */
@@ -2187,6 +2248,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   const [suggestClosed, setSuggestClosed] = useState(false)
   const [remoteSuggestions, setRemoteSuggestions] = useState<CatalogFilm[]>([])
   const [suggestPendingKey, setSuggestPendingKey] = useState<string | null>(null)
+  const [suggestEmptyReady, setSuggestEmptyReady] = useState(false)
   const [chipFade, setChipFade] = useState<'none' | 'left' | 'right' | 'both'>('none')
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const suggestCacheRef = useRef(new Map<string, { at: number; items: CatalogFilm[] }>())
@@ -2744,6 +2806,31 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
 
   const suggestLoading = suggestPendingKey !== null && suggestPendingKey === query.trim().toLowerCase()
 
+  const searchGuessTitles = useMemo(() => {
+    const list: string[] = []
+    const seen = new Set<string>()
+    for (const item of [...homeCmsCatalog, ...trendingWithSources]) {
+      const key = normalizeSearchText(item.title)
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      list.push(item.title)
+      if (list.length >= 160) break
+    }
+    return list
+  }, [homeCmsCatalog, trendingWithSources])
+  const emptyTitleSuggestions = useMemo(
+    () => (suggestions.length === 0 && query.trim() ? fuzzyTitleSuggestions(query, searchGuessTitles) : []),
+    [suggestions.length, query, searchGuessTitles],
+  )
+  useEffect(() => {
+    if (mode !== 'idle' || !searchFocus || suggestClosed || !query.trim() || suggestions.length > 0 || suggestLoading) {
+      setSuggestEmptyReady(false)
+      return
+    }
+    const timer = window.setTimeout(() => setSuggestEmptyReady(true), 420)
+    return () => window.clearTimeout(timer)
+  }, [mode, searchFocus, suggestClosed, query, suggestions.length, suggestLoading])
+
   // 远程联想：150ms 防抖、单次 2.5s 超时、失败静默；本地已有 6 条或不在首页时不发请求。
   useEffect(() => {
     const requestId = ++suggestRequestIdRef.current
@@ -2939,12 +3026,19 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     }
   }
 
-  // 大图首页直接用「今晚可看」实时片单的前 5 部，和旧版一样让最新上架片进首屏。
+  // 大图首页选 5 部：避开「今晚可看」前 5 部，避免首屏与第一轨完全重复；候选不足时才从剩余片单补齐。
   const heroItems = useMemo(() => {
-    if (useCmsHome) return homeCmsCatalog.slice(0, 5)
+    if (useCmsHome) {
+      const tonightTop = new Set(cmsGenreRail.slice(0, 5).map(item => item.id))
+      const pool = homeCmsCatalog.filter(item => !tonightTop.has(item.id))
+      const picked = pool.slice(0, 5)
+      if (picked.length >= 5) return picked
+      const pickedIds = new Set(picked.map(item => item.id))
+      return [...picked, ...homeCmsCatalog.filter(item => !pickedIds.has(item.id)).slice(0, 5 - picked.length)].slice(0, 5)
+    }
     const complete = trendingWithSources.filter(item => item.backdrop && item.overview)
     return (complete.length > 0 ? complete : trendingWithSources).slice(0, 5)
-  }, [useCmsHome, homeCmsCatalog, trendingWithSources])
+  }, [useCmsHome, homeCmsCatalog, cmsGenreRail, trendingWithSources])
   // 首页大图是点击率最高的入口：等海报和首屏稳定 1.8 秒后，悄悄预取前 3 部的详情。
   // 不抢首屏带宽，用户点进去时直接命中缓存。
   useEffect(() => {
@@ -3450,7 +3544,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     setDeepError('')
   }
 
-  const suggestOpen = (suggestions.length > 0 || suggestLoading) && searchFocus && !suggestClosed && mode === 'idle'
+  const suggestOpen = (suggestions.length > 0 || suggestLoading || suggestEmptyReady) && searchFocus && !suggestClosed && mode === 'idle'
   const chooseSuggestion = (item: CatalogFilm) => {
     cancelSuggestionFetch()
     setQuery(item.title)
@@ -3659,6 +3753,44 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
                     <div className="search-suggest-status" role="status" aria-live="polite">
                       <i aria-hidden="true" />
                       正在找更多…
+                    </div>
+                  )}
+                  {suggestions.length === 0 && !suggestLoading && suggestEmptyReady && (
+                    <div className="search-suggest-empty" role="status" aria-live="polite">
+                      <strong>没找到「{query.trim()}」</strong>
+                      <p>检查一下错别字，或者试试更短的片名。</p>
+                      {emptyTitleSuggestions.length > 0 && (
+                        <div className="search-suggest-guess">
+                          <span>你是不是要找：</span>
+                          {emptyTitleSuggestions.map(title => (
+                            <button
+                              key={title}
+                              type="button"
+                              onMouseDown={event => event.preventDefault()}
+                              onClick={() => {
+                                setQuery(title)
+                                setSuggestClosed(true)
+                                setSearchFocus(false)
+                                void runSearch(title)
+                              }}
+                            >
+                              {title}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        className="search-empty-cta"
+                        onMouseDown={event => event.preventDefault()}
+                        onClick={() => {
+                          setSearchFocus(false)
+                          setSuggestClosed(true)
+                          void submitSearch()
+                        }}
+                      >
+                        直接搜索「{query.trim()}」
+                      </button>
                     </div>
                   )}
                 </div>

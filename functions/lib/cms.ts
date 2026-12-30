@@ -193,6 +193,39 @@ function m3u8Url(raw: string): string | null {
   return /^https?:\/\//i.test(value) && M3U8_RE.test(value) ? value : null
 }
 
+function episodeNumber(name: string): number | null {
+  const numbered = /第\s*0*(\d+)\s*[集期话回]/u.exec(name)
+  let number = numbered ? Number(numbered[1]) : 0
+  if (!numbered) {
+    const english = /(?:^|[^A-Za-z])(?:EP?|Episode)\s*0*(\d+)\b/i.exec(name)
+    const tail = /^0*(\d+)\s*[集期话回]?$/u.exec(name)
+    const match = english ?? tail
+    if (match) number = Number(match[1])
+  }
+  return Number.isInteger(number) && number >= 1 && number <= 5000 ? number : null
+}
+
+function canonicalEpisodeStats(episodes: CmsEpisode[]): { mainCount: number; maxNumber: number } {
+  const seen = new Set<number>()
+  const explicit: number[] = []
+  let unnumbered = 0
+  for (const episode of episodes) {
+    const name = episode.name || ''
+    if (/(预告|花絮|特辑|彩蛋|解说|片段|幕后|抢先看)/.test(name)) continue
+    const num = episodeNumber(name)
+    if (num === null) {
+      unnumbered += 1
+      continue
+    }
+    if (seen.has(num)) continue
+    seen.add(num)
+    explicit.push(num)
+  }
+  const mainCount = explicit.length + unnumbered
+  const maxNumber = explicit.length ? Math.max(...explicit) : mainCount
+  return { mainCount, maxNumber }
+}
+
 /**
  * 解析 vod_play_from + vod_play_url。
  * $$$ 分线路、# 分剧集、$ 分集名和地址；只保留 http(s) 的 .m3u8，线路内按 URL 去重。
@@ -204,6 +237,7 @@ export function parsePlayUrl(source: CmsSourceConfig, playFrom: unknown, playUrl
 
   groups.forEach((group, index) => {
     const seen = new Set<string>()
+    const seenNumbers = new Set<number>()
     const episodes: CmsEpisode[] = []
 
     for (const item of group.split('#')) {
@@ -213,8 +247,16 @@ export function parsePlayUrl(source: CmsSourceConfig, playFrom: unknown, playUrl
       const name = splitAt >= 0 ? entry.slice(0, splitAt).trim() : ''
       const url = m3u8Url(splitAt >= 0 ? entry.slice(splitAt + 1) : entry)
       if (!url || seen.has(url)) continue
+      const episodeName = name || `第${episodes.length + 1}集`
+      // 正片同集号只留第一条：采集站常混入重复集号，详情与房内集数必须同一个口径。
+      const derived = /(预告|花絮|特辑|彩蛋|解说|片段|幕后|抢先看)/.test(episodeName)
+      const parsed = derived ? null : episodeNumber(episodeName)
+      if (parsed !== null) {
+        if (seenNumbers.has(parsed)) continue
+        seenNumbers.add(parsed)
+      }
       seen.add(url)
-      episodes.push({ name: name || `第${episodes.length + 1}集`, url })
+      episodes.push({ name: episodeName, url })
     }
 
     if (episodes.length === 0) return
@@ -473,7 +515,7 @@ function moodsOf(genres: string[]): string[] {
 }
 
 function toBrowseFilm(film: CollectedFilm, options: { includeRawScore?: boolean } = {}): CmsBrowseFilm {
-  const episodes = film.lines.reduce((max, line) => Math.max(max, line.episodes.length), 0)
+  const episodes = film.lines.reduce((max, line) => Math.max(max, canonicalEpisodeStats(line.episodes).maxNumber), 0)
   const enrich = film.enrich
   const genres = enrich ? standardGenres(film) : genreKeywordInCmsType(film.type)
   const category = enrich || genres.length > 0 ? categoryOf(film, genres, episodes) : undefined

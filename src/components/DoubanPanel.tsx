@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import * as Dialog from '@radix-ui/react-dialog'
 import type { Film, PlaybackSource } from '../lib/library'
 import { getDoubanSubject, type DoubanSubject, type DoubanSuggestion } from '../lib/douban'
 import { CmsSources } from './CmsSources'
-import { useNativeDialog } from '../lib/use-native-dialog'
 
 /**
  * 豆瓣条目面板：TMDB 之外的兜底入口。
@@ -25,7 +24,6 @@ export function DoubanPanel({
   const [subject, setSubject] = useState<DoubanSubject | null>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const goButtonRef = useRef<HTMLButtonElement | null>(null)
-  const dialogRef = useNativeDialog<HTMLDialogElement>()
 
   useEffect(() => {
     const controller = new AbortController()
@@ -51,16 +49,12 @@ export function DoubanPanel({
   const poster = subject?.poster || item.poster
   const rating = subject?.rating
 
-  return createPortal(
-    <dialog
-      ref={dialogRef}
-      className="dt-page db-page"
-      aria-label={`豆瓣条目 ${title}`}
-      onCancel={event => {
-        event.preventDefault()
-        onClose()
-      }}
-    >
+  return (
+    <Dialog.Root open onOpenChange={next => { if (!next) onClose() }}>
+      <Dialog.Portal>
+        <Dialog.Content className="dt-page db-page" aria-label={`豆瓣条目 ${title}`}>
+          <Dialog.Title className="sr-only">豆瓣条目 {title}</Dialog.Title>
+          <Dialog.Description className="sr-only">豆瓣资料、热评与在线片源选择</Dialog.Description>
       <header className="dt-topbar">
         <button className="dt-back" type="button" onClick={onClose} aria-label="返回首页">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -141,7 +135,8 @@ export function DoubanPanel({
           ) : null}
         </p>
       </div>
-    </dialog>,
-    document.body,
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }
