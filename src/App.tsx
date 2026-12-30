@@ -16,6 +16,8 @@ import {
   isLineLocked,
   isLineWatermarked,
   lineHealthOf,
+  lineSpeedLabel,
+  type LineSpeedLabel,
   linePreferenceScore,
   setLineWatermarked,
   markLineVersionMismatch,
@@ -217,21 +219,9 @@ function continueFilmKey(film: Film): string {
   return `title:${title}`
 }
 
-/** 房间侧栏线路标签：只读本机已有账本，不额外发探测；没记录就不显示。 */
-function roomLineHealthTag(lineId: string): { text: string; tone: 'fast' | 'ok' | 'slow' | 'bad' | 'locked' } | null {
-  if (!lineId) return null
-  if (isLineLocked(lineId)) return { text: '已锁定', tone: 'locked' }
-  const health = lineHealthOf(lineId)
-  if (!health) return null
-  if (isLineBad(lineId)) return { text: '不稳', tone: 'bad' }
-  if ((health.ok ?? 0) > 0) {
-    const ms = health.ms ?? 0
-    if (ms > 0 && ms <= 1200) return { text: '快', tone: 'fast' }
-    if (ms > 3000 || (health.slow ?? 0) > 0) return { text: '慢', tone: 'slow' }
-    return { text: '可播', tone: 'ok' }
-  }
-  if ((health.fail ?? 0) > 0 || (health.slow ?? 0) > 0) return { text: '不稳', tone: 'bad' }
-  return null
+/** 房间侧栏线路标签：与详情/本机片源共用 lineSpeedLabel，只读本机账本，不额外发探测。 */
+function roomLineHealthTag(lineId: string): LineSpeedLabel | null {
+  return lineSpeedLabel(lineId)
 }
 
 /** 房间侧栏默认只露当前线路 + 健康度前 2；其余线路收进「更多线路（N）」。 */

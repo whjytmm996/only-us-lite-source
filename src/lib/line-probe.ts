@@ -367,6 +367,46 @@ export function speedFailText(speed: LineSpeed | undefined): string {
   }
 }
 
+export type LineSpeedTone = 'fast' | 'ok' | 'slow' | 'bad' | 'locked' | 'checking'
+export type LineSpeedLabel = { text: string; tone: LineSpeedTone }
+
+/** 失败原因的唯一词表：详情、房内、本机片源都用这一套，禁止另起“不稳/可以播”。 */
+export function lineFailReasonText(reason?: string): string {
+  const value = reason || ''
+  if (value.includes('源站拒')) return '源站拒'
+  if (value.includes('直连被拦')) return '直连被拦'
+  if (value.includes('连不上')) return '连不上'
+  if (value.includes('分片')) return '无分片'
+  if (value.includes('超时')) return '超时'
+  return '不稳'
+}
+
+function speedLabelFromMs(ms: number, slow = 0): LineSpeedLabel {
+  if (ms > 0 && ms <= 1200) return { text: '快', tone: 'fast' }
+  if (ms > 3000 || slow > 0) return { text: '慢', tone: 'slow' }
+  return { text: '可播', tone: 'ok' }
+}
+
+/**
+ * 全站唯一速度/可用性标签：抽检状态由 line-cleanliness 的 lineTrustLabel 负责，这里只负责第二字段。
+ * 详情页有实时测速时传 live；房内/本地片源读同一本机健康账本，不额外发请求。
+ */
+export function lineSpeedLabel(lineId: string, live?: LineSpeed): LineSpeedLabel | null {
+  if (!lineId && !live) return null
+  if (lineId && isLineLocked(lineId)) return { text: '已锁定', tone: 'locked' }
+  if (live) {
+    if (live.ok) return speedLabelFromMs(live.ms)
+    return { text: live.reason === 'network' ? '连不上' : live.reason === 'blocked' ? '源站拒' : live.reason === 'cors' ? '直连被拦' : live.reason === 'empty' ? '无分片' : '超时', tone: 'bad' }
+  }
+  const health = lineHealthOf(lineId)
+  if (!health) return null
+  if (isLineBad(lineId)) return { text: health.lastReason ? lineFailReasonText(health.lastReason) : '不稳', tone: 'bad' }
+  if ((health.ok ?? 0) > 0) return speedLabelFromMs(health.ms ?? 0, health.slow ?? 0)
+  if ((health.fail ?? 0) > 0) return { text: health.lastReason ? lineFailReasonText(health.lastReason) : '不稳', tone: 'bad' }
+  if ((health.slow ?? 0) > 0) return { text: '慢', tone: 'slow' }
+  return null
+}
+
 /**
  * 线路健康度：跨会话记住「哪条线老超时 / 老慢 / 播放失败」，连续两次就判坏。
  * 只存线路 id（采集站级），一次成功立刻清零，7 天不用自动衰减。

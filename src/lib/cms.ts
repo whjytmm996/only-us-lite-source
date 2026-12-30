@@ -213,7 +213,7 @@ export async function browseCms(query: string, signal?: AbortSignal): Promise<Cm
 }
 
 /** 首页可播片单缓存：按上海自然日固定一份快照，刷新不重拉、不覆盖当天已识别的片单。 */
-const HOME_CACHE_KEY = 'only-us-cms-home-v10'
+const HOME_CACHE_KEY = 'only-us-cms-home-v11'
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 function shanghaiDayKey(now = Date.now()): string {
   return new Date(now + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10)
