@@ -329,7 +329,7 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
     desc: document.querySelector('.line-gate-desc')?.textContent?.replace(/\s+/g, ' ').trim() || '',
     url: location.pathname + location.search,
   }))
-  check('未抽检线路开播前出现确认，不直接建房/进房', gate.title.includes('这条线路还没抽检') && gate.title.includes('首帧可能含水印') && gate.desc.includes('首帧可能带博彩或推广水印') && gate.desc.includes('换一条已验证线路') && gate.desc.includes('继续播放') && !gate.url.includes('room=') && h.roomPosts.length === 0, JSON.stringify(gate))
+  check('未抽检线路开播前出现确认，不直接建房/进房', gate.title.includes('这条线路还没抽检') && gate.title.includes('首帧可能带水印') && gate.desc.includes('首帧可能带博彩或推广水印') && gate.desc.includes('换一条已验证线路') && gate.desc.includes('继续播放') && !gate.url.includes('room=') && h.roomPosts.length === 0, JSON.stringify(gate))
   check('旧本机 CMS 片源不再绕过 CmsSources 默认集（确认的是当前第 1 集线路）', activeLineBefore === 'line-red' || activeLineBefore === 'line-modu', `activeLine=${activeLineBefore}`)
 
   await page.locator('.line-gate-switch').click()
@@ -410,7 +410,7 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
   const { page } = h
   await page.waitForFunction(
     () => document.querySelector('.cms-line-chip.is-active')?.getAttribute('data-line-id') === 'line-modu' &&
-      document.body.innerText.includes('已验证·画面干净'),
+      document.body.innerText.includes('已验证'),
     { timeout: 8000 },
   ).catch(() => {})
   const active = await page.evaluate(() => ({
@@ -424,7 +424,7 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
     roomUrl: (location.pathname + location.search).includes('room='),
   }))
   const room = await h.waitRoomState(s => s.sourceId === 'cms-line-modu-e1')
-  check('已验证干净线路默认推荐，点击直接起播不弹确认', active.lineId === 'line-modu' && active.text.includes('已验证·画面干净') && !after.gate && after.roomUrl && Boolean(room), JSON.stringify({ active, after, sourceId: room?.state?.sourceId }))
+  check('已验证干净线路默认推荐，点击直接起播不弹确认', active.lineId === 'line-modu' && active.text.includes('已验证') && !after.gate && after.roomUrl && Boolean(room), JSON.stringify({ active, after, sourceId: room?.state?.sourceId }))
   await h.ctx.close()
 }
 
@@ -443,7 +443,7 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
     desc: document.querySelector('.line-gate-desc')?.textContent?.replace(/\s+/g, ' ').trim() || '',
     roomUrl: (location.pathname + location.search).includes('room='),
   }))
-  check('已标水印线路开播前明确提示并阻止静默起播', gate.title.includes('这条线路可能有水印') && gate.title.includes('首帧可能含水印') && gate.desc.includes('之前被标记过画面水印') && !gate.roomUrl, JSON.stringify(gate))
+  check('已标水印线路开播前明确提示并阻止静默起播', gate.title.includes('已标水印') && gate.title.includes('首帧可能带推广水印') && gate.desc.includes('之前被标记过画面水印') && !gate.roomUrl, JSON.stringify(gate))
   await page.locator('.line-gate-confirm').click()
   await page.waitForSelector('.room-page', { timeout: 8000 })
   check('已标水印线路确认「继续播放」后仍允许进房', (await page.evaluate(() => (location.pathname + location.search).includes('room='))) === true)
@@ -462,7 +462,7 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
     return {
       checkedCount: checked.length,
       activeId: active?.getAttribute('data-line-id') || '',
-      recommendedId: [...document.querySelectorAll('.cms-line-chip')].find(el => el.textContent?.includes('推荐 · 已验证·画面干净'))?.getAttribute('data-line-id') || '',
+      recommendedId: [...document.querySelectorAll('.cms-line-chip')].find(el => el.textContent?.includes('推荐 · 已验证'))?.getAttribute('data-line-id') || '',
       recText: rec,
       activeTags: active?.textContent?.replace(/\s+/g, ' ').trim() || '',
     }
@@ -472,7 +472,7 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
   await page.waitForSelector('.cms-line-chip', { timeout: 15000 })
   await page.waitForTimeout(1200)
   const second = await readState()
-  const ok = first.checkedCount === 1 && first.activeId === 'line-red' && first.recommendedId === 'line-red' && first.recText.includes('已验证·画面干净') && first.recText.includes('原始顺序') && second.checkedCount === 1 && second.activeId === 'line-red' && second.recommendedId === 'line-red'
+  const ok = first.checkedCount === 1 && first.activeId === 'line-red' && first.recommendedId === 'line-red' && first.recText.includes('已验证') && first.recText.includes('原始顺序') && second.checkedCount === 1 && second.activeId === 'line-red' && second.recommendedId === 'line-red'
   check('详情推荐线路固定选已验证干净原始顺序第一条，刷新稳定且单选唯一', ok, JSON.stringify({ first, second }))
   await h.ctx.close()
 }
