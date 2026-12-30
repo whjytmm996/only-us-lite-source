@@ -201,6 +201,36 @@ if (!VERIFY_ONLY) {
     syncOk = false
   } else {
     console.log(`✅ 生产已切到新构建 · ${matched.version} · ${matched.commit?.slice(0, 7) ?? '?'} · ${matched.builtAt} · distSha256 ${String(matched.distSha256 || '').slice(0, 12)}…`)
+    // /build.json 先切、sw.js/HTML/JS 资产在边缘可能晚几秒：等静态资源同代再跑生产门禁，避免把传播窗口误判成页面失败。
+    const assetDeadline = Date.now() + 90000
+    let assetReady = false
+    let lastAsset = '未检查'
+    while (Date.now() < assetDeadline) {
+      try {
+        const [swRes, htmlRes] = await Promise.all([
+          fetch(`${BASE}/sw.js?t=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(10000) }),
+          fetch(`${BASE}/?t=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(10000) }),
+        ])
+        const swText = await swRes.text()
+        const html = await htmlRes.text()
+        const src = (html.match(/\/assets\/index-[A-Za-z0-9_-]+\.js/) ?? [])[0] ?? ''
+        const jsOk = Boolean(src) && (await fetch(`${BASE}${src}?t=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(10000) })).ok
+        lastAsset = `sw=${swText.includes(matched.sw) ? 'same' : 'old'} js=${src || 'missing'}/${jsOk ? 'ok' : 'fail'}`
+        if (swRes.ok && swText.includes(matched.sw) && jsOk) {
+          assetReady = true
+          break
+        }
+      } catch (error) {
+        lastAsset = error instanceof Error ? error.message : String(error)
+      }
+      await sleep(3000)
+    }
+    if (assetReady) {
+      console.log(`✅ 静态资源与 SW 已同步 · ${lastAsset}`)
+    } else {
+      console.error(`❌ 生产静态资源 90 秒内未与 build.json 同代（${lastAsset}），跳过后续实测以免拿混合版本误判。`)
+      syncOk = false
+    }
   }
 }
 

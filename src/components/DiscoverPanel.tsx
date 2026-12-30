@@ -3080,7 +3080,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     }
     const complete = trendingWithSources.filter(item => item.backdrop && item.overview)
     return (complete.length > 0 ? complete : trendingWithSources).slice(0, 5)
-  }, [useCmsHome, homeCmsCatalog, cmsGenreRail, trendingWithSources])
+  }, [useCmsHome, homeCmsCatalog, trendingWithSources])
   // 首页大图是点击率最高的入口：等海报和首屏稳定 1.8 秒后，悄悄预取前 3 部的详情。
   // 不抢首屏带宽，用户点进去时直接命中缓存。
   useEffect(() => {
