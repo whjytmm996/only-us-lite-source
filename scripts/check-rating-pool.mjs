@@ -4,7 +4,7 @@
  * 1) 只增不减（降分/缺海报/查不到都不删行）
  * 2) 过期降权（新鲜条目排在过期高分之前）
  * 3) 定时复核（批次轮转、24h 内不重复占用批次、刷新时间可查）
- * 4) 缓存补池只补 ≥7.0 且有海报的条目
+ * 4) 缓存补池收所有真实评分（>0）且有海报的条目，高分读取仍按 ≥7.0 过滤
  */
 import { DatabaseSync } from 'node:sqlite'
 import { build } from 'esbuild'
@@ -128,9 +128,9 @@ globalThis.fetch = async url => {
 
 // 第一轮：batch=1，应先复核最旧的 Old Classic；同时缓存补池
 const run1 = await refreshRatingPool(env, { batchSize: 1, scanCache: true })
-if (run1.added !== 1) throw new Error(`缓存补池预期 +1，实际 ${run1.added}`)
+if (run1.added !== 2) throw new Error(`缓存补池预期 +2（达标 + 低分都入库），实际 ${run1.added}`)
 if (run1.checked !== 1 || run1.refreshed !== 1) throw new Error(`首轮复核预期 checked=1 refreshed=1，实际 ${JSON.stringify(run1)}`)
-if (run1.total !== 5) throw new Error(`池子行数应只增不减（4+1=5），实际 ${run1.total}`)
+if (run1.total !== 6) throw new Error(`池子行数应只增不减（4+2=6），实际 ${run1.total}`)
 
 // 第二轮：batch=2，应复核最旧的 Drop Film（降分）与 Cache Add（上游失败），都不删行
 const dropBefore = db.prepare("SELECT rating, updated_at FROM cms_rating_pool WHERE pool_key = 'v3:drop film|2026'").get()
@@ -138,15 +138,15 @@ const run2 = await refreshRatingPool(env, { batchSize: 2, scanCache: true })
 if (run2.checked !== 2 || run2.kept !== 1 || run2.failed !== 1) {
   throw new Error(`第二轮应 checked=2 kept=1 failed=1，实际 ${JSON.stringify(run2)}`)
 }
-if (run2.total !== 5) throw new Error(`失败/降分不得删行，实际总数 ${run2.total}`)
+if (run2.total !== 6) throw new Error(`失败/降分不得删行，实际总数 ${run2.total}`)
 const dropAfter = db.prepare("SELECT rating, updated_at FROM cms_rating_pool WHERE pool_key = 'v3:drop film|2026'").get()
 if (dropAfter.rating !== dropBefore.rating || dropAfter.updated_at !== dropBefore.updated_at) {
   throw new Error('降分条目被改写了原行（应只记核对、保留原行降权）')
 }
 
-// 第三轮：补核对剩余两条（Fresh Film / No Poster Film）
+// 第三轮：补核对剩余三条（No Poster Film / Cache Add / Cache Low）
 const run3 = await refreshRatingPool(env, { batchSize: 4, scanCache: true })
-if (run3.checked !== 2 || run3.total !== 5) throw new Error(`第三轮应 checked=2 且总行数不变，实际 ${JSON.stringify(run3)}`)
+if (run3.checked !== 3 || run3.total !== 6) throw new Error(`第三轮应 checked=3 且总行数不变，实际 ${JSON.stringify(run3)}`)
 
 // 第四轮：24h 内所有候选都核对过，不应再外呼
 const callsBefore = calls.length
@@ -155,7 +155,7 @@ if (run4.checked !== 0) throw new Error(`24h 内不应重复复核，实际 chec
 if (calls.length !== callsBefore) throw new Error('无候选时仍发出了外网请求')
 
 const status = await getRatingPoolStatus(env)
-if (status.total !== 5 || status.lastRefreshAt !== run4.lastRefreshAt || !status.lastRefreshAt) {
+if (status.total !== 6 || status.lastRefreshAt !== run4.lastRefreshAt || !status.lastRefreshAt) {
   throw new Error(`状态接口字段不符：${JSON.stringify(status)}`)
 }
 if (status.qualifying !== 4) throw new Error(`达标数预期 4（Old/Drop 原行/Fresh/Cache Add），实际 ${status.qualifying}`)

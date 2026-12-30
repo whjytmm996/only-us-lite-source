@@ -228,9 +228,11 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
       bgOpacity: cs?.opacity ?? '',
       bgTransition: cs?.transitionDuration ?? '',
       hasPoster: Boolean(poster && poster.getBoundingClientRect().width > 0),
+      allowNoPoster: Boolean(bg && bg.classList.contains('is-cms')),
+      sameMedia: Boolean(poster && bg && bg.getAttribute('src') === poster.getAttribute('src')),
     }
   })
-  check(`${label} Hero 同帧单背景无叠层淡入（无残影）`, (viewport.width <= 640 || heroState.hasPoster) && heroState.bgCount === 1 && heroState.bgOpacity === '1' && heroState.bgTransition.split(',').every(v => v.trim() === '0s'), JSON.stringify(heroState))
+  check(`${label} Hero 同帧单背景无叠层淡入（无残影）`, (viewport.width <= 640 || heroState.hasPoster || heroState.allowNoPoster) && !heroState.sameMedia && heroState.bgCount === 1 && heroState.bgOpacity === '1' && heroState.bgTransition.split(',').every(v => v.trim() === '0s'), JSON.stringify(heroState))
 
   /* ---------- 高分轨道数据源（1.8.40 起 CMS 模式走可播池，异常时回退 TMDB） ---------- */
   const topRatedData = topRatedResponse ? await topRatedResponse.json().catch(() => null) : null
@@ -253,7 +255,7 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     const runningTitles = new Set(running?.titles ?? [])
     const liveRe = /(足球|篮球|NBA|CBA|英超|西甲|意甲|德甲|欧冠|中超|世界杯|联赛|赛事|录像)/i
     const cached = await page.evaluate(() => {
-      try { return JSON.parse(window.localStorage.getItem('only-us-cms-home-v10') || 'null')?.value ?? null } catch { return null }
+      try { return JSON.parse(window.localStorage.getItem('only-us-cms-home-v11') || 'null')?.value ?? null } catch { return null }
     })
     const recognized = Array.isArray(cached?.films) ? cached.films : []
     const ratedNames = recognized

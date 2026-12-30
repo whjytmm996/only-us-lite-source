@@ -387,7 +387,8 @@ async function readPoolMeta(env: { ROOM_DB?: unknown }): Promise<Record<string, 
 }
 
 /**
- * 写入评分池：只收 TMDB / 豆瓣真实评分 ≥ 7.0 且有海报的条目；
+ * 写入评分池：收所有 TMDB / 豆瓣真实评分（>0）且有海报的条目；
+ * 高分轨读取时再按 ≥7.0 过滤，今晚可看轨可复用低分评分，避免有分片被库存阈值直接丢掉。
  * 只做 UPSERT，永不 DELETE，过期条目由读取排序降权并等待定时复核。
  */
 async function writeRatingPool(env: { ROOM_DB?: unknown }, entries: RatedPoolEntry[]): Promise<void> {
@@ -396,7 +397,7 @@ async function writeRatingPool(env: { ROOM_DB?: unknown }, entries: RatedPoolEnt
   const unique = new Map<string, RatedPoolEntry>()
   for (const entry of entries) {
     const vote = Number(entry?.enrichment?.voteAverage) || 0
-    if (!entry || vote < RATING_POOL_MIN_RATING || !entry.enrichment.poster) continue
+    if (!entry || vote <= 0 || !entry.enrichment.poster) continue
     const key = tmdbCacheKey(entry.sourceName || entry.name, entry.year)
     const prev = unique.get(key)
     if (!prev || (entry.updatedAt || 0) >= (prev.updatedAt || 0)) unique.set(key, entry)
@@ -492,7 +493,7 @@ export async function readRatedPool(
           const estimate = Number(row.expires_at) - CACHE_POSITIVE_TTL_MS
           const checkedAt = Number.isFinite(estimate) && estimate > 0 ? Math.min(now, estimate) : now
           const entry = cacheRecordToPoolEntry(String(row.cache_key), JSON.parse(row.data) as CacheRecord, checkedAt)
-          if (entry && Number(entry.enrichment.voteAverage) >= minRating && entry.enrichment.poster) backfilled.push(entry)
+          if (entry && Number(entry.enrichment.voteAverage) > 0 && entry.enrichment.poster) backfilled.push(entry)
         } catch {
           /* 损坏缓存忽略 */
         }
@@ -573,7 +574,7 @@ export async function getRatingPoolStatus(env: { ROOM_DB?: unknown }): Promise<R
     ...stats,
     lastRefreshAt: typeof lastRefresh?.lastRefreshAt === 'number' ? Number(lastRefresh.lastRefreshAt) : null,
     lastRefresh,
-    policy: '只增不减：仅 UPSERT 达标高分片（≥7.0 且有海报），过期不删除、读取时降权并由定时任务复核',
+    policy: '只增不减：UPSERT 所有真实评分（>0 且有海报）条目，高分轨读取时按 ≥7.0 过滤；过期不删除、读取时降权并由定时任务复核',
   }
 }
 
@@ -673,7 +674,7 @@ export async function refreshRatingPool(
         const estimate = Number(row.expires_at) - CACHE_POSITIVE_TTL_MS
         const checkedAt = Number.isFinite(estimate) && estimate > 0 ? Math.min(startedAt, estimate) : startedAt
         const entry = cacheRecordToPoolEntry(String(row.cache_key), record, checkedAt)
-        if (!entry || Number(entry.enrichment.voteAverage) < RATING_POOL_MIN_RATING || !entry.enrichment.poster) continue
+        if (!entry || Number(entry.enrichment.voteAverage) <= 0 || !entry.enrichment.poster) continue
         const poolKey = tmdbCacheKey(entry.sourceName || entry.name, entry.year)
         if (existing.has(poolKey)) continue
         try {

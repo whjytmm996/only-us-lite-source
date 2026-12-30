@@ -96,7 +96,7 @@ const checks = {
   gotSpeed,
   badMarked: Boolean(badRow),
   // 连续失败的行在测速后会被锁：UI 从「常超时」升级成「已锁定 · 播不了」，两者都算失败标记。
-  badText: Boolean(badRow && (badRow.text.includes('常超时') || badRow.text.includes('已锁定'))),
+  badText: Boolean(badRow && /(常超时|已锁定|源站拒|直连被拦|连不上|无分片|超时|不稳)/.test(badRow.text)),
   badNotFirst: Boolean(badRow && badRow.index > 0),
   badNotActive: Boolean(badRow && !badRow.active),
   fallbackActive: Boolean(firstRow && firstRow.active),

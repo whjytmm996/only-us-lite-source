@@ -57,6 +57,8 @@ import {
   type CmsRecognitionInput,
 } from '../lib/cms'
 import { isCmsTrailerName } from '../lib/cms-availability'
+import { lineTrustLabel } from '../lib/line-cleanliness'
+import { lineSpeedLabel, type LineSpeedLabel } from '../lib/line-probe'
 import { DEMO_FILMS } from '../lib/library'
 import { friendlyStorageError } from '../lib/user-error'
 
@@ -188,10 +190,19 @@ function sourceMetaLabel(source: PlaybackSource): string {
   return [sourceFormat(source), source.quality, source.subtitle].filter(Boolean).join(' · ')
 }
 
-function sourceStatusLabel(source: PlaybackSource): string {
-  if (source.lastCheckStatus === 'ok') return '已验证'
-  if (source.lastCheckStatus === 'failed') return '最近失败'
-  return '待验证'
+/** 本机片源也复用全站词表：抽检状态（lineTrustLabel）+ 速度/可用性（lineSpeedLabel）。 */
+function localSourceLineLabels(source: PlaybackSource, titleName?: string): { trust: '已验证' | '未抽检' | '已标水印'; speed: LineSpeedLabel } {
+  const lineId = parseCmsSourceId(source.id)?.lineId
+  if (lineId) {
+    return {
+      trust: lineTrustLabel(lineId, source.name, titleName),
+      speed: lineSpeedLabel(lineId) ?? { text: '检测中', tone: 'checking' },
+    }
+  }
+  // 本机手填片源没有后台三点抽检，不能冒称“已验证”；可用性只按本机最近一次检查结果。
+  if (source.lastCheckStatus === 'ok') return { trust: '未抽检', speed: { text: '可播', tone: 'ok' } }
+  if (source.lastCheckStatus === 'failed') return { trust: '未抽检', speed: { text: '连不上', tone: 'bad' } }
+  return { trust: '未抽检', speed: { text: '检测中', tone: 'checking' } }
 }
 
 function sourceRank(source: PlaybackSource): number {
@@ -1466,9 +1477,15 @@ function CatalogDetailPanel({
                         {local?.defaultSourceId === source.id && <em>默认</em>}
                       </strong>
                       <span className="catalog-source-meta">{sourceMetaLabel(source)}</span>
-                      <span className={`catalog-source-health status-${source.lastCheckStatus ?? 'unknown'}`}>
-                        {sourceStatusLabel(source)}
-                      </span>
+                      {(() => {
+                        const labels = localSourceLineLabels(source, detail.sourceTitle || detail.title)
+                        return (
+                          <span className="catalog-source-health">
+                            <em className={`catalog-source-tag is-${labels.trust === '已验证' ? 'clean' : labels.trust === '未抽检' ? 'unknown' : 'dirty'}`}>{labels.trust}</em>
+                            <em className={`catalog-source-speed is-${labels.speed.tone}`}>{labels.speed.text}</em>
+                          </span>
+                        )
+                      })()}
                     </div>
                     <div className="catalog-source-actions">
                       <button className="catalog-play" type="button" onClick={() => play(source)}>
@@ -3026,19 +3043,40 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     }
   }
 
-  // 大图首页选 5 部：避开「今晚可看」前 5 部，避免首屏与第一轨完全重复；候选不足时才从剩余片单补齐。
+  // 大图首页选 5 部：优先从高分池（≥7.0）取，且绝不与「今晚可看」整轨重复；今晚可看不抽走，数量保持不变。
   const heroItems = useMemo(() => {
     if (useCmsHome) {
       // 只挑图源可靠的片进 Hero：排除缺图与裸外链 CMS 图（易 403/超时把首屏打成纯黑）。
       const reliableHeroImage = (value?: string) =>
         Boolean(value && (value.startsWith('/') || value.startsWith('douban:') || /^https?:\/\/image\.tmdb\.org\/t\/p\//i.test(value) || /^https?:\/\/img\d+\.doubanio\.com\/view\/photo\//i.test(value)))
       const withImage = homeCmsCatalog.filter(item => reliableHeroImage(item.backdrop) || reliableHeroImage(item.poster))
-      const tonightTop = new Set(cmsGenreRail.slice(0, 5).map(item => item.id))
-      const pool = withImage.filter(item => !tonightTop.has(item.id))
-      const picked = pool.slice(0, 5)
-      if (picked.length >= 5) return picked
-      const pickedIds = new Set(picked.map(item => item.id))
-      return [...picked, ...withImage.filter(item => !pickedIds.has(item.id)).slice(0, 5 - picked.length)].slice(0, 5)
+      // 首页无筛选时，今晚可看 = 未达 7.0 的全部已核对片；Hero 避开整轨，不能只避开前 5 部。
+      const tonightKeys = new Set<string>()
+      const tonightKeysOf = (item: CatalogFilm): string[] => {
+        const keys = [item.id]
+        if (item.tmdbId != null) keys.push(`tmdb:${item.tmdbId}`)
+        const year = String(item.year || '').trim()
+        for (const raw of [item.title, item.sourceTitle]) {
+          if (!raw) continue
+          const titleKey = homeTitleKey(raw)
+          if (titleKey) {
+            keys.push(`title:${titleKey}`)
+            keys.push(`title:${titleKey}|${year}`)
+          }
+        }
+        return keys
+      }
+      for (const item of homeCmsCatalog) {
+        if (typeof item.voteAverage === 'number' && item.voteAverage >= 7.0) continue
+        for (const key of tonightKeysOf(item)) tonightKeys.add(key)
+      }
+      const notTonight = withImage.filter(item => !tonightKeysOf(item).some(key => tonightKeys.has(key)))
+      const highPool = notTonight
+        .filter(item => typeof item.voteAverage === 'number' && item.voteAverage >= 7.0)
+        .sort((a, b) => (Number(b.voteAverage) || 0) - (Number(a.voteAverage) || 0))
+      const highIds = new Set(highPool.map(item => item.id))
+      const independentPool = notTonight.filter(item => !highIds.has(item.id))
+      return [...highPool, ...independentPool].slice(0, 5)
     }
     const complete = trendingWithSources.filter(item => item.backdrop && item.overview)
     return (complete.length > 0 ? complete : trendingWithSources).slice(0, 5)

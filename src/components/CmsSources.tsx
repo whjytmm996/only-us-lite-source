@@ -12,7 +12,7 @@ import {
   unlockLine,
   probeLine,
   setLineWatermarked,
-  speedFailText,
+  lineSpeedLabel,
   type LineSpeed,
 } from '../lib/line-probe'
 import {
@@ -716,7 +716,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                         const active = line.id === item.id
                         const locked = isLineLocked(item.id)
                         const bad = !locked && isLineBad(item.id)
-                        const state = speed?.ok ? '可以播' : speed ? '可试播' : '检测中'
+                        const speedTag = lineSpeedLabel(item.id, speed) ?? { text: '检测中', tone: 'checking' as const }
                         const quality = qualityLabel(film.remarks)
                         const meta = lineMetaById.get(item.id)
                         const itemMainCount = meta?.mainCount ?? buildLineEpisodeMeta(item).mainCount
@@ -761,16 +761,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                                 </span>
                               </span>
                               <span className="cms-line-right">
-                                <em className="cms-line-speed">
-                                  {locked
-                                    ? '曾播失败 · 可重试'
-                                    : bad
-                                      ? '预检常超时'
-                                      : speed?.ok && speed.path === 'proxy' && !item.episodes[0]?.proxyOnly
-                                        ? `${speedFailText(speed)} · 代理`
-                                        : speedFailText(speed)}
-                                </em>
-                                <span className={`cms-line-state${speed?.ok && !locked ? ' is-ok' : speed ? ' is-off' : ''}`}>{state}</span>
+                                <span className={`cms-line-state is-${speedTag.tone}`} title={speed?.ok ? `${speed.ms}ms` : undefined}>{speedTag.text}</span>
                               </span>
                             </button>
                             {linesExpanded && index === 0 && mirrors.length > 0 && (
@@ -839,9 +830,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                     </span>
                   ) : line ? (
                     <span className="cms-line-recommend is-unknown">
-                      暂无已验证干净推荐线 · 当前默认 {sourceGroupName(line)}
-                      {lineCleanlinessOf(line.id, line.sourceName, film?.name) === 'clean' ? '（已验证）' : lineCleanlinessOf(line.id, line.sourceName, film?.name) === 'dirty' ? '（已标可能有水印）' : '（未抽检）'}
-                      ，开播前会请你确认换线或继续
+                      暂无已验证干净推荐线 · 当前默认 {sourceGroupName(line)}（{lineTrustLabel(line.id, line.sourceName, film?.name)}），开播前会请你确认换线或继续
                     </span>
                   ) : null}
                   {(watermarkNotice || feedbackNotice) && (

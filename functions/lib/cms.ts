@@ -558,7 +558,7 @@ function toBrowseFilm(film: CollectedFilm, options: { includeRawScore?: boolean 
 function poolEntryToBrowseFilm(entry: RatedPoolEntry): CmsBrowseFilm | null {
   const enrich = entry.enrichment
   const voteAverage = Number(enrich.voteAverage) || 0
-  if (voteAverage < 7.0) return null
+  if (voteAverage <= 0) return null
   const poster = enrich.poster || ''
   const name = (enrich.title || entry.name || '').trim()
   const sourceName = (entry.sourceName || entry.name || name).trim()
@@ -750,8 +750,8 @@ export async function browseCmsHome(env: RoomEnv): Promise<CmsHomeResponse> {
     .sort(orderByRank)
     .slice(0, HOME_FALLBACK_LIMIT)
 
-  // 高分推荐保底：已核对评分池里的真实高分片（TMDB / 豆瓣 ≥ 7.0）不随采集站最新列表换池消失。
-  const verifiedFilms = (await readRatedPool(env, 7.0, 24))
+  // 评分池保底：所有真实评分（>0）都进已核对池；前端高分轨筛 ≥7.0，今晚可看轨可复用 <7.0 的真实评分。
+  const verifiedFilms = (await readRatedPool(env, 0.1, 64))
     .map(poolEntryToBrowseFilm)
     .filter((film): film is CmsBrowseFilm => Boolean(film))
 

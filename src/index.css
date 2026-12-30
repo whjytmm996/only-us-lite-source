@@ -2499,7 +2499,7 @@ input:focus-visible {
 }
 
 .discover-error.is-warning {
-  color: var(--danger-soft);
+  color: var(--warn);
 }
 
 .catalog-search-loading {
@@ -6766,15 +6766,29 @@ a {
   white-space: nowrap;
 }
 
-.cms-line-state.is-ok {
+.cms-line-state.is-ok,
+.cms-line-state.is-fast {
   border-color: var(--ok-a32);
   color: var(--ok-strong);
   background: var(--ok-a8);
 }
 
-.cms-line-state.is-off {
-  border-color: var(--primary-a24);
+.cms-line-state.is-slow {
+  border-color: var(--gold-a32);
+  color: var(--warn);
+  background: var(--gold-a8);
+}
+
+.cms-line-state.is-bad {
+  border-color: var(--primary-a32);
   color: var(--danger-text);
+  background: var(--primary-a12);
+}
+
+.cms-line-state.is-locked,
+.cms-line-state.is-checking {
+  border-color: var(--surface-a16);
+  color: var(--muted-2);
 }
 
 .cms-line-chip.is-fast .cms-line-speed {
@@ -6836,7 +6850,7 @@ a {
 }
 
 .cms-note.is-warn {
-  color: var(--danger-soft);
+  color: var(--warn);
 }
 
 .cms-other {
@@ -11559,7 +11573,7 @@ body:has(.dt-page) #root {
   background: var(--gold-a8);
   font-size: 12.5px;
   line-height: 1.6;
-  color: var(--ou-accent);
+  color: var(--warn);
 }
 
 /* ============================================================
@@ -18889,6 +18903,11 @@ body:has(.catalog-modal) .first-hint {
 .cms-line-recommend {
   color: var(--ok-a88);
   font-size: var(--text-micro);
+}
+
+/* 暂无已验证推荐线是警告，不是成功：与未抽检弹窗一致的琥珀色，绿色只留给真正的成功态。 */
+.cms-line-recommend.is-unknown {
+  color: var(--warn);
 }
 
 .cms-line-notice {
