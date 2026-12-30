@@ -329,7 +329,7 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
     desc: document.querySelector('.line-gate-desc')?.textContent?.replace(/\s+/g, ' ').trim() || '',
     url: location.pathname + location.search,
   }))
-  check('未抽检线路开播前出现确认，不直接建房/进房', gate.title.includes('这条线路还没抽检') && gate.title.includes('首帧可能含水印') && gate.desc.includes('首帧可能带博彩或推广水印') && gate.desc.includes('换线或继续') && !gate.url.includes('room=') && h.roomPosts.length === 0, JSON.stringify(gate))
+  check('未抽检线路开播前出现确认，不直接建房/进房', gate.title.includes('这条线路还没抽检') && gate.title.includes('首帧可能含水印') && gate.desc.includes('首帧可能带博彩或推广水印') && gate.desc.includes('换一条已验证线路') && gate.desc.includes('继续播放') && !gate.url.includes('room=') && h.roomPosts.length === 0, JSON.stringify(gate))
   check('旧本机 CMS 片源不再绕过 CmsSources 默认集（确认的是当前第 1 集线路）', activeLineBefore === 'line-red' || activeLineBefore === 'line-modu', `activeLine=${activeLineBefore}`)
 
   await page.locator('.line-gate-switch').click()

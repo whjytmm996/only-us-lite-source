@@ -6,7 +6,7 @@ type Props = {
   sourceName: string
   cleanliness: 'unknown' | 'dirty'
   onConfirm: (remember: boolean) => void
-  onSwitch: (remember: boolean) => void
+  onSwitch: () => void
   onClose: () => void
 }
 
@@ -42,7 +42,7 @@ export function LineGateDialog({ sourceName, cleanliness, onConfirm, onSwitch, o
             <span>记住选择，这条线路不再提示</span>
           </label>
           <div className="line-gate-actions">
-            <button type="button" className="line-gate-switch" onClick={() => onSwitch(remember)}>
+            <button type="button" className="line-gate-switch" onClick={() => onSwitch()}>
               <ArrowRightLeft size={15} aria-hidden="true" />
               换一条线路
             </button>
