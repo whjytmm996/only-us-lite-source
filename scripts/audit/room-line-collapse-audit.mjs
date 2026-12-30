@@ -300,14 +300,14 @@ try {
   check('cms-collapsed-count', '15 条线路默认只显示 3 条', collapsed.chips.length === 3, JSON.stringify(described(collapsed)))
   check(
     'cms-collapsed-current-first',
-    '折叠态当前线路（本机实际播放站点02）排第一且高亮',
-    collapsed.chips[0]?.name === '站点02' && collapsed.chips[0]?.current && collapsed.chips[0]?.pressed === 'true',
+    '折叠态当前线路（用户选的站点08）排第一且高亮',
+    collapsed.chips[0]?.name === '站点08' && collapsed.chips[0]?.current && collapsed.chips[0]?.pressed === 'true',
     JSON.stringify(collapsed.chips),
   )
   check(
     'cms-collapsed-health-picks',
-    '其余两条按本机健康度取前 2（站点11、站点05）',
-    names(collapsed)[1] === '站点11' && names(collapsed)[2] === '站点05',
+    '其余两条按本机健康度取前 2（站点02、站点11）',
+    names(collapsed)[1] === '站点02' && names(collapsed)[2] === '站点11',
     JSON.stringify(names(collapsed)),
   )
   check(
@@ -418,14 +418,14 @@ try {
   check('fallback-collapsed-count', '加入者 12 条线路默认只显示 3 条', fb.chips.length === 3, JSON.stringify(described(fb)))
   check(
     'fallback-current-first',
-    '加入者当前线路（本机实际播放站点02）排第一且高亮',
-    fb.chips[0]?.name === '站点02' && fb.chips[0]?.current && fb.chips[0]?.pressed === 'true',
+    '加入者当前线路（房间选中的站点06）排第一且高亮',
+    fb.chips[0]?.name === '站点06' && fb.chips[0]?.current && fb.chips[0]?.pressed === 'true',
     JSON.stringify(fb.chips),
   )
   check(
     'fallback-health-picks',
-    '加入者其余两条按健康度取前 2（站点11、站点05）',
-    names(fb)[1] === '站点11' && names(fb)[2] === '站点05',
+    '加入者其余两条按健康度取前 2（站点02、站点11）',
+    names(fb)[1] === '站点02' && names(fb)[2] === '站点11',
     JSON.stringify(names(fb)),
   )
   check(

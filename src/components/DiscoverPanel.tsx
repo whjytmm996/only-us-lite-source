@@ -1197,10 +1197,10 @@ function CatalogDetailPanel({
     if (solo && onPlaySolo) onPlaySolo(film, source)
     else onPlay(film, source)
   }
-  const switchLineFromGate = (remember: boolean) => {
+  const switchLineFromGate = () => {
     if (!lineGate) return
-    const { source, risk } = lineGate
-    if (remember) ackLinePlay(risk.ackKey)
+    const { source } = lineGate
+    // 用户选「换一条线路」只是离开当前线，不能把当前线记成已确认；只有「继续播放」才记住。
     setLineGate(null)
     window.setTimeout(() => {
       sourceAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -3031,7 +3031,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     if (useCmsHome) {
       // 只挑图源可靠的片进 Hero：排除缺图与裸外链 CMS 图（易 403/超时把首屏打成纯黑）。
       const reliableHeroImage = (value?: string) =>
-        Boolean(value && (/^\/t\/p\//.test(value) || value.startsWith('douban:') || /^https?:\/\/image\.tmdb\.org\/t\/p\//i.test(value) || /^https?:\/\/img\d+\.doubanio\.com\/view\/photo\//i.test(value)))
+        Boolean(value && (value.startsWith('/') || value.startsWith('douban:') || /^https?:\/\/image\.tmdb\.org\/t\/p\//i.test(value) || /^https?:\/\/img\d+\.doubanio\.com\/view\/photo\//i.test(value)))
       const withImage = homeCmsCatalog.filter(item => reliableHeroImage(item.backdrop) || reliableHeroImage(item.poster))
       const tonightTop = new Set(cmsGenreRail.slice(0, 5).map(item => item.id))
       const pool = withImage.filter(item => !tonightTop.has(item.id))
