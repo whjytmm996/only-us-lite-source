@@ -402,7 +402,7 @@ export function lineSpeedLabel(lineId: string, live?: LineSpeed): LineSpeedLabel
   if (!health) return null
   if (isLineBad(lineId)) return { text: health.lastReason ? lineFailReasonText(health.lastReason) : '不稳', tone: 'bad' }
   if ((health.ok ?? 0) > 0) return speedLabelFromMs(health.ms ?? 0, health.slow ?? 0)
-  if ((health.fail ?? 0) > 0) return { text: health.lastReason ? lineFailReasonText(health.lastReason) : '不稳', tone: 'bad' }
+  if ((health.fail ?? 0) > 0 || health.lastReason) return { text: health.lastReason ? lineFailReasonText(health.lastReason) : '不稳', tone: 'bad' }
   if ((health.slow ?? 0) > 0) return { text: '慢', tone: 'slow' }
   return null
 }
@@ -510,10 +510,13 @@ export function lockLine(lineId: string, reason: string): void {
 
 export function unlockLine(lineId: string): void {
   clearLock(lineId)
-  // 解锁必须把失败计数一起清掉，否则下一次一失败又被判坏，等于没解锁。
+  // 解锁只清失败计数，保留最近一次成功耗时/慢线记录：否则用户点播当前线路后，
+  // 详情里刚测出的「可播/慢」会在房内凭空消失，三处标签对不上。
+  // 上次失败原因保留到下一次真实结果回写，避免重试期间标签从「源站拒」跳成「检测中」。
   const health = readHealth()
-  if (health[lineId]) {
-    delete health[lineId]
+  const hit = health[lineId]
+  if (hit && (hit.fail ?? 0) > 0) {
+    health[lineId] = { ...hit, fail: 0 }
     writeHealth(health)
   }
 }
