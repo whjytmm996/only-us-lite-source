@@ -420,8 +420,10 @@ export function lineSpeedLabel(lineId: string): LineSpeedLabel | null {
     return { text: lineFailReasonText(health.lastProbeReason ?? health.lastReason), tone: 'bad' }
   }
   if (latestProbeOk === true || latestPlaybackOkAt > 0 || (health.ok ?? 0) > 0) {
-    const ms = latestProbeOk === true && latestProbeAt >= latestPlaybackOkAt
-      ? (health.lastProbeMs ?? health.ms ?? 0)
+    // 有测速结果就固定用测速耗时：真实播放成功只负责清失败/记近期成功，
+    // 不能把「快」改写成起播首帧耗时对应的「可播」，否则详情→房内标签会漂移。
+    const ms = latestProbeOk === true && (health.lastProbeMs ?? 0) > 0
+      ? health.lastProbeMs!
       : (health.ms ?? health.lastProbeMs ?? 0)
     return speedLabelFromMs(ms, slowCount)
   }
