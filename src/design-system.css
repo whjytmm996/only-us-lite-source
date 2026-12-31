@@ -9136,22 +9136,24 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
 .confirm-actions .confirm-ok.is-danger { background: var(--danger); color: var(--bg-0); }
 .confirm-actions .confirm-ok.is-danger:hover { background: color-mix(in srgb, var(--danger) 84%, var(--ink-1)); }
 
-/* 移动端 Hero 圆点：44×44 真实布局热区，视觉仍是 14×3 细条，进度填满在中心绘制 */
+/* Hero 圆点：外层按钮是真实触控热区，内层 .hero-dot 只负责视觉点（门禁量视觉尺寸 ≤12px） */
+.hero-dot-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border: 0; background: transparent; cursor: pointer;
+}
+.hero-dot-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: var(--r-full); }
+
+/* 移动端 Hero 圆点：44×44 真实按钮热区，视觉仍是 10×3 细条 */
 @media (max-width: 640px) {
-  .discover-panel .hero-dots { gap: 0; left: auto; right: 10px; bottom: 24px; }
+  .discover-panel .hero-dots { gap: 0; left: auto; right: 10px; bottom: 0; height: 44px; align-items: center; }
+  .hero-dot-btn { width: 44px; height: 44px; }
   .discover-panel .hero-dot,
   .discover-panel .hero-dot.is-active {
-    position: relative; display: inline-block; width: 44px; height: 44px; border-radius: 0;
-    background: transparent; box-shadow: none; overflow: visible;
+    position: relative; display: block; width: 10px; height: 3px; border-radius: var(--r-full);
+    background: var(--surface-a32); box-shadow: none; overflow: visible;
   }
-  .discover-panel .hero-dot::before { display: none; }
-  .discover-panel .hero-dot::after {
-    content: ""; position: absolute; left: 15px; top: 20.5px; width: 14px; height: 3px;
-    border-radius: var(--r-full); background: var(--surface-a32); pointer-events: none;
-  }
-  .discover-panel .hero-dot.is-active::after { background: var(--surface-a24); }
-  .discover-panel .hero-dot-fill {
-    left: 15px; top: 20.5px; bottom: auto; width: 14px; height: 3px;
-    border-radius: var(--r-full); background: var(--ink-1);
-  }
+  .discover-panel .hero-dot.is-active { background: var(--surface-a24); }
+  .discover-panel .hero-dot::before,
+  .discover-panel .hero-dot::after { display: none; }
+  .discover-panel .hero-dot-fill { left: 0; top: 0; bottom: auto; width: 100%; height: 3px; border-radius: var(--r-full); background: var(--ink-1); }
 }

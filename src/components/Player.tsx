@@ -643,7 +643,7 @@ export function Player({
     const list = sourcesRef.current
     const index = list.findIndex(item => item.id === to.id)
     const step = index >= 0 && list.length > 1 ? `（${index + 1}/${list.length}）` : ''
-    return `「${lineName(from)}」没出帧，自动换到「${lineName(to)}」${step}`
+    return `「${lineName(from)}」没出帧，已自动换到「${lineName(to)}」${step}`
   }
   useEffect(() => {
     if (solo) return
@@ -1189,14 +1189,14 @@ export function Player({
         setSourcePhase('loading')
         setLoadError('')
         setSwapNote({ filmId: state.filmId, text: describeSwap(source, next) })
-        showFailoverNotice(`原因：你这台设备加载失败；已切到「${lineName(next)}」`, 7000)
+        showFailoverNotice(`当前线路没加载成功，已切到备用源「${lineName(next)}」；原因：你这台设备加载失败`, 7000)
         onSourceFallbackRef.current(next)
         return
       }
       setSourcePhase('loading')
       setLoadError('')
       setSwapNote({ filmId: state.filmId, text: describeSwap(source, next) })
-      showFailoverNotice(`原因：${diagnostic.reason || '加载失败'}；已切到「${lineName(next)}」`, 5000)
+      showFailoverNotice(`当前线路没加载成功，已切到备用源「${lineName(next)}」；原因：${diagnostic.reason || '加载失败'}`, 5000)
       pendingTimeRef.current = Math.max(0, resumeTime)
       pendingSetAtRef.current = Date.now()
       pendingPlayRef.current = shouldPlay
@@ -2524,7 +2524,7 @@ export function Player({
         setSourcePhase('loading')
         setLoadError('')
         setSwapNote({ filmId: liveStateRef.current.filmId, text: describeSwap(cur, fallbackSource) })
-        showFailoverNotice(`原因：8 秒未出首帧；已自动切到「${lineName(fallbackSource)}」`, 5000)
+        showFailoverNotice(`「${lineName(cur)}」8 秒没出帧，已自动换到「${lineName(fallbackSource)}」；原因：8 秒未出首帧`, 5000)
         const resumeTime = pendingTimeRef.current ?? video.currentTime
         const shouldPlay = pendingPlayRef.current || !video.paused
         pendingTimeRef.current = Math.max(0, resumeTime)
