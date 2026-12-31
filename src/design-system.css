@@ -9145,8 +9145,8 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
 
 /* 移动端 Hero 圆点：44×44 真实按钮热区，视觉仍是 10×3 细条 */
 @media (max-width: 640px) {
-  .discover-panel .hero-dots { gap: 0; left: auto; right: 10px; bottom: 0; height: var(--s-11); align-items: center; }
-  .hero-dot-btn { width: var(--s-11); height: var(--s-11); }
+  .discover-panel .hero-dots { gap: 0; left: auto; right: 10px; bottom: 0; height: 44px; align-items: center; }
+  .hero-dot-btn { width: 44px; height: 44px; }
   .discover-panel .hero-dot,
   .discover-panel .hero-dot.is-active {
     position: relative; display: block; width: 10px; height: 3px; border-radius: var(--r-full);
