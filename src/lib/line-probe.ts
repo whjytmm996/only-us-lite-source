@@ -350,20 +350,22 @@ export async function probeLine(
   }
 }
 
+import { LINE_HEALTH_LABELS } from '../../shared/line-vocabulary'
+
 export function speedFailText(speed: LineSpeed | undefined): string {
-  if (!speed) return '测速中'
-  if (speed.ok) return speed.ms < 350 ? `${speed.ms}ms · 快` : `${speed.ms}ms`
+  if (!speed) return '检测中'
+  if (speed.ok) return speed.ms < 350 ? `${speed.ms}ms · ${LINE_HEALTH_LABELS.fast}` : `${speed.ms}ms`
   switch (speed.reason) {
     case 'blocked':
-      return '源站拒'
+      return LINE_HEALTH_LABELS.blocked
     case 'cors':
-      return '直连被拦'
+      return LINE_HEALTH_LABELS.cors
     case 'network':
-      return '连不上'
+      return LINE_HEALTH_LABELS.network
     case 'empty':
-      return '无分片'
+      return LINE_HEALTH_LABELS.empty
     default:
-      return '超时'
+      return LINE_HEALTH_LABELS.timeout
   }
 }
 
@@ -373,37 +375,58 @@ export type LineSpeedLabel = { text: string; tone: LineSpeedTone }
 /** 失败原因的唯一词表：详情、房内、本机片源都用这一套，禁止另起“不稳/可以播”。 */
 export function lineFailReasonText(reason?: string): string {
   const value = reason || ''
-  if (value.includes('源站拒')) return '源站拒'
-  if (value.includes('直连被拦')) return '直连被拦'
-  if (value.includes('连不上')) return '连不上'
-  if (value.includes('分片')) return '无分片'
-  if (value.includes('超时')) return '超时'
-  return '不稳'
+  if (value.includes('源站拒') || value.includes('403') || value.includes('404') || value.includes('444')) return LINE_HEALTH_LABELS.blocked
+  if (value.includes('直连被拦')) return LINE_HEALTH_LABELS.cors
+  if (value.includes('连不上')) return LINE_HEALTH_LABELS.network
+  if (value.includes('分片')) return LINE_HEALTH_LABELS.empty
+  if (value.includes('超时') || value.includes('首帧')) return LINE_HEALTH_LABELS.timeout
+  return LINE_HEALTH_LABELS.unstable
 }
 
 function speedLabelFromMs(ms: number, slow = 0): LineSpeedLabel {
-  if (ms > 0 && ms <= 1200) return { text: '快', tone: 'fast' }
-  if (ms > 3000 || slow > 0) return { text: '慢', tone: 'slow' }
-  return { text: '可播', tone: 'ok' }
+  if (ms > 0 && ms <= 1200 && slow === 0) return { text: LINE_HEALTH_LABELS.fast, tone: 'fast' }
+  if (ms > 3000 || slow > 0) return { text: LINE_HEALTH_LABELS.slow, tone: 'slow' }
+  return { text: LINE_HEALTH_LABELS.ok, tone: 'ok' }
 }
+
 
 /**
  * 全站唯一速度/可用性标签：抽检状态由 line-cleanliness 的 lineTrustLabel 负责，这里只负责第二字段。
- * 详情页有实时测速时传 live；房内/本地片源读同一本机健康账本，不额外发请求。
+ * 详情测速、房内播放、本机片源全部读同一本机健康账本，不再接受组件私有的 live 分支。
+ *
+ * 优先级：锁定 > 最近真实失败 > 坏线阈值 > 最近成功速度 > 仅慢线。
  */
-export function lineSpeedLabel(lineId: string, live?: LineSpeed): LineSpeedLabel | null {
-  if (!lineId && !live) return null
-  if (lineId && isLineLocked(lineId)) return { text: '已锁定', tone: 'locked' }
-  if (live) {
-    if (live.ok) return speedLabelFromMs(live.ms)
-    return { text: live.reason === 'network' ? '连不上' : live.reason === 'blocked' ? '源站拒' : live.reason === 'cors' ? '直连被拦' : live.reason === 'empty' ? '无分片' : '超时', tone: 'bad' }
-  }
+export function lineSpeedLabel(lineId: string): LineSpeedLabel | null {
+  if (!lineId) return null
+  if (isLineLocked(lineId)) return { text: LINE_HEALTH_LABELS.locked, tone: 'locked' }
   const health = lineHealthOf(lineId)
   if (!health) return null
-  if (isLineBad(lineId)) return { text: health.lastReason ? lineFailReasonText(health.lastReason) : '不稳', tone: 'bad' }
-  if ((health.ok ?? 0) > 0) return speedLabelFromMs(health.ms ?? 0, health.slow ?? 0)
-  if ((health.fail ?? 0) > 0 || health.lastReason) return { text: health.lastReason ? lineFailReasonText(health.lastReason) : '不稳', tone: 'bad' }
-  if ((health.slow ?? 0) > 0) return { text: '慢', tone: 'slow' }
+  const latestProbeAt = health.lastProbeAt ?? health.at ?? 0
+  const latestPlaybackFailAt = health.lastPlaybackFailAt ?? 0
+  const latestPlaybackOkAt = health.lastPlaybackOkAt ?? 0
+  const failCount = health.fail ?? 0
+  const slowCount = health.slow ?? 0
+  const failText = () => lineFailReasonText(health.lastPlaybackReason ?? health.lastReason ?? health.lastProbeReason)
+  // 真实播放失败是最高优先级证据：一次失败就立刻降级标签，后续测速成功也不能把它洗白，
+  // 只有再次真实播放出首帧（noteLinePlaybackOk 清空 lastPlaybackFailAt）才恢复。
+  if (latestPlaybackFailAt > 0 && latestPlaybackFailAt >= latestPlaybackOkAt) {
+    return { text: failText(), tone: 'bad' }
+  }
+  if (failCount >= BAD_AFTER) return { text: failText(), tone: 'bad' }
+  if (slowCount >= BAD_AFTER) return { text: LINE_HEALTH_LABELS.slow, tone: 'slow' }
+  const latestProbeOk = health.lastProbeOk
+  const latestProbeFailed = latestProbeOk === false && latestProbeAt >= latestPlaybackOkAt
+  if (latestProbeFailed) {
+    return { text: lineFailReasonText(health.lastProbeReason ?? health.lastReason), tone: 'bad' }
+  }
+  if (latestProbeOk === true || latestPlaybackOkAt > 0 || (health.ok ?? 0) > 0) {
+    const ms = latestProbeOk === true && latestProbeAt >= latestPlaybackOkAt
+      ? (health.lastProbeMs ?? health.ms ?? 0)
+      : (health.ms ?? health.lastProbeMs ?? 0)
+    return speedLabelFromMs(ms, slowCount)
+  }
+  if (failCount > 0 || health.lastReason) return { text: failText(), tone: 'bad' }
+  if (slowCount > 0) return { text: LINE_HEALTH_LABELS.slow, tone: 'slow' }
   return null
 }
 
@@ -426,6 +449,16 @@ export type LineHealth = {
   /** 播放中卡顿次数（诊断用，不直接判坏） */
   stalls?: number
   lastStallMs?: number
+  /** 最近一次测速快照（含 30 分钟缓存命中）：只更新事实，不累加 slow/fail。 */
+  lastProbeAt?: number
+  lastProbeOk?: boolean
+  lastProbeMs?: number
+  lastProbePath?: LinePath
+  lastProbeReason?: string
+  /** 最近一次真实播放成功 / 失败；用于默认线只选近期真放过的线、失败立即降级标签。 */
+  lastPlaybackOkAt?: number
+  lastPlaybackFailAt?: number
+  lastPlaybackReason?: string
 }
 
 const HEALTH_KEY = 'only-us-line-health'
@@ -509,16 +542,9 @@ export function lockLine(lineId: string, reason: string): void {
 }
 
 export function unlockLine(lineId: string): void {
+  // 1.9.18：解锁只清锁定 TTL，不动 fail / 成功历史。
+  // 旧实现把 fail 清零，导致手动点播一次就永远到不了连续失败锁线阈值，带病默认线一直存在。
   clearLock(lineId)
-  // 解锁只清失败计数，保留最近一次成功耗时/慢线记录：否则用户点播当前线路后，
-  // 详情里刚测出的「可播/慢」会在房内凭空消失，三处标签对不上。
-  // 上次失败原因保留到下一次真实结果回写，避免重试期间标签从「源站拒」跳成「检测中」。
-  const health = readHealth()
-  const hit = health[lineId]
-  if (hit && (hit.fail ?? 0) > 0) {
-    health[lineId] = { ...hit, fail: 0 }
-    writeHealth(health)
-  }
 }
 
 export function lineLockOf(lineId: string): (LineLock & { until: number; leftMs: number }) | null {
@@ -543,26 +569,53 @@ export function noteLineResult(lineId: string, speed: LineSpeed): void {
   if (!lineId) return
   const map = readHealth()
   const fresh = freshHealth(lineId)
+  const now = Date.now()
+  // 缓存命中只更新「最近测速快照」，不重复累加 slow/fail，也不解锁；
+  // 否则反复打开详情页会把缓存结果算成多次慢线/失败，三处标签再次漂移。
+  if (speed.fromCache) {
+    map[lineId] = {
+      ...fresh,
+      at: fresh.at || now,
+      lastProbeAt: now,
+      lastProbeOk: speed.ok,
+      lastProbeMs: speed.ms,
+      lastProbePath: speed.path ?? fresh.lastProbePath,
+      ...(speed.ok ? {} : { lastProbeReason: failureLabel(speed) }),
+    }
+    writeHealth(map)
+    return
+  }
   if (speed.ok) {
     map[lineId] = {
       ...fresh,
       fail: 0,
       slow: speed.ms > SLOW_MS ? fresh.slow + 1 : 0,
-      at: Date.now(),
+      at: now,
       ok: (fresh.ok ?? 0) + 1,
       ms: speed.ms,
       path: speed.path ?? fresh.path,
       lastReason: undefined,
+      lastProbeAt: now,
+      lastProbeOk: true,
+      lastProbeMs: speed.ms,
+      lastProbePath: speed.path ?? fresh.lastProbePath,
+      lastProbeReason: undefined,
     }
     // 这条线刚被测通，之前的锁立刻失效——锁的意义是「别在死线上耗时间」，不是永久封禁。
     clearLock(lineId)
   } else {
     const fail = fresh.fail + 1
+    const reason = failureLabel(speed)
     map[lineId] = {
       ...fresh,
       fail,
-      at: Date.now(),
-      lastReason: failureLabel(speed),
+      at: now,
+      lastReason: reason,
+      lastProbeAt: now,
+      lastProbeOk: false,
+      lastProbeMs: speed.ms,
+      lastProbePath: speed.path ?? fresh.lastProbePath,
+      lastProbeReason: reason,
     }
   }
   writeHealth(map)
@@ -590,15 +643,19 @@ export function noteLinePlaybackOk(lineId: string, firstFrameMs: number, path?: 
   const map = readHealth()
   const fresh = freshHealth(lineId)
   const ms = Math.max(0, Math.round(firstFrameMs))
+  const now = Date.now()
   map[lineId] = {
     ...fresh,
     fail: 0,
     slow: ms > PLAYBACK_SLOW_MS ? fresh.slow + 1 : 0,
-    at: Date.now(),
+    at: now,
     ok: (fresh.ok ?? 0) + 1,
     ms,
     path: path ?? fresh.path,
     lastReason: undefined,
+    lastPlaybackOkAt: now,
+    lastPlaybackFailAt: undefined,
+    lastPlaybackReason: undefined,
   }
   writeHealth(map)
   clearLock(lineId)
@@ -610,14 +667,36 @@ export function noteLinePlaybackFail(lineId: string, reason: string): void {
   const map = readHealth()
   const fresh = freshHealth(lineId)
   const fail = fresh.fail + 1
+  const now = Date.now()
+  const text = reason.slice(0, 60)
   map[lineId] = {
     ...fresh,
     fail,
-    at: Date.now(),
-    lastReason: reason.slice(0, 60),
+    at: now,
+    lastReason: text,
+    lastPlaybackFailAt: now,
+    lastPlaybackReason: text,
   }
   if (fail >= BAD_AFTER) lockLine(lineId, `连续 ${fail} 次播放失败`)
   writeHealth(map)
+}
+
+/** 近期（7 天内）真实播放成功、且之后没有失败：默认线唯一可信证据。 */
+export function hasRecentPlaybackSuccess(lineId: string): boolean {
+  if (!lineId) return false
+  const health = lineHealthOf(lineId)
+  if (!health?.lastPlaybackOkAt) return false
+  if (health.lastPlaybackFailAt && health.lastPlaybackFailAt >= health.lastPlaybackOkAt) return false
+  // 成功之后又出现测速失败/累计失败，也取消「近期成功」资格：默认线不能带新病上岗。
+  if ((health.fail ?? 0) > 0) return false
+  if (health.lastProbeOk === false && (health.lastProbeAt ?? 0) >= health.lastPlaybackOkAt) return false
+  if (isLineBad(lineId) || isLineLocked(lineId)) return false
+  return true
+}
+
+export function recentPlaybackSuccessMs(lineId: string): number {
+  const health = lineHealthOf(lineId)
+  return health?.ms ?? health?.lastProbeMs ?? Number.POSITIVE_INFINITY
 }
 
 /** 播放中卡顿：只记诊断数据，不单独判坏（弱网抖动不该永久拉黑一条源站）。 */
@@ -715,10 +794,16 @@ export function linePreferenceScore(lineId: string): number {
   const health = lineHealthOf(lineId)
   if (!health) return cleanlinessBase
   if (isLineBad(lineId)) return cleanlinessBase - 1000 - health.fail * 100 - health.slow * 50
+  const latestFailureWins = (health.lastPlaybackFailAt ?? 0) > (health.lastPlaybackOkAt ?? 0)
+  if (latestFailureWins) {
+    // 单次真实播放失败也必须把排序压到「未证明能放」的线后面，不能靠旧成功记录继续当默认/优先换线候选。
+    return cleanlinessBase - 700 - health.fail * 100 - health.slow * 50
+  }
   let score = cleanlinessBase + 100
   if ((health.ok ?? 0) > 0) {
     score += 400 + Math.min(health.ok ?? 0, 6) * 15 - Math.min(Math.max(health.ms ?? 3000, 0), 10000) / 20
   }
+  if (hasRecentPlaybackSuccess(lineId)) score += 260
   score -= health.fail * 80
   score -= health.slow * 60
   score -= Math.min(health.stalls ?? 0, 5) * 10
@@ -738,6 +823,8 @@ export function noteLineHardFail(lineId: string, reason = '源站直接拒绝（
     fail: Math.max(BAD_AFTER, fresh.fail),
     at: Date.now(),
     lastReason: reason.slice(0, 60),
+    lastPlaybackFailAt: Date.now(),
+    lastPlaybackReason: reason.slice(0, 60),
   }
   writeHealth(map)
   lockLine(lineId, reason)

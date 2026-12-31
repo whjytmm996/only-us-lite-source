@@ -14,7 +14,9 @@ import {
   securityKindCounts,
 } from './access'
 import { getPlaybackStats } from './playback'
-import { getRatingPoolStatus, refreshRatingPool } from './cms-enrich'
+import { getRatingPoolStatus, readRatedPool, refreshRatingPool } from './cms-enrich'
+import { LINE_VOCABULARY_LINES } from '../../shared/line-vocabulary'
+import { DEFAULT_PREFERENCES } from '../../shared/preferences'
 import type { CatalogEnv } from './tmdb'
 
 /**
@@ -1355,6 +1357,59 @@ export async function handleAdmin(request: Request, env: AdminEnv, path: string)
       return { status: 200, body: await getRatingPoolStatus(env) }
     } catch (error) {
       throw new AdminError(error instanceof Error ? error.message : '读取评分池失败', 503, 'rating_pool_unavailable')
+    }
+  }
+  if (sub === '/readout' && method === 'GET') {
+    // 只读口径：词表、评分池/回填、三轨供给、设置默认值、片目集数，全部复用前台同源常量与 D1 表。
+    const ratingPool = await getRatingPoolStatus(env)
+    let entries: Awaited<ReturnType<typeof readRatedPool>> = []
+    try {
+      entries = await readRatedPool(env, 0.1, 300)
+    } catch {
+      entries = []
+    }
+    const seen = new Set<string>()
+    const unique = entries.filter(entry => {
+      const e = entry.enrichment
+      const keys = [
+        e.tmdbId != null ? `tmdb:${e.tmdbId}` : '',
+        e.doubanId ? `douban:${e.doubanId}` : '',
+        `title:${String(e.title || entry.name || '').replace(/\s+/g, '').toLowerCase()}`,
+      ].filter(Boolean)
+      if (keys.some(key => seen.has(key))) return false
+      keys.forEach(key => seen.add(key))
+      return true
+    })
+    const high = unique.filter(entry => (Number(entry.enrichment.voteAverage) || 0) >= 7)
+    const tonightRated = unique.filter(entry => {
+      const vote = Number(entry.enrichment.voteAverage) || 0
+      return vote > 0 && vote < 7
+    })
+    const episodeCounts = unique
+      .filter(entry => Number(entry.episodeCount) > 0)
+      .map(entry => ({
+        title: entry.enrichment.title || entry.name,
+        sourceName: entry.sourceName,
+        episodeCount: Number(entry.episodeCount),
+        rating: Number(entry.enrichment.voteAverage) || 0,
+      }))
+      .sort((a, b) => b.episodeCount - a.episodeCount)
+    return {
+      status: 200,
+      body: {
+        ratingPool,
+        supply: {
+          highRated: high.length,
+          tonightRated: tonightRated.length,
+          totalRatedUnique: unique.length,
+          heroTake: Math.min(5, high.length),
+          highRailAfterHero: Math.max(0, high.length - 5),
+          note: '来自 cms_rating_pool 去重（TMDB/豆瓣 ID + 片名）；首页还叠加当轮识别的候选片，前台三轨数量以首页实际渲染为准。',
+        },
+        episodeCounts,
+        vocabulary: [...LINE_VOCABULARY_LINES],
+        preferenceDefaults: DEFAULT_PREFERENCES,
+      },
     }
   }
   if (sub === '/rating-pool/refresh' && method === 'POST') {

@@ -10,6 +10,8 @@
  * 2) 本机用户点「有水印」后记下的源站（localStorage），只做补充降权。
  */
 
+import { LINE_TRUST_LABELS, type LineTrustState } from '../../shared/line-vocabulary'
+
 const REMOTE_KEY = 'only-us-dirty-sources-v3'
 const CLEAN_LINES_KEY = 'only-us-clean-lines-v1'
 const DIRTY_LINES_KEY = 'only-us-dirty-lines-v1'
@@ -229,7 +231,7 @@ export function lineCleanlinessOf(lineId: string, sourceName?: string, titleName
 
 export function lineCleanlinessLabel(lineId: string, sourceName?: string, titleName?: string): string {
   const state = lineCleanlinessOf(lineId, sourceName, titleName)
-  return state === 'clean' ? '已验证·画面干净' : state === 'dirty' ? '可能有推广水印' : '未抽检'
+  return LINE_TRUST_LABELS[state]
 }
 
 /** 用户点「有水印」：把该站记进本机低干净度名单，后续同站线路也按脏线排序。 */
@@ -304,9 +306,7 @@ export function resetLineCleanlinessForTest(): void {
 }
 
 /** 全站唯一线路信任标签：详情、房内顶部、右侧线路与错误卡都从这里取，禁止各写各的。 */
-export function lineTrustLabel(lineId: string, sourceName?: string, titleName?: string): '已验证' | '未抽检' | '已标水印' {
+export function lineTrustLabel(lineId: string, sourceName?: string, titleName?: string): (typeof LINE_TRUST_LABELS)[LineTrustState] {
   const state = lineCleanlinessOf(lineId, sourceName, titleName)
-  if (state === 'clean') return '已验证'
-  if (state === 'dirty') return '已标水印'
-  return '未抽检'
+  return LINE_TRUST_LABELS[state]
 }

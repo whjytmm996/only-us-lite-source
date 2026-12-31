@@ -40,7 +40,7 @@ import {
 } from './lib/db'
 import type { RoomTakeover, SyncEvent } from './lib/types'
 import { guestTakeoverDecision, takeoverNoticeText, type GuestTakeoverReason } from './lib/takeover'
-import { buildLineEpisodeMeta, seriesEpisodeTotal } from './lib/episodes'
+import { buildLineEpisodeMeta, seriesEpisodeTotal, EMPTY_LINE_META } from './lib/episodes'
 import {
   buildCmsPlayable,
   cmsLineOptions,
@@ -1183,7 +1183,15 @@ function App() {
         : alignLineIndex(cmsCurrentLine, cmsReference, cmsEpisodeInfo.index)
       : -1
   const cmsRoomLine = cmsCurrentLine ?? cmsReference
-  const cmsRoomEpisodeMeta = buildLineEpisodeMeta(cmsRoomLine)
+  // 房内线路 chip 要按期数显示，选集网格按可播放分段；整组线路只算一次，避免每条线路重复解析。
+  const cmsRoomLineMetaById = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof buildLineEpisodeMeta>>()
+    if (cmsIndex) for (const line of cmsIndex.lines) map.set(line.id, buildLineEpisodeMeta(line))
+    return map
+  }, [cmsIndex])
+  const cmsRoomEpisodeMeta = cmsRoomLine
+    ? (cmsRoomLineMetaById.get(cmsRoomLine.id) ?? buildLineEpisodeMeta(cmsRoomLine))
+    : EMPTY_LINE_META
   const cmsRoomEpisodeTotal = cmsIndex ? seriesEpisodeTotal(cmsIndex.lines) : cmsRoomEpisodeMeta.maxNumber
 
   const switchCmsLine = (
@@ -1261,11 +1269,22 @@ function App() {
     switchCmsLine(choice.toId)
   }
 
+  const clearRoomFailoverNotice = () => {
+    if (roomFailoverTimerRef.current !== null) {
+      window.clearTimeout(roomFailoverTimerRef.current)
+      roomFailoverTimerRef.current = null
+    }
+    setRoomFailoverNotice('')
+  }
+
   const showRoomFailoverNotice = (text: string, ms = 4200) => {
     if (!appPrefsRef.current.syncNotice) return
     setRoomFailoverNotice(text)
     if (roomFailoverTimerRef.current !== null) window.clearTimeout(roomFailoverTimerRef.current)
-    roomFailoverTimerRef.current = window.setTimeout(() => setRoomFailoverNotice(''), ms)
+    roomFailoverTimerRef.current = window.setTimeout(() => {
+      roomFailoverTimerRef.current = null
+      setRoomFailoverNotice('')
+    }, ms)
   }
 
   // 自动换线候选：未封禁/未锁/未判坏，脏线放最后；同层按健康账本与测速结果排。CMS 水印常态，不再因未抽检/脏线拦下自动换线。
@@ -2226,6 +2245,8 @@ function App() {
                 onDiagnostic={recordDiagnostic}
                 onLocalSourceChange={setLocalSourceId}
                 onPresence={patch => {
+                  // 新线路真正 ready = 换线成功：立刻收掉失败/换线横幅，播放中不再叠失败提示。
+                  if (patch.ready) clearRoomFailoverNotice()
                   // 位置心跳（只有 time/duration/playing）走实时通道，不落库。
                   const persist =
                     patch.ready !== undefined ||
@@ -2458,7 +2479,7 @@ function App() {
                 ) : cmsIndex && cmsReference && cmsEpisodeInfo && cmsOptions.length > 0 ? (
                   <div className="side-episodes">
                     <div className="side-head">
-                      <strong>{(cmsCurrentLine ?? cmsReference).episodes.length > 1 ? '选集' : '线路'}</strong>
+                      <strong>{cmsRoomEpisodeTotal > 1 ? '选集' : '线路'}</strong>
                       <div className="side-head-right">
                         <span>
                           {cmsRoomEpisodeTotal > 1
@@ -2500,7 +2521,7 @@ function App() {
                                   return <em className={trust === '已验证' ? 'line-clean-tag' : trust === '未抽检' ? 'line-unknown-tag' : 'line-dirty-tag'}>{trust}</em>
                                 })()}
                                 {tag && <em className={`line-tag is-${tag.tone}`}>{tag.text}</em>}
-                                <span>{option.line.episodes.length}集</span>
+                                <span>{(cmsRoomLineMetaById.get(option.line.id) ?? buildLineEpisodeMeta(option.line)).mainCount}集</span>
                               </button>
                             )
                           })}
@@ -2532,7 +2553,7 @@ function App() {
                         )}
                       </div>
                     )}
-                    {cmsRoomEpisodeMeta.mainCount > 1 && (
+                    {cmsRoomEpisodeMeta.segmentCount > 1 && (
                       <div className="episode-grid" role="group" aria-label="切换集数">
                         {cmsRoomEpisodeMeta.mainRows.map(row => (
                           <button
@@ -2543,7 +2564,7 @@ function App() {
                             aria-current={row.index === cmsCurrentIndex}
                             title={row.episode.name}
                           >
-                            {row.number}
+                            {row.number}{row.part ?? ''}
                           </button>
                         ))}
                       </div>
@@ -2577,7 +2598,7 @@ function App() {
                                 return <em className={trust === '已验证' ? 'line-clean-tag' : trust === '未抽检' ? 'line-unknown-tag' : 'line-dirty-tag'}>{trust}</em>
                               })()}
                               {tag && <em className={`line-tag is-${tag.tone}`}>{tag.text}</em>}
-                              <span>1集</span>
+                              {/* 无 cms 索引的加入者拿不到 canonical 集数，宁可不显示也不硬编码「1集」误导。 */}
                             </button>
                           )
                         })}

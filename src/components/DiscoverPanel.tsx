@@ -2069,6 +2069,22 @@ function homeIdentityKeys(film: Pick<CmsBrowseFilm, 'name' | 'sourceTitle' | 'ye
   return keys
 }
 
+/** 首页展示卡（CatalogFilm）的同一身份键：Hero 与三轨去重都只认这一套。 */
+function catalogIdentityKeys(item: Pick<CatalogFilm, 'id' | 'tmdbId' | 'title' | 'sourceTitle' | 'year'>): string[] {
+  const keys = [item.id]
+  if (item.tmdbId != null) keys.push(`tmdb:${item.tmdbId}`)
+  const year = String(item.year || '').trim()
+  for (const raw of [item.title, item.sourceTitle]) {
+    if (!raw) continue
+    const title = homeTitleKey(raw)
+    if (title) {
+      keys.push(`title:${title}`)
+      keys.push(`title:${title}|${year}`)
+    }
+  }
+  return keys
+}
+
 function mergeCmsFilm(prev: CmsBrowseFilm, item: CmsBrowseFilm): CmsBrowseFilm {
   const merged: CmsBrowseFilm = { ...prev }
   if (!(typeof prev.voteAverage === 'number' && prev.voteAverage > 0) && typeof item.voteAverage === 'number' && item.voteAverage > 0) {
@@ -2737,13 +2753,44 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     },
     [activeCategory, activeGenre, activeMood, activeDuration],
   )
+  // 大图首页选 5 部：只从高分池（≥7.0）取；今晚可看不抽走。Hero 是唯一入口，
+  // 取完后再从高分轨、今晚轨、未收录轨统一剔除，保证 Hero 与三轨重复数 = 0。
+  const heroItems = useMemo(() => {
+    if (useCmsHome) {
+      // 只挑图源可靠的片进 Hero：排除缺图与裸外链 CMS 图（易 403/超时把首屏打成纯黑）。
+      const reliableHeroImage = (value?: string) =>
+        Boolean(value && (value.startsWith('/') || value.startsWith('douban:') || /^https?:\/\/image\.tmdb\.org\/t\/p\//i.test(value) || /^https?:\/\/img\d+\.doubanio\.com\/view\/photo\//i.test(value)))
+      const withImage = homeCmsCatalog.filter(item => reliableHeroImage(item.backdrop) || reliableHeroImage(item.poster))
+      // 首页无筛选时，今晚可看 = 未达 7.0 的全部已核对片；Hero 避开整轨，不能只避开前 5 部。
+      const tonightKeys = new Set<string>()
+      for (const item of homeCmsCatalog) {
+        if (typeof item.voteAverage === 'number' && item.voteAverage >= 7.0) continue
+        for (const key of catalogIdentityKeys(item)) tonightKeys.add(key)
+      }
+      const highPool = withImage
+        .filter(item => !catalogIdentityKeys(item).some(key => tonightKeys.has(key)))
+        .filter(item => typeof item.voteAverage === 'number' && item.voteAverage >= 7.0)
+        .sort((a, b) => (Number(b.voteAverage) || 0) - (Number(a.voteAverage) || 0) || a.title.localeCompare(b.title, 'zh-CN'))
+      return highPool.slice(0, 5)
+    }
+    const complete = trendingWithSources.filter(item => item.backdrop && item.overview)
+    return (complete.length > 0 ? complete : trendingWithSources).slice(0, 5)
+  }, [useCmsHome, homeCmsCatalog, trendingWithSources])
+  const heroIdentityKeySet = useMemo(
+    () => new Set(heroItems.flatMap(item => catalogIdentityKeys(item))),
+    [heroItems],
+  )
+  const withoutHero = useCallback(
+    (items: CatalogFilm[]) => items.filter(item => !catalogIdentityKeys(item).some(key => heroIdentityKeySet.has(key))),
+    [heroIdentityKeySet],
+  )
   const cmsGenreRail = useMemo(() => {
     if (!useCmsHome) return []
-    const matched = homeCmsCatalog.filter(item => matchHomeFilters(item))
+    const matched = withoutHero(homeCmsCatalog).filter(item => matchHomeFilters(item))
     if (!isAllGenre) return matched
     // 首页无筛选时高分片只占「高分推荐」，不在「今晚可看」重复占位；筛选态只保留单轨，故不排除。
     return matched.filter(item => !(typeof item.voteAverage === 'number' && item.voteAverage >= 7.0))
-  }, [useCmsHome, homeCmsCatalog, matchHomeFilters, isAllGenre])
+  }, [useCmsHome, homeCmsCatalog, matchHomeFilters, isAllGenre, withoutHero])
   const homeFacetCounts = useMemo(() => {
     if (!useCmsHome) return { categories: {} as Record<string, number>, genres: {} as Record<string, number>, moods: {} as Record<string, number>, durations: {} as Record<string, number> }
     const categories: Record<string, number> = {}
@@ -2780,8 +2827,8 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   const topRatedRail = useMemo(() => {
     if (!isAllGenre) return []
     if (useCmsHome) {
-      // 只从已核对池按真实评分降序取，门槛 ≥ 7.0；不拿 6.x 凑数，且与「今晚可看」互斥不重复占位。
-      return homeCmsCatalog
+      // 只从已核对池按真实评分降序取，门槛 ≥ 7.0；不拿 6.x 凑数，且与 Hero、今晚可看互斥不重复占位。
+      return withoutHero(homeCmsCatalog)
         .filter(
           item =>
             (item.verifiedBy === 'tmdb' || item.verifiedBy === 'douban') &&
@@ -2795,9 +2842,10 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
       .filter(item => typeof item.voteAverage === 'number' && item.voteAverage >= 7.0)
       .sort((a, b) => (b.voteAverage ?? 0) - (a.voteAverage ?? 0))
     return rated.slice(0, isNarrow ? 8 : 10)
-  }, [isAllGenre, useCmsHome, homeCmsCatalog, topRatedWithSources, topRatedFallback, trendingWithSources, isNarrow])
+  }, [isAllGenre, useCmsHome, homeCmsCatalog, withoutHero, topRatedWithSources, topRatedFallback, trendingWithSources, isNarrow])
   const unknownPreview = isNarrow ? 6 : 12
-  const visibleUnknownRail = unknownExpanded ? homeCmsUnknownCatalog : homeCmsUnknownCatalog.slice(0, unknownPreview)
+  const unknownRailCatalog = useMemo(() => withoutHero(homeCmsUnknownCatalog), [homeCmsUnknownCatalog, withoutHero])
+  const visibleUnknownRail = unknownExpanded ? unknownRailCatalog : unknownRailCatalog.slice(0, unknownPreview)
   const topRatedPreview = isNarrow ? 6 : 12
   const visibleTopRatedRail = topRatedExpanded ? topRatedRail : topRatedRail.slice(0, topRatedPreview)
   // 本地热门目录零延迟先出，远程结果由下方 effect 150ms 后补充。
@@ -3043,44 +3091,6 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     }
   }
 
-  // 大图首页选 5 部：优先从高分池（≥7.0）取，且绝不与「今晚可看」整轨重复；今晚可看不抽走，数量保持不变。
-  const heroItems = useMemo(() => {
-    if (useCmsHome) {
-      // 只挑图源可靠的片进 Hero：排除缺图与裸外链 CMS 图（易 403/超时把首屏打成纯黑）。
-      const reliableHeroImage = (value?: string) =>
-        Boolean(value && (value.startsWith('/') || value.startsWith('douban:') || /^https?:\/\/image\.tmdb\.org\/t\/p\//i.test(value) || /^https?:\/\/img\d+\.doubanio\.com\/view\/photo\//i.test(value)))
-      const withImage = homeCmsCatalog.filter(item => reliableHeroImage(item.backdrop) || reliableHeroImage(item.poster))
-      // 首页无筛选时，今晚可看 = 未达 7.0 的全部已核对片；Hero 避开整轨，不能只避开前 5 部。
-      const tonightKeys = new Set<string>()
-      const tonightKeysOf = (item: CatalogFilm): string[] => {
-        const keys = [item.id]
-        if (item.tmdbId != null) keys.push(`tmdb:${item.tmdbId}`)
-        const year = String(item.year || '').trim()
-        for (const raw of [item.title, item.sourceTitle]) {
-          if (!raw) continue
-          const titleKey = homeTitleKey(raw)
-          if (titleKey) {
-            keys.push(`title:${titleKey}`)
-            keys.push(`title:${titleKey}|${year}`)
-          }
-        }
-        return keys
-      }
-      for (const item of homeCmsCatalog) {
-        if (typeof item.voteAverage === 'number' && item.voteAverage >= 7.0) continue
-        for (const key of tonightKeysOf(item)) tonightKeys.add(key)
-      }
-      const notTonight = withImage.filter(item => !tonightKeysOf(item).some(key => tonightKeys.has(key)))
-      const highPool = notTonight
-        .filter(item => typeof item.voteAverage === 'number' && item.voteAverage >= 7.0)
-        .sort((a, b) => (Number(b.voteAverage) || 0) - (Number(a.voteAverage) || 0))
-      const highIds = new Set(highPool.map(item => item.id))
-      const independentPool = notTonight.filter(item => !highIds.has(item.id))
-      return [...highPool, ...independentPool].slice(0, 5)
-    }
-    const complete = trendingWithSources.filter(item => item.backdrop && item.overview)
-    return (complete.length > 0 ? complete : trendingWithSources).slice(0, 5)
-  }, [useCmsHome, homeCmsCatalog, trendingWithSources])
   // 首页大图是点击率最高的入口：等海报和首屏稳定 1.8 秒后，悄悄预取前 3 部的详情。
   // 不抢首屏带宽，用户点进去时直接命中缓存。
   useEffect(() => {
@@ -4083,7 +4093,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
       {(mode === 'idle' || searchEmpty) &&
         !homeCmsPending &&
         !(mode === 'idle' && homeCmsFailed) &&
-        (railItems.length > 0 || topRatedRail.length > 0 || (isAllGenre && homeCmsUnknownCatalog.length > 0)) && (
+        (railItems.length > 0 || topRatedRail.length > 0 || (isAllGenre && unknownRailCatalog.length > 0)) && (
         <section className="home-rails" id="catalog-trending" aria-label={isAllGenre ? homeRailTitle : `${activeGenre}电影`}>
           {railItems.length > 0 && (
           <RevealRail className="home-rail">
@@ -4284,7 +4294,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
             </RevealRail>
           )}
 
-          {isAllGenre && homeCmsUnknownCatalog.length > 0 && (
+          {isAllGenre && unknownRailCatalog.length > 0 && (
             <RevealRail className="home-rail home-unknown-rail">
               <div className="rail-head">
                 <div>
@@ -4292,8 +4302,8 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
                   <p>TMDB / 豆瓣暂无档案，只展示片源，不进「今晚可看」和「高分推荐」</p>
                 </div>
                 <div className="rail-actions">
-                  <span className="rail-count">{homeCmsUnknownCatalog.length} 部</span>
-                  {homeCmsUnknownCatalog.length > unknownPreview && (
+                  <span className="rail-count">{unknownRailCatalog.length} 部</span>
+                  {unknownRailCatalog.length > unknownPreview && (
                     <button
                       className="rail-more"
                       type="button"

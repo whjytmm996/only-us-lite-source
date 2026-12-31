@@ -3,6 +3,8 @@ import { DiagnosticsPanel } from './DiagnosticsPanel'
 import { AdminTitlesPanel } from './AdminTitlesPanel'
 import { AdminTicketsPanel } from './AdminTicketsPanel'
 import { APP_VERSION } from '../version'
+import { ConfirmDialog, type ConfirmRequest } from './ConfirmDialog'
+import { SOURCE_CLEANLINESS_LABELS } from '../../shared/line-vocabulary'
 import { lineLedger, unlockLine } from '../lib/line-probe'
 import {
   adminApi,
@@ -14,6 +16,7 @@ import {
   type AdminLineCheck,
   type AdminOverview,
   type AdminRoom,
+  type AdminReadout,
   type AdminSource,
   type AuditReport,
   type BlockRow,
@@ -232,6 +235,10 @@ export function AdminPanel() {
   const [playback, setPlayback] = useState<PlaybackStats | null>(null)
   const [playbackLoading, setPlaybackLoading] = useState(false)
   const [data, setData] = useState<AdminOverview | null>(null)
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
+  const [readout, setReadout] = useState<AdminReadout | null>(null)
+  const [homeSupply, setHomeSupply] = useState<{ verified: number; fallback: number; candidates: number } | null>(null)
+  const [versionGate, setVersionGate] = useState<{ version: string; buildVersion: string; commit: string; sw: string; ok: boolean } | null>(null)
   const [health, setHealth] = useState<HealthInfo | null>(null)
   const [tests, setTests] = useState<Record<string, TestState>>({})
   const [probing, setProbing] = useState(false)
@@ -442,11 +449,16 @@ export function AdminPanel() {
   }
 
   const closeRoom = (code: string) => {
-    if (!window.confirm(`强制关闭房间 ${code}？两端会立刻断开，房间状态清空。`)) return
-    void run(async () => {
-      await adminApi.closeRoom(code)
-      await loadRooms()
-    }, `已关闭 ${code}`)
+    setConfirm({
+      title: '强制关闭房间',
+      description: `强制关闭房间 ${code}？两端会立刻断开，房间状态清空。`,
+      confirmLabel: '强制关闭',
+      danger: true,
+      onConfirm: () => run(async () => {
+        await adminApi.closeRoom(code)
+        await loadRooms()
+      }, `已关闭 ${code}`),
+    })
   }
 
   /** 云主机跑完体检后把 latest.json 拖进来即可，token 不出本机。 */
@@ -477,6 +489,29 @@ export function AdminPanel() {
     setAutoMinutes(overview.config.auto_block_minutes ?? '10')
     fetchHealth().then(setHealth).catch(() => setHealth(null))
     adminApi.listBlocked().then(result => setBlocked(result.blocked)).catch(() => setBlocked([]))
+    adminApi.readout().then(setReadout).catch(() => setReadout(null))
+    // 只读口径：首页公开 GET + 静态版本文件，用来和前台/发布门禁核对同源同数，不写任何业务数据。
+    fetch('/api/cms/home', { cache: 'no-store' })
+      .then(res => res.json())
+      .then((home: { films?: unknown[]; verifiedFilms?: unknown[]; fallbackFilms?: unknown[] }) => {
+        setHomeSupply({
+          verified: home.verifiedFilms?.length ?? 0,
+          fallback: home.fallbackFilms?.length ?? 0,
+          candidates: home.films?.length ?? 0,
+        })
+      })
+      .catch(() => setHomeSupply(null))
+    Promise.all([
+      fetch('/version.json', { cache: 'no-store' }).then(res => res.json()).catch(() => null),
+      fetch('/build.json', { cache: 'no-store' }).then(res => res.json()).catch(() => null),
+      fetch('/sw.js', { cache: 'no-store' }).then(res => res.text()).catch(() => ''),
+    ]).then(([ver, build, swText]) => {
+      const version = String((ver as { version?: string } | null)?.version ?? '')
+      const buildVersion = String((build as { version?: string } | null)?.version ?? '')
+      const commit = String((build as { commit?: string } | null)?.commit ?? '')
+      const sw = String(swText).match(/only-us-shell-[a-z0-9]+/i)?.[0] ?? ''
+      setVersionGate({ version, buildVersion, commit, sw, ok: Boolean(version && version === buildVersion && commit && sw) })
+    })
   }, [])
 
   useEffect(() => {
@@ -586,8 +621,13 @@ export function AdminPanel() {
     void run(() => adminApi.updateSource(source.id, { enabled: source.enabled ? 0 : 1 }), source.enabled ? '已停用' : '已启用')
 
   const remove = (source: AdminSource) => {
-    if (!window.confirm(`停用源站「${source.name}」并标记 blocked？记录会保留，可恢复。`)) return
-    void run(() => adminApi.deleteSource(source.id), '已停用并标记 blocked')
+    setConfirm({
+      title: '停用源站',
+      description: `停用源站「${source.name}」并标记 blocked？记录会保留，可恢复。`,
+      confirmLabel: '停用并标记',
+      danger: true,
+      onConfirm: () => run(() => adminApi.deleteSource(source.id), '已停用并标记 blocked'),
+    })
   }
 
   const test = async (source: AdminSource) => {
@@ -698,30 +738,49 @@ export function AdminPanel() {
       setError('封禁时长必须是大于等于 0 的分钟数')
       return
     }
-    if (ttl === 0 && !window.confirm(`永久封禁 ${ip}？这个 IP 将不能打开页面，也不能调用除后台外的接口。`)) return
-    void run(async () => {
+    const executeBlock = () => void run(async () => {
       await adminApi.addBlocked({ ip, reason: blockForm.reason.trim(), ttlMinutes: ttl })
       await loadSecurity()
     }, `已封禁 ${ip}`).then(ok => {
       if (ok) setBlockForm({ ip: '', reason: '', ttl: '1440' })
     })
+    if (ttl === 0) {
+      setConfirm({
+        title: '永久封禁 IP',
+        description: `永久封禁 ${ip}？这个 IP 将不能打开页面，也不能调用除后台外的接口。`,
+        confirmLabel: '永久封禁',
+        danger: true,
+        onConfirm: executeBlock,
+      })
+      return
+    }
+    executeBlock()
   }
 
   const removeBlock = (ip: string) => {
-    if (!window.confirm(`解封 ${ip}？`)) return
-    void run(async () => {
-      await adminApi.removeBlocked(ip)
-      await loadSecurity()
-    }, '已解封')
+    setConfirm({
+      title: '解封 IP',
+      description: `解封 ${ip}？`,
+      confirmLabel: '解封',
+      onConfirm: () => run(async () => {
+        await adminApi.removeBlocked(ip)
+        await loadSecurity()
+      }, '已解封'),
+    })
   }
 
   const clearVisitLog = () => {
-    if (!window.confirm('清空所有访客 IP 记录？封禁名单不受影响。')) return
-    void run(async () => {
-      const result = await adminApi.clearVisits()
-      await loadSecurity()
-      setVisitQuery('')
-      setNotice(`已清空 ${result.cleared} 条访客记录`)
+    setConfirm({
+      title: '清空访客记录',
+      description: '清空所有访客 IP 记录？封禁名单不受影响。',
+      confirmLabel: '清空记录',
+      danger: true,
+      onConfirm: () => run(async () => {
+        const result = await adminApi.clearVisits()
+        await loadSecurity()
+        setVisitQuery('')
+        setNotice(`已清空 ${result.cleared} 条访客记录`)
+      }),
     })
   }
 
@@ -749,10 +808,14 @@ export function AdminPanel() {
           <div className="admin-source-title">
             <SourceLight grade={grade} />
             <strong>{source.name}</strong>
-            {source.is_adult === 1 && <em className="admin-priority-tag">成人</em>}
-            <em className="admin-priority-tag">干净度：{({ clean: '已验证干净', unknown: '未抽检', dirty: '已知脏源', blocked: '已屏蔽' } as Record<string, string>)[source.cleanliness ?? 'unknown'] ?? '未抽检'}</em>
-            {source.merged_into_id && <em className="admin-priority-tag">已合并 → {source.merged_into_id}</em>}
-            {alive && index === 0 && <em className="admin-priority-tag">优先</em>}
+            {source.is_adult === 1 && <em className="admin-priority-tag is-warn">成人</em>}
+            {(() => {
+              const cleanState = (source.cleanliness ?? 'unknown') as keyof typeof SOURCE_CLEANLINESS_LABELS
+              const tone = cleanState === 'clean' ? 'is-ok' : cleanState === 'unknown' ? 'is-warn' : 'is-danger'
+              return <em className={`admin-priority-tag ${tone}`}>干净度：{SOURCE_CLEANLINESS_LABELS[cleanState] ?? SOURCE_CLEANLINESS_LABELS.unknown}</em>
+            })()}
+            {source.merged_into_id && <em className="admin-priority-tag is-neutral">已合并 → {source.merged_into_id}</em>}
+            {alive && index === 0 && <em className="admin-priority-tag is-brand">优先</em>}
             <code>{source.api}</code>
           </div>
           <div className="admin-source-meta">
@@ -988,8 +1051,12 @@ export function AdminPanel() {
                           type="button"
                           disabled={busy}
                           onClick={() => {
-                            if (!window.confirm(`把 ${rest.map(item => item.name).join('、')} 合并进 ${primary.name}？旧条目会禁用并保留可回滚。`)) return
-                            void run(() => adminApi.mergeSources(primary.id, rest.map(item => item.id)), '已合并重复源站')
+                            setConfirm({
+                              title: '合并重复源站',
+                              description: `把 ${rest.map(item => item.name).join('、')} 合并进 ${primary.name}？旧条目会禁用并保留可回滚。`,
+                              confirmLabel: '合并',
+                              onConfirm: () => run(() => adminApi.mergeSources(primary.id, rest.map(item => item.id)), '已合并重复源站'),
+                            })
                           }}
                         >
                           以 {primary.name} 为主合并
@@ -1667,6 +1734,38 @@ export function AdminPanel() {
             {!insights && !insightsLoading && <p className="admin-muted">洞察数据暂时读不到，稍后刷新重试。</p>}
           </section>
 
+          <section className="admin-panel admin-readout-panel">
+            <div className="admin-panel-head">
+              <h2>只读口径对账</h2>
+              <span>后台只读 · 不提供写操作 · 与前台共用词表/默认值/评分池</span>
+            </div>
+            {readout ? (
+              <div className="admin-readout-grid">
+                <div>
+                  <strong>线路词表（唯一真源）</strong>
+                  {readout.vocabulary.map(line => <p key={line} className="admin-muted">{line}</p>)}
+                </div>
+                <div>
+                  <strong>评分池与回填</strong>
+                  <p>总条数 {readout.ratingPool.total} · 达标（≥{readout.ratingPool.minRating}）{readout.ratingPool.qualifying} · 过期 {readout.ratingPool.stale} · {readout.ratingPool.staleDays} 天复核</p>
+                  <p>最近回填：{readout.ratingPool.lastRefreshAt ? new Date(readout.ratingPool.lastRefreshAt).toLocaleString('zh-CN') : '无记录'}</p>
+                  <p>三轨供给：今晚可看有分 {readout.supply.tonightRated} · 高分精选 {readout.supply.highRated}（Hero 取 {readout.supply.heroTake}，高分轨剩 {readout.supply.highRailAfterHero}）· 未收录接口返回 {homeSupply?.fallback ?? '—'}</p>
+                  <p className="admin-muted">首页公开接口本次读到：候选 {homeSupply?.candidates ?? '—'} · 已核对池 {homeSupply?.verified ?? '—'} · 未收录 {homeSupply?.fallback ?? '—'}；{readout.supply.note}</p>
+                </div>
+                <div>
+                  <strong>设置默认值</strong>
+                  <p>画质偏好 {readout.preferenceDefaults.preferHighQuality ? '开' : '关'} · 自动换线 {readout.preferenceDefaults.autoFailover ? '开' : '关'} · 同步提示 {readout.preferenceDefaults.syncNotice ? '开' : '关'}</p>
+                  <strong>版本门禁</strong>
+                  <p>/version.json {versionGate?.version || '—'} · /build.json {versionGate?.buildVersion || '—'} · commit {versionGate?.commit?.slice(0, 8) || '—'} · {versionGate?.sw || '—'} {versionGate?.ok ? '一致' : '待核对'}</p>
+                  <strong>片目集数</strong>
+                  <p>评分池内可核对 {readout.episodeCounts.length} 部（片目库页面新增「集数」列，查不到显示 —，不硬编码）</p>
+                </div>
+              </div>
+            ) : (
+              <p className="admin-muted">正在读取只读口径…</p>
+            )}
+          </section>
+
           <div className="admin-overview-grid">
             <section className="admin-panel admin-chart-panel">
               <div className="admin-panel-head">
@@ -1802,6 +1901,7 @@ export function AdminPanel() {
           </form>
         </div>
       )}
+      <ConfirmDialog request={confirm} onOpenChange={next => { if (!next) setConfirm(null) }} />
     </div>
   )
 }

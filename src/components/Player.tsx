@@ -381,6 +381,7 @@ function pickLocalBest(list: FilmSource[], excludeId?: string): FilmSource | und
     if (!lineId || isLineLocked(lineId) || isLineBad(lineId)) continue
     const health = lineHealthOf(lineId)
     if (!health || (health.ok ?? 0) <= 0) continue
+    if ((health.lastPlaybackFailAt ?? 0) > (health.lastPlaybackOkAt ?? 0)) continue
     const score = linePreferenceScore(lineId)
     if (!best || score > best.score) best = { source: item, score }
   }
@@ -656,10 +657,20 @@ export function Player({
     if (event.detail === 0) return
     shellRef.current?.focus({ preventScroll: true })
   }
+  const clearFailoverNotice = () => {
+    if (failoverNoticeTimerRef.current !== null) {
+      window.clearTimeout(failoverNoticeTimerRef.current)
+      failoverNoticeTimerRef.current = null
+    }
+    setFailoverNotice('')
+  }
   const showFailoverNotice = (message: string, ms = 5000) => {
     setFailoverNotice(message)
     if (failoverNoticeTimerRef.current !== null) window.clearTimeout(failoverNoticeTimerRef.current)
-    failoverNoticeTimerRef.current = window.setTimeout(() => setFailoverNotice(''), ms)
+    failoverNoticeTimerRef.current = window.setTimeout(() => {
+      failoverNoticeTimerRef.current = null
+      setFailoverNotice('')
+    }, ms)
   }
   const [qualityLevels, setQualityLevels] = useState<Array<{ index: number; label: string }>>([])
   const [qualityLevel, setQualityLevel] = useState(-1)
@@ -1122,6 +1133,7 @@ export function Player({
     setSourcePhase('stalled')
     setLoadError(summary)
     setStage(attempts.length > 1 ? '所有线路都没连上' : '线路加载失败')
+    clearFailoverNotice()
     onPresenceRef.current?.({
       ready: false,
       buffering: false,
@@ -1177,14 +1189,14 @@ export function Player({
         setSourcePhase('loading')
         setLoadError('')
         setSwapNote({ filmId: state.filmId, text: describeSwap(source, next) })
-        showFailoverNotice(`「${source.name}」在你这台设备没加载成功，已让两边一起切到「${next.name}」`, 7000)
+        showFailoverNotice(`原因：你这台设备加载失败；已切到「${lineName(next)}」`, 7000)
         onSourceFallbackRef.current(next)
         return
       }
       setSourcePhase('loading')
       setLoadError('')
       setSwapNote({ filmId: state.filmId, text: describeSwap(source, next) })
-      showFailoverNotice(`「${source.name}」没加载成功，已切到备用源「${next.name}」`)
+      showFailoverNotice(`原因：${diagnostic.reason || '加载失败'}；已切到「${lineName(next)}」`, 5000)
       pendingTimeRef.current = Math.max(0, resumeTime)
       pendingSetAtRef.current = Date.now()
       pendingPlayRef.current = shouldPlay
@@ -2062,7 +2074,7 @@ export function Player({
         const healed = pickLocalBest(sourcesRef.current, currentSourceRef.current?.id)
         if (!healed) return
         healRetryRef.current += 1
-        showFailoverNotice(`检测到「${healed.name}」能放了，自动接上`)
+        showFailoverNotice(`原因：当前线路失败，探活确认「${lineName(healed)}」可播；已切到该线`, 5000)
         const at = Math.max(0, video.currentTime || pendingTimeRef.current || 0)
         pendingTimeRef.current = at
         pendingSetAtRef.current = Date.now()
@@ -2512,7 +2524,7 @@ export function Player({
         setSourcePhase('loading')
         setLoadError('')
         setSwapNote({ filmId: liveStateRef.current.filmId, text: describeSwap(cur, fallbackSource) })
-        showFailoverNotice(`「${lineName(cur)}」8 秒没出帧，已自动换到「${lineName(fallbackSource)}」`)
+        showFailoverNotice(`原因：8 秒未出首帧；已自动切到「${lineName(fallbackSource)}」`, 5000)
         const resumeTime = pendingTimeRef.current ?? video.currentTime
         const shouldPlay = pendingPlayRef.current || !video.paused
         pendingTimeRef.current = Math.max(0, resumeTime)
@@ -3041,6 +3053,8 @@ export function Player({
           }
         }}
         onPlaying={() => {
+          // 真正播起来 = 换源成功：只保留换源当下的短提示，播放成功立即清掉失败横幅。
+          clearFailoverNotice()
           setBuffering(false)
           finishStallReport()
           clearStall()

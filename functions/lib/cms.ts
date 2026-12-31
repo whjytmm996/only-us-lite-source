@@ -193,35 +193,65 @@ function m3u8Url(raw: string): string | null {
   return /^https?:\/\//i.test(value) && M3U8_RE.test(value) ? value : null
 }
 
-function episodeNumber(name: string): number | null {
+/** 集号之后紧邻的分 P 标记；只认上/中/下/终/前篇/后篇/partN，不推断加更、会员版等异名。 */
+function parsePartAfter(rest: string): string | null {
+  const match = /^\s*[（(]?\s*(前篇|后篇|前编|后编|上|中|下|终|part\s*0*(\d+)|p\s*0*(\d+))/i.exec(rest)
+  if (!match) return null
+  if (match[1]) {
+    const word = match[1]
+    if (word === '前编') return '前篇'
+    if (word === '后编') return '后篇'
+    return word
+  }
+  const n = match[2] ?? match[3]
+  return n ? `part${Number(n)}` : null
+}
+
+function parseEpisodeRef(name: string): { number: number; part: string | null } | null {
   const numbered = /第\s*0*(\d+)\s*[集期话回]/u.exec(name)
-  let number = numbered ? Number(numbered[1]) : 0
-  if (!numbered) {
+  let number = 0
+  let rest = ''
+  if (numbered) {
+    number = Number(numbered[1])
+    rest = name.slice(numbered.index + numbered[0].length)
+  } else {
     const english = /(?:^|[^A-Za-z])(?:EP?|Episode)\s*0*(\d+)\b/i.exec(name)
     const tail = /^0*(\d+)\s*[集期话回]?$/u.exec(name)
     const match = english ?? tail
-    if (match) number = Number(match[1])
+    if (match) {
+      number = Number(match[1])
+      rest = name.slice(match.index + match[0].length)
+    }
   }
-  return Number.isInteger(number) && number >= 1 && number <= 5000 ? number : null
+  if (!Number.isInteger(number) || number < 1 || number > 5000) return null
+  return { number, part: parsePartAfter(rest) }
+}
+
+function episodeNumber(name: string): number | null {
+  return parseEpisodeRef(name)?.number ?? null
 }
 
 function canonicalEpisodeStats(episodes: CmsEpisode[]): { mainCount: number; maxNumber: number } {
-  const seen = new Set<number>()
+  // 分段按「期号#分P」去重；期数 mainCount 再按纯期号去重，同一期的上/下只算一期。
+  const seenKeys = new Set<string>()
+  const periodNumbers = new Set<number>()
   const explicit: number[] = []
   let unnumbered = 0
   for (const episode of episodes) {
     const name = episode.name || ''
     if (/(预告|花絮|特辑|彩蛋|解说|片段|幕后|抢先看)/.test(name)) continue
-    const num = episodeNumber(name)
-    if (num === null) {
+    const ref = parseEpisodeRef(name)
+    if (ref === null) {
       unnumbered += 1
       continue
     }
-    if (seen.has(num)) continue
-    seen.add(num)
-    explicit.push(num)
+    const key = `${ref.number}#${ref.part ?? ''}`
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    periodNumbers.add(ref.number)
+    explicit.push(ref.number)
   }
-  const mainCount = explicit.length + unnumbered
+  const mainCount = periodNumbers.size + unnumbered
   const maxNumber = explicit.length ? Math.max(...explicit) : mainCount
   return { mainCount, maxNumber }
 }
@@ -237,7 +267,7 @@ export function parsePlayUrl(source: CmsSourceConfig, playFrom: unknown, playUrl
 
   groups.forEach((group, index) => {
     const seen = new Set<string>()
-    const seenNumbers = new Set<number>()
+    const seenKeys = new Set<string>()
     const episodes: CmsEpisode[] = []
 
     for (const item of group.split('#')) {
@@ -248,12 +278,13 @@ export function parsePlayUrl(source: CmsSourceConfig, playFrom: unknown, playUrl
       const url = m3u8Url(splitAt >= 0 ? entry.slice(splitAt + 1) : entry)
       if (!url || seen.has(url)) continue
       const episodeName = name || `第${episodes.length + 1}集`
-      // 正片同集号只留第一条：采集站常混入重复集号，详情与房内集数必须同一个口径。
+      // 同「期号+分P」的重复镜像只留第一条；同一期的上/下是独立 URL，必须保留。
       const derived = /(预告|花絮|特辑|彩蛋|解说|片段|幕后|抢先看)/.test(episodeName)
-      const parsed = derived ? null : episodeNumber(episodeName)
-      if (parsed !== null) {
-        if (seenNumbers.has(parsed)) continue
-        seenNumbers.add(parsed)
+      const ref = derived ? null : parseEpisodeRef(episodeName)
+      if (ref !== null) {
+        const key = `${ref.number}#${ref.part ?? ''}`
+        if (seenKeys.has(key)) continue
+        seenKeys.add(key)
       }
       seen.add(url)
       episodes.push({ name: episodeName, url })

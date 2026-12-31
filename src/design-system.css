@@ -9027,3 +9027,131 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
   background: color-mix(in srgb, var(--primary) 82%, var(--ink-1)) !important;
   color: var(--ink-1) !important;
 }
+
+
+/* ===================== 1.9.18 · 语义色 / 交互状态 / 线路选中 / 确认弹窗 / 移动端热区 ===================== */
+
+/* 焦点环一律品牌主色，绿色只留给成功态 */
+.cms-other-item:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-color: var(--brand-line);
+}
+
+/* 后台语义色：成功绿 / 警告琥珀 / 危险红 / 主色珊瑚红 */
+.admin-priority-tag { border-color: var(--ok-a40); background: var(--ok-a8); color: var(--ok); }
+.admin-priority-tag.is-ok { border-color: var(--ok-a40); background: var(--ok-a8); color: var(--ok); }
+.admin-priority-tag.is-warn { border-color: color-mix(in srgb, var(--warn) 44%, transparent); background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); }
+.admin-priority-tag.is-danger { border-color: color-mix(in srgb, var(--danger) 44%, transparent); background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+.admin-priority-tag.is-neutral { border-color: var(--hairline); background: var(--surface-a4); color: var(--ink-2); }
+.admin-priority-tag.is-brand { border-color: var(--brand-line); background: var(--brand-soft); color: var(--brand-strong); }
+.admin-ok, .admin-probe-hint b.good, .admin-probe-result.good { color: var(--ok); }
+.admin-warn, .admin-probe-hint b.warn, .admin-probe-result.warn { color: var(--warn); }
+.admin-bad, .admin-probe-result.bad { color: var(--danger); }
+
+/* 后台只读口径面板 */
+.admin-readout-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--s-5); font-size: var(--text-xs); line-height: 1.6; }
+.admin-readout-grid > div { display: grid; align-content: start; gap: var(--s-2); padding: var(--s-4); border: 1px solid var(--hairline); border-radius: var(--r-xl); background: var(--bg-2); }
+.admin-readout-grid strong { color: var(--ink-1); font-size: var(--text-sm); }
+.admin-readout-grid p { margin: 0; color: var(--ink-2); overflow-wrap: anywhere; }
+.admin-readout-grid .admin-muted { color: var(--ink-3); }
+@media (max-width: 640px) {
+  .admin-readout-grid { grid-template-columns: 1fr; }
+}
+
+/* 移动端补足 44px 触控：卡片标题保留点击热区但不撑高卡片；页脚 TMDB 外链同标准 */
+@media (max-width: 640px) {
+  html body .discover-panel :is(.catalog-grid, .rail-track, .home-rails) .catalog-card .catalog-title { padding: var(--s-5) 0; margin: calc(var(--s-5) * -1) 0; }
+  .site-footer nav a {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 44px; min-height: 44px; padding: 0 var(--s-3);
+  }
+}
+
+/* 线路 chip：选中 = 2px 品牌描边 + 品牌底色；hover 只加强边框，focus 另用信息蓝外圈 */
+.dt .cms-line-chip:hover:not(.is-active) { border-color: var(--hairline-strong); background: var(--bg-2); }
+.dt .cms-line-chip.is-active {
+  border: 2px solid var(--primary) !important;
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  box-shadow: none;
+}
+.dt .cms-line-chip.is-active:hover { border-color: var(--primary) !important; background: color-mix(in srgb, var(--primary) 20%, transparent); }
+.dt .cms-line-chip:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--info) 22%, transparent); }
+
+.room-page .line-chip { border: 1px solid transparent; }
+.room-page .line-chip:hover:not(.is-current) { background: var(--action-bg-hover); color: var(--color-text-strong); }
+.room-page .line-chip.is-current {
+  border: 2px solid var(--primary) !important;
+  background: color-mix(in srgb, var(--primary) 18%, transparent) !important;
+  color: var(--ink-1) !important;
+  box-shadow: none;
+}
+.room-page .line-chip.is-current span { color: var(--ink-2); }
+.room-page .line-chip.is-current .line-tag { background: var(--brand-soft) !important; color: var(--brand-strong) !important; }
+.room-page .line-chip.is-current .line-clean-tag { background: var(--ok-a16) !important; color: var(--ok) !important; }
+.room-page .line-chip.is-current .line-dirty-tag { background: color-mix(in srgb, var(--danger) 16%, transparent) !important; color: var(--danger) !important; }
+.room-page .line-chip:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--info) 22%, transparent); }
+.room-page .line-chip .line-dirty-tag { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.cms-line-chip.is-watermarked { color: var(--warn); }
+
+/* 设置页：开关 hover / active / disabled 与静态信息行区分 */
+.set-row.is-static { opacity: 0.78; pointer-events: none; }
+.set-row.is-static dd::before { content: "仅展示 · "; color: var(--ink-3); font-size: var(--text-xs); }
+.set-switch:hover:not(:disabled) { border-color: var(--brand-line); background: color-mix(in srgb, var(--primary) 14%, transparent); }
+.set-switch.is-on:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 86%, var(--ink-1)); }
+.set-switch:active:not(:disabled) { transform: scale(0.96); }
+.set-switch:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* 搜索空态 CTA 与候选按钮按压/焦点反馈 */
+.search-empty-cta { transition: background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
+.search-empty-cta:hover { background: color-mix(in srgb, var(--primary) 24%, transparent); }
+.search-empty-cta:active { transform: scale(0.97); background: color-mix(in srgb, var(--primary) 32%, transparent); }
+.search-empty-cta:focus-visible, .search-suggest-guess button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.search-suggest-guess button:active { transform: scale(0.97); background: color-mix(in srgb, var(--primary) 18%, transparent); }
+
+/* Radix 确认弹窗 */
+.confirm-backdrop { position: fixed; inset: 0; z-index: 160; background: var(--scrim-a72);  }
+.confirm-card {
+  position: fixed; left: 50%; top: 50%; z-index: 161; width: min(420px, calc(100vw - 32px));
+  transform: translate(-50%, -50%); display: grid; gap: var(--s-4); padding: var(--s-6);
+  border: 1px solid var(--hairline-strong); border-radius: var(--r-2xl); background: var(--bg-1);
+  color: var(--ink-1); box-shadow: var(--shadow-pop);
+}
+.confirm-head { display: flex; align-items: center; gap: var(--s-3); }
+.confirm-icon { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-full); background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.confirm-icon.is-danger { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.confirm-title { font-size: var(--text-lg); font-weight: 700; }
+.confirm-desc { margin: 0; color: var(--ink-2); font-size: var(--text-sm); line-height: 1.6; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: var(--s-3); flex-wrap: wrap; }
+.confirm-actions button {
+  min-height: 44px; padding: 0 var(--s-5); border: 1px solid var(--hairline-strong); border-radius: var(--r-full);
+  background: transparent; color: var(--ink-1); font: inherit; font-size: var(--text-sm); font-weight: 600; cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+.confirm-actions button:hover { background: var(--surface-a8); }
+.confirm-actions button:active { transform: scale(0.97); }
+.confirm-actions button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.confirm-actions .confirm-ok { border-color: transparent; background: var(--primary); color: var(--ink-1); }
+.confirm-actions .confirm-ok:hover { background: color-mix(in srgb, var(--primary) 82%, var(--ink-1)); }
+.confirm-actions .confirm-ok.is-danger { background: var(--danger); color: var(--bg-0); }
+.confirm-actions .confirm-ok.is-danger:hover { background: color-mix(in srgb, var(--danger) 84%, var(--ink-1)); }
+
+/* 移动端 Hero 圆点：44×44 真实布局热区，视觉仍是 14×3 细条，进度填满在中心绘制 */
+@media (max-width: 640px) {
+  .discover-panel .hero-dots { gap: 0; left: auto; right: 10px; bottom: 24px; }
+  .discover-panel .hero-dot,
+  .discover-panel .hero-dot.is-active {
+    position: relative; display: inline-block; width: 44px; height: 44px; border-radius: 0;
+    background: transparent; box-shadow: none; overflow: visible;
+  }
+  .discover-panel .hero-dot::before { display: none; }
+  .discover-panel .hero-dot::after {
+    content: ""; position: absolute; left: 15px; top: 20.5px; width: 14px; height: 3px;
+    border-radius: var(--r-full); background: var(--surface-a32); pointer-events: none;
+  }
+  .discover-panel .hero-dot.is-active::after { background: var(--surface-a24); }
+  .discover-panel .hero-dot-fill {
+    left: 15px; top: 20.5px; bottom: auto; width: 14px; height: 3px;
+    border-radius: var(--r-full); background: var(--ink-1);
+  }
+}
