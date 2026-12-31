@@ -538,10 +538,13 @@ function categoryOf(film: { type?: string; enrich?: CmsEnrichment }, genres: str
 
 function moodsOf(genres: string[]): string[] {
   const moods: string[] = []
-  if (genres.some(name => ['家庭', '音乐', '动画', '爱情', '奇幻'].includes(name)) && !genres.includes('恐怖')) moods.push('治愈')
+  const heavy = genres.some(name => ['恐怖', '惊悚', '犯罪', '悬疑', '战争'].includes(name))
+  // 与前台详情 moodTagsFor 同口径：不再给所有「剧情」贴催泪，也不给恐怖/犯罪片贴治愈和浪漫。
+  if (!heavy && genres.some(name => ['家庭', '音乐', '成长', '日常'].includes(name))) moods.push('治愈')
   if (genres.includes('喜剧')) moods.push('好笑')
-  if (genres.some(name => ['动作', '惊悚', '犯罪', '悬疑', '战争', '冒险', '恐怖'].includes(name))) moods.push('刺激')
-  if (genres.some(name => ['剧情', '爱情', '家庭', '战争', '历史', '纪录片'].includes(name))) moods.push('催泪')
+  if (genres.some(name => ['动作', '惊悚', '犯罪', '悬疑', '战争', '冒险', '恐怖', '科幻', '灾难', '武侠'].includes(name))) moods.push('刺激')
+  if (!heavy && genres.some(name => ['爱情', '浪漫'].includes(name))) moods.push('浪漫')
+  if (!genres.includes('恐怖') && genres.some(name => ['悲剧', '历史', '战争'].includes(name))) moods.push('催泪')
   return moods
 }
 

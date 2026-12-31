@@ -4,6 +4,7 @@ import { buildCmsPlayable, cmsFilmId, searchCms, type CmsFilm, type CmsLine, typ
 import type { PlaybackProgress } from '../lib/db'
 import {
   episodeProbeTarget,
+  hasRecentPlaybackFailure,
   hasRecentPlaybackSuccess,
   isLineBad,
   isLineLocked,
@@ -224,6 +225,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
           !watermarkedIds.has(item.id) &&
           !isLineLocked(item.id) &&
           !isLineBad(item.id) &&
+          !hasRecentPlaybackFailure(item.id) &&
           lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'clean',
       )
     : []
@@ -233,7 +235,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
   const baseSelectableLines = film ? film.lines.filter(item => !isLineBlocked(item.id)) : []
   const originalOrder = new Map(baseSelectableLines.map((item, index) => [item.id, index]))
   const safePool = baseSelectableLines.filter(
-    item => !isLineLocked(item.id) && !isLineBad(item.id) && !isDirtyLine(item),
+    item => !isLineLocked(item.id) && !isLineBad(item.id) && !hasRecentPlaybackFailure(item.id) && !isDirtyLine(item),
   )
   const byOriginalOrder = (a: CmsLine, b: CmsLine) => (originalOrder.get(a.id) ?? 0) - (originalOrder.get(b.id) ?? 0)
   const recentSuccessful = safePool

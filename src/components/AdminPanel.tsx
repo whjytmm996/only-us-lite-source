@@ -3,6 +3,7 @@ import { DiagnosticsPanel } from './DiagnosticsPanel'
 import { AdminTitlesPanel } from './AdminTitlesPanel'
 import { AdminTicketsPanel } from './AdminTicketsPanel'
 import { APP_VERSION } from '../version'
+import { fetchHomeRailSummary, type HomeRailSummary } from './DiscoverPanel'
 import { ConfirmDialog, type ConfirmRequest } from './ConfirmDialog'
 import { SOURCE_CLEANLINESS_LABELS } from '../../shared/line-vocabulary'
 import { lineLedger, unlockLine } from '../lib/line-probe'
@@ -237,8 +238,8 @@ export function AdminPanel() {
   const [data, setData] = useState<AdminOverview | null>(null)
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const [readout, setReadout] = useState<AdminReadout | null>(null)
-  const [homeSupply, setHomeSupply] = useState<{ verified: number; fallback: number; candidates: number } | null>(null)
-  const [versionGate, setVersionGate] = useState<{ version: string; buildVersion: string; commit: string; sw: string; ok: boolean } | null>(null)
+  const [homeRails, setHomeRails] = useState<HomeRailSummary | null>(null)
+  const [versionGate, setVersionGate] = useState<{ pageVersion: string; version: string; buildVersion: string; commit: string; sw: string; ok: boolean } | null>(null)
   const [health, setHealth] = useState<HealthInfo | null>(null)
   const [tests, setTests] = useState<Record<string, TestState>>({})
   const [probing, setProbing] = useState(false)
@@ -490,17 +491,8 @@ export function AdminPanel() {
     fetchHealth().then(setHealth).catch(() => setHealth(null))
     adminApi.listBlocked().then(result => setBlocked(result.blocked)).catch(() => setBlocked([]))
     adminApi.readout().then(setReadout).catch(() => setReadout(null))
-    // 只读口径：首页公开 GET + 静态版本文件，用来和前台/发布门禁核对同源同数，不写任何业务数据。
-    fetch('/api/cms/home', { cache: 'no-store' })
-      .then(res => res.json())
-      .then((home: { films?: unknown[]; verifiedFilms?: unknown[]; fallbackFilms?: unknown[] }) => {
-        setHomeSupply({
-          verified: home.verifiedFilms?.length ?? 0,
-          fallback: home.fallbackFilms?.length ?? 0,
-          candidates: home.films?.length ?? 0,
-        })
-      })
-      .catch(() => setHomeSupply(null))
+    // 只读口径：完整跑前台首页同一套识别/去重/减 Hero 计算，只读不写，保证后台三轨与前台同源同数。
+    fetchHomeRailSummary().then(setHomeRails).catch(() => setHomeRails(null))
     Promise.all([
       fetch('/version.json', { cache: 'no-store' }).then(res => res.json()).catch(() => null),
       fetch('/build.json', { cache: 'no-store' }).then(res => res.json()).catch(() => null),
@@ -510,7 +502,15 @@ export function AdminPanel() {
       const buildVersion = String((build as { version?: string } | null)?.version ?? '')
       const commit = String((build as { commit?: string } | null)?.commit ?? '')
       const sw = String(swText).match(/only-us-shell-[a-z0-9]+/i)?.[0] ?? ''
-      setVersionGate({ version, buildVersion, commit, sw, ok: Boolean(version && version === buildVersion && commit && sw) })
+      const pageVersion = APP_VERSION
+      setVersionGate({
+        pageVersion,
+        version,
+        buildVersion,
+        commit,
+        sw,
+        ok: Boolean(pageVersion && version === pageVersion && version === buildVersion && commit && sw),
+      })
     })
   }, [])
 
@@ -1749,14 +1749,21 @@ export function AdminPanel() {
                   <strong>评分池与回填</strong>
                   <p>总条数 {readout.ratingPool.total} · 达标（≥{readout.ratingPool.minRating}）{readout.ratingPool.qualifying} · 过期 {readout.ratingPool.stale} · {readout.ratingPool.staleDays} 天复核</p>
                   <p>最近回填：{readout.ratingPool.lastRefreshAt ? new Date(readout.ratingPool.lastRefreshAt).toLocaleString('zh-CN') : '无记录'}</p>
-                  <p>三轨供给：今晚可看有分 {readout.supply.tonightRated} · 高分精选 {readout.supply.highRated}（Hero 取 {readout.supply.heroTake}，高分轨剩 {readout.supply.highRailAfterHero}）· 未收录接口返回 {homeSupply?.fallback ?? '—'}</p>
-                  <p className="admin-muted">首页公开接口本次读到：候选 {homeSupply?.candidates ?? '—'} · 已核对池 {homeSupply?.verified ?? '—'} · 未收录 {homeSupply?.fallback ?? '—'}；{readout.supply.note}</p>
+                  <p>
+                    前台三轨（与首页同算）：Hero {homeRails?.hero ?? '—'} · 今晚可看 {homeRails?.tonight ?? '—'} · 高分推荐 {homeRails?.high ?? '—'} · 未收录 {homeRails?.unknown ?? '—'}
+                  </p>
+                  <p className="admin-muted">
+                    原始接口：候选 {homeRails?.candidateCount ?? '—'} · 已核对池 {homeRails?.verifiedPoolCount ?? '—'} · 未收录原始 {homeRails?.rawFallbackCount ?? '—'}
+                  </p>
+                  <p className="admin-muted">
+                    评分池供给口径（不是前台三轨展示数）：今晚可看有分 {readout.supply.tonightRated} · 高分精选 {readout.supply.highRated}（Hero 取 {readout.supply.heroTake}，高分轨剩 {readout.supply.highRailAfterHero}）；{readout.supply.note}
+                  </p>
                 </div>
                 <div>
                   <strong>设置默认值</strong>
                   <p>画质偏好 {readout.preferenceDefaults.preferHighQuality ? '开' : '关'} · 自动换线 {readout.preferenceDefaults.autoFailover ? '开' : '关'} · 同步提示 {readout.preferenceDefaults.syncNotice ? '开' : '关'}</p>
                   <strong>版本门禁</strong>
-                  <p>/version.json {versionGate?.version || '—'} · /build.json {versionGate?.buildVersion || '—'} · commit {versionGate?.commit?.slice(0, 8) || '—'} · {versionGate?.sw || '—'} {versionGate?.ok ? '一致' : '待核对'}</p>
+                  <p>前台版本 {versionGate?.pageVersion || '—'} · /version.json {versionGate?.version || '—'} · /build.json {versionGate?.buildVersion || '—'} · commit {versionGate?.commit?.slice(0, 8) || '—'} · {versionGate?.sw || '—'} {versionGate?.ok ? '一致' : '待核对'}</p>
                   <strong>片目集数</strong>
                   <p>评分池内可核对 {readout.episodeCounts.length} 部（片目库页面新增「集数」列，查不到显示 —，不硬编码）</p>
                 </div>

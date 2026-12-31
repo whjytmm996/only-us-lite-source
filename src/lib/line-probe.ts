@@ -696,6 +696,13 @@ export function hasRecentPlaybackSuccess(lineId: string): boolean {
   return true
 }
 
+export function hasRecentPlaybackFailure(lineId: string): boolean {
+  if (!lineId) return false
+  const health = lineHealthOf(lineId)
+  if (!health?.lastPlaybackFailAt) return false
+  return health.lastPlaybackFailAt >= (health.lastPlaybackOkAt ?? 0)
+}
+
 export function recentPlaybackSuccessMs(lineId: string): number {
   const health = lineHealthOf(lineId)
   return health?.ms ?? health?.lastProbeMs ?? Number.POSITIVE_INFINITY

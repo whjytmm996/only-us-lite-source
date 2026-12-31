@@ -12,11 +12,13 @@ import { DEMO_FILMS, defaultSource, filmUrl, sourcesOf, type Film, type FilmSour
 import { prefetchHls } from './lib/hls-prefetch'
 import {
   cmsLineIdOf,
+  hasRecentPlaybackSuccess,
   isLineBad,
   isLineLocked,
   isLineWatermarked,
   lineHealthOf,
   lineSpeedLabel,
+  recentPlaybackSuccessMs,
   type LineSpeedLabel,
   linePreferenceScore,
   setLineWatermarked,
@@ -216,6 +218,8 @@ function continueFilmKey(film: Film): string {
     .replace(/\s+/g, '')
     .toLowerCase()
     .replace(/(完结季|完结篇|完结版|完结|大结局|全集|合集|完整版|未删减版)$/u, '')
+    .replace(/(第[一二三四五六七八九十\d]+季|season\d+)$/i, '')
+    .replace(/[（(]?\d{4}[）)]?$/u, '')
   return `title:${title}`
 }
 
@@ -258,6 +262,7 @@ function ContinueCard({
   onRemove: () => void
 }) {
   const percent = duration > 0 ? Math.min(100, Math.max(0, (time / duration) * 100)) : 0
+  const showTrack = percent >= 1
   const [posterBroken, setPosterBroken] = useState(false)
   const started = time >= 3
   return (
@@ -272,7 +277,7 @@ function ContinueCard({
           ) : (
             <span className="film-cover-fallback" aria-hidden="true">{film.title.slice(0, 1)}</span>
           )}
-          {percent > 0 && (
+          {showTrack && (
             <span className="continue-track" aria-hidden="true"><i style={{ width: `${percent}%` }} /></span>
           )}
         </span>
@@ -1200,7 +1205,16 @@ function App() {
     options?: { takeover?: RoomTakeover; expectedVersion?: number; autoFailover?: boolean },
   ) => {
     if (!active || !cmsIndex || !cmsEpisodeInfo || !cmsReference) return
-    if (!options?.autoFailover) roomAutoAttemptsRef.current = { key: roomAttemptKey(), attempts: [] }
+    if (!options?.autoFailover) {
+      roomAutoAttemptsRef.current = { key: roomAttemptKey(), attempts: [] }
+      // 手动切线先把上一条线路留下的换线横幅/旧 toast 收掉，避免新线路已就绪还挂着旧状态。
+      if (roomFailoverTimerRef.current !== null) {
+        window.clearTimeout(roomFailoverTimerRef.current)
+        roomFailoverTimerRef.current = null
+      }
+      setRoomFailoverNotice('')
+      toast.dismiss()
+    }
     const option = cmsLineOptions(cmsIndex, cmsReference, cmsEpisodeInfo.index).find(item => item.line.id === nextLineId)
     if (!option) return
     const oldDuration = activeCmsLineId ? lineDurationsRef.current.get(activeCmsLineId) : undefined
@@ -1289,19 +1303,26 @@ function App() {
 
   // 自动换线候选：未封禁/未锁/未判坏，脏线放最后；同层按健康账本与测速结果排。CMS 水印常态，不再因未抽检/脏线拦下自动换线。
   const pickNextRoomLineId = (exclude: string[]): string | undefined => {
-    const ranked = cmsOptions
-      .filter(
-        option =>
-          !exclude.includes(option.line.id) &&
-          !isLineBlocked(option.line.id) &&
-          !isLineLocked(option.line.id) &&
-          !isLineBad(option.line.id),
-      )
-      .sort((a, b) => {
-        const dirtyA = isRoomLineDirty(a.line.id) ? 1 : 0
-        const dirtyB = isRoomLineDirty(b.line.id) ? 1 : 0
-        return dirtyA - dirtyB || linePreferenceScore(b.line.id) - linePreferenceScore(a.line.id)
-      })
+    const candidates = cmsOptions.filter(
+      option =>
+        !exclude.includes(option.line.id) &&
+        !isLineBlocked(option.line.id) &&
+        !isLineLocked(option.line.id) &&
+        !isLineBad(option.line.id),
+    )
+    // 1.9.19：自动换线先只选近期真实播放成功过的线，按成功耗时从快到慢；
+    // 冷设备没有任何成功样本时才退回健康账本/测速排序，避免把换线彻底堵死。
+    const recentSuccess = candidates.filter(option => !isRoomLineDirty(option.line.id) && hasRecentPlaybackSuccess(option.line.id))
+    const pool = recentSuccess.length > 0 ? recentSuccess : candidates
+    const ranked = pool.sort((a, b) => {
+      const dirtyA = isRoomLineDirty(a.line.id) ? 1 : 0
+      const dirtyB = isRoomLineDirty(b.line.id) ? 1 : 0
+      if (dirtyA !== dirtyB) return dirtyA - dirtyB
+      if (recentSuccess.length > 0) {
+        return recentPlaybackSuccessMs(a.line.id) - recentPlaybackSuccessMs(b.line.id)
+      }
+      return linePreferenceScore(b.line.id) - linePreferenceScore(a.line.id)
+    })
     return ranked[0]?.line.id
   }
 
@@ -1914,7 +1935,7 @@ function App() {
                         film={film}
                         time={saved?.time ?? 0}
                         duration={saved?.duration ?? 0}
-                        onContinue={() => startRecent(film, saved?.time ?? 0)}
+                        onContinue={() => startRecent(film, saved && !saved.completed && saved.time >= 3 ? saved.time : 0)}
                         onRemove={() => void removeSavedFilm(film)}
                       />
                     )

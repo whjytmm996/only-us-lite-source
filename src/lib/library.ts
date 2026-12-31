@@ -1,5 +1,5 @@
 import { lastLineOf } from './last-line'
-import { cmsLineIdOf, isLineBad, isLineLocked, type LinePath } from './line-probe'
+import { cmsLineIdOf, isLineBad, isLineLocked, lineSpeedLabel, type LinePath } from './line-probe'
 import { lineCleanlinessOf } from './line-cleanliness'
 
 export type SourceKind = 'auto' | 'mp4' | 'hls'
@@ -244,9 +244,12 @@ export function sourcesOf(film: Film): FilmSource[] {
 }
 
 export function sourceUsableOnThisDevice(source: PlaybackSource): boolean {
+  if (source.lastCheckStatus === 'failed') return false
   const lineId = cmsLineIdOf(source.id)
   if (!lineId) return true
-  return !isLineLocked(lineId) && !isLineBad(lineId)
+  if (isLineLocked(lineId) || isLineBad(lineId)) return false
+  const label = lineSpeedLabel(lineId)
+  return label?.tone !== 'bad' && label?.tone !== 'locked'
 }
 
 function isCleanDefaultSource(source: PlaybackSource, titleName?: string): boolean {
