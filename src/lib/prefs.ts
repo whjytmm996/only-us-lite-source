@@ -15,18 +15,13 @@ export function applySystemMotionPreference(): () => void {
 }
 
 /** 站内偏好：全部只存本机，改完立即生效，跨刷新保留。 */
-export type AppPreferences = {
-  /** 画质偏好：开启时优先最高清晰度（HLS 自动档仍可手动覆盖）。 */
-  preferHighQuality: boolean
-  /** 起播失败自动按测速/可用顺序换线；关闭后只停下给原因，由用户手动选线。 */
-  autoFailover: boolean
-  /** 房间换线/同步提示；关闭后不弹非必要的同步提示条。 */
-  syncNotice: boolean
-}
+import { DEFAULT_PREFERENCES, type AppPreferences } from '../../shared/preferences'
+
+export type { AppPreferences }
 
 const PREF_KEY = 'only-us-preferences-v1'
 const PREF_EVENT = 'only-us-preferences-change'
-const DEFAULT_PREFS: AppPreferences = { preferHighQuality: true, autoFailover: true, syncNotice: true }
+const DEFAULT_PREFS = DEFAULT_PREFERENCES
 
 export function readPreferences(): AppPreferences {
   try {

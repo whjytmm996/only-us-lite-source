@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { adminApi, type AdminTicket } from '../lib/admin-client'
+import { ConfirmDialog, type ConfirmRequest } from './ConfirmDialog'
 
 const TYPE_LABEL: Record<string, string> = {
   watermark: '有水印',
@@ -24,6 +25,7 @@ export function AdminTicketsPanel() {
   const [busyId, setBusyId] = useState<number | null>(null)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -41,8 +43,7 @@ export function AdminTicketsPanel() {
 
   useEffect(() => { void load() }, [load])
 
-  const resolve = async (ticket: AdminTicket, action: string) => {
-    if (action !== 'ignore' && !window.confirm(`确认对工单 #${ticket.id} 执行「${ACTION_LABEL[action]}」？`)) return
+  const executeResolve = async (ticket: AdminTicket, action: string) => {
     setBusyId(ticket.id)
     setError('')
     try {
@@ -54,6 +55,20 @@ export function AdminTicketsPanel() {
     } finally {
       setBusyId(null)
     }
+  }
+
+  const resolve = (ticket: AdminTicket, action: string) => {
+    if (action === 'ignore') {
+      void executeResolve(ticket, action)
+      return
+    }
+    setConfirm({
+      title: `处置工单 #${ticket.id}`,
+      description: `确认对工单 #${ticket.id} 执行「${ACTION_LABEL[action]}」？`,
+      confirmLabel: ACTION_LABEL[action],
+      danger: action !== 'ignore',
+      onConfirm: () => executeResolve(ticket, action),
+    })
   }
 
   return (
@@ -117,6 +132,7 @@ export function AdminTicketsPanel() {
           </tbody>
         </table>
       )}
+      <ConfirmDialog request={confirm} onOpenChange={next => { if (!next) setConfirm(null) }} />
     </section>
   )
 }

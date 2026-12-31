@@ -23,6 +23,7 @@ export function AdminTitlesPanel() {
   const [editing, setEditing] = useState<AdminTitle | null>(null)
   const [editGenres, setEditGenres] = useState('')
   const [editReason, setEditReason] = useState('')
+  const [episodeCounts, setEpisodeCounts] = useState<Record<string, number>>({})
 
   const params = useMemo(() => {
     const next: Record<string, string> = { limit: '120' }
@@ -42,6 +43,14 @@ export function AdminTitlesPanel() {
       setTitles(list.titles)
       setTotal(list.total)
       setStats(stat)
+      // 只读口径：集数取评分池同源记录（CMS canonical episodeCount），查不到不编造。
+      const readout = await adminApi.readout().catch(() => null)
+      const map: Record<string, number> = {}
+      const keyOf = (value: string) => value.replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）[\]【】_/|]+/g, '').toLowerCase()
+      for (const row of readout?.episodeCounts ?? []) {
+        if (row.episodeCount > 0) map[keyOf(row.title)] = row.episodeCount
+      }
+      setEpisodeCounts(map)
     } catch (err) {
       setError(err instanceof Error ? err.message : '读取片目库失败')
     } finally {
@@ -157,7 +166,7 @@ export function AdminTitlesPanel() {
       ) : (
         <table className="admin-table admin-titles-table">
           <thead>
-            <tr><th>海报</th><th>片名 / 年份</th><th>类型</th><th>TMDB</th><th>海报来源</th><th>评分</th><th>线路</th><th>状态</th><th>操作</th></tr>
+            <tr><th>海报</th><th>片名 / 年份</th><th>类型</th><th>集数</th><th>TMDB</th><th>海报来源</th><th>评分</th><th>线路</th><th>状态</th><th>操作</th></tr>
           </thead>
           <tbody>
             {titles.map(title => (
@@ -165,6 +174,11 @@ export function AdminTitlesPanel() {
                 <td>{title.poster_url ? <img className="admin-title-poster" src={title.poster_url} alt="" loading="lazy" /> : <span className="admin-title-poster is-empty">无</span>}</td>
                 <td><strong>{title.canonical_title}</strong><div className="admin-muted-inline">{title.year ?? '—'} · {title.id}</div></td>
                 <td>{MEDIA_LABEL[title.media_type] ?? title.media_type}</td>
+                <td>{(() => {
+                  const key = title.canonical_title.replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）[\]【】_/|]+/g, '').toLowerCase()
+                  const count = episodeCounts[key]
+                  return count && count > 0 ? `${count} 集` : '—'
+                })()}</td>
                 <td>{MATCH_LABEL[title.tmdb_match_status] ?? title.tmdb_match_status}<div className="admin-muted-inline">{title.tmdb_id ?? '—'}</div></td>
                 <td>{POSTER_SOURCE_LABEL[title.poster_source] ?? title.poster_source}</td>
                 <td>{title.rating_value ? `${title.rating_value.toFixed(1)} · ${RATING_SOURCE_LABEL[title.rating_source] ?? title.rating_source}` : '暂无可靠评分'}</td>

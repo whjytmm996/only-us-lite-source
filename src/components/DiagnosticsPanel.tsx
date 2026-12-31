@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { clearDiagnostics, listDiagnostics, type DiagnosticRecord } from '../lib/db'
 import { APP_VERSION } from '../version'
+import { ConfirmDialog, type ConfirmRequest } from './ConfirmDialog'
 
 const SCOPE_LABEL: Record<string, string> = {
   player: '播放',
@@ -124,6 +125,7 @@ export function DiagnosticsPanel({ onOpenSecurity }: { onOpenSecurity?: () => vo
   const [scope, setScope] = useState<string>('all')
   const [notice, setNotice] = useState('')
   const [openId, setOpenId] = useState('')
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -173,16 +175,23 @@ export function DiagnosticsPanel({ onOpenSecurity }: { onOpenSecurity?: () => vo
     setNotice('已导出 JSON')
   }
 
-  const wipe = async () => {
-    if (!window.confirm(`清除本机保存的 ${all.length} 条诊断日志？只删日志，不动片库和观看进度。`)) return
-    try {
-      await clearDiagnostics()
-      setRows([])
-      setOpenId('')
-      setNotice('已清除本机日志')
-    } catch {
-      setNotice('清除失败')
-    }
+  const wipe = () => {
+    setConfirm({
+      title: '清除本机诊断日志',
+      description: `清除本机保存的 ${all.length} 条诊断日志？只删日志，不动片库和观看进度。`,
+      confirmLabel: '清除日志',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await clearDiagnostics()
+          setRows([])
+          setOpenId('')
+          setNotice('已清除本机日志')
+        } catch {
+          setNotice('清除失败')
+        }
+      },
+    })
   }
 
   return (
@@ -311,6 +320,7 @@ export function DiagnosticsPanel({ onOpenSecurity }: { onOpenSecurity?: () => vo
           本机共 {all.length} 条{visible.length !== all.length ? `，当前筛选显示 ${visible.length} 条` : ''}，最多保留 500 条。同样的错误 1 分钟内只记一次，不会因为死循环把库写满。
         </p>
       )}
+      <ConfirmDialog request={confirm} onOpenChange={next => { if (!next) setConfirm(null) }} />
     </div>
   )
 }

@@ -112,6 +112,30 @@ export type AdminTitleStats = {
   hidden: number
   genres: Record<string, number>
 }
+export type AdminReadout = {
+  ratingPool: {
+    total: number
+    qualifying: number
+    fresh: number
+    stale: number
+    staleDays: number
+    minRating: number
+    lastRefreshAt: number | null
+    lastRefresh: Record<string, unknown> | null
+    policy: string
+  }
+  supply: {
+    highRated: number
+    tonightRated: number
+    totalRatedUnique: number
+    heroTake: number
+    highRailAfterHero: number
+    note: string
+  }
+  episodeCounts: Array<{ title: string; sourceName: string; episodeCount: number; rating: number }>
+  vocabulary: string[]
+  preferenceDefaults: Record<string, boolean>
+}
 export type AdminConfig = Record<string, string>
 export type AdminOverview = {
   ok: boolean
@@ -282,6 +306,7 @@ export type AdminLineCheck = {
 
 export const adminApi = {
   overview: (token?: string) => call<AdminOverview>('/overview', 'GET', undefined, token),
+  readout: () => call<AdminReadout>('/readout', 'GET'),
   listTitles: (params: Record<string, string> = {}) => call<{ titles: AdminTitle[]; total: number }>(`/titles?${new URLSearchParams(params).toString()}`, 'GET'),
   titleStats: () => call<AdminTitleStats>('/titles/stats', 'GET'),
   listLineChecks: (params: Record<string, string> = {}) => call<{ checks: AdminLineCheck[]; cleanLineCounts: Record<string, number>; updatedAt: number }>(`/cleanliness/checks?${new URLSearchParams(params).toString()}`, 'GET'),

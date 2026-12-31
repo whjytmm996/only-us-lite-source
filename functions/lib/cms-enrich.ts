@@ -117,6 +117,7 @@ const RATING_POOL_MIN_RATING = 7.0
 const RATING_POOL_REFRESH_DEFAULT_BATCH = 8
 const RATING_POOL_REFRESH_MAX_BATCH = 12
 const RATING_POOL_BACKFILL_LIMIT = 80
+const RATING_POOL_REFRESH_BACKFILL_BATCH = 8
 const SEARCH_TIMEOUT_MS = 5000
 // 单次请求预算：候选最多 32 部，24 次 TMDB 搜索 + 至多 8 次豆瓣建议 + 8 次豆瓣条目 = 40 次，一轮可结算完且低于 Workers 50 次上限。
 const TMDB_BATCH_LIMIT = 24
@@ -656,10 +657,11 @@ export async function refreshRatingPool(
   }
 
   if (scanCache) {
+    const unratedBackfill: Array<{ cacheKey: string; record: CacheRecord }> = []
     try {
       const { results: cacheRows } = await db
         .prepare('SELECT cache_key, data, expires_at FROM cms_tmdb_cache ORDER BY expires_at DESC LIMIT ?')
-        .bind(600)
+        .bind(2000)
         .all<{ cache_key: string; data: string; expires_at?: number }>()
       const rows = cacheRows ?? []
       cacheScanned = rows.length
@@ -674,7 +676,18 @@ export async function refreshRatingPool(
         const estimate = Number(row.expires_at) - CACHE_POSITIVE_TTL_MS
         const checkedAt = Number.isFinite(estimate) && estimate > 0 ? Math.min(startedAt, estimate) : startedAt
         const entry = cacheRecordToPoolEntry(String(row.cache_key), record, checkedAt)
-        if (!entry || Number(entry.enrichment.voteAverage) <= 0 || !entry.enrichment.poster) continue
+        if (!entry || Number(entry.enrichment.voteAverage) <= 0 || !entry.enrichment.poster) {
+          // 已核对但没评分的缓存（多为 TMDB 票数不足 + 旧版本跳过豆瓣）收集起来，本轮限量补评分。
+          if (
+            (record.tmdb || record.douban) &&
+            !(Number(record.tmdb?.voteAverage) > 0) &&
+            !(Number(record.douban?.voteAverage) > 0) &&
+            unratedBackfill.length < RATING_POOL_REFRESH_BACKFILL_BATCH
+          ) {
+            unratedBackfill.push({ cacheKey: String(row.cache_key), record })
+          }
+          continue
+        }
         const poolKey = tmdbCacheKey(entry.sourceName || entry.name, entry.year)
         if (existing.has(poolKey)) continue
         try {
@@ -690,6 +703,67 @@ export async function refreshRatingPool(
           }
         } catch {
           /* 单条插入失败不影响整轮 */
+        }
+      }
+
+      // 给「已核对但无评分」的条目补豆瓣评分：更新缓存主档并立即写入评分池，让今晚可看逐步有分。
+      for (const { cacheKey, record } of unratedBackfill) {
+        const base = record.tmdb || record.douban
+        const name = String(base?.title || cacheKey.replace(`${CACHE_KEY_PREFIX}`, '').split('|')[0] || '').trim()
+        const year = String(base?.year || cacheKey.split('|')[1] || '').trim()
+        if (!name) continue
+        try {
+          const suggestions = await suggestDoubanStrict(name)
+          if (!suggestions || suggestions.length === 0) continue
+          const picked = pickDoubanMatch(suggestions as DoubanCandidate[], {
+            key: cacheKey,
+            name,
+            year,
+            episodeCount: base?.tmdbMediaType === 'tv' ? 2 : 1,
+          })
+          if (!picked?.item?.id) continue
+          const subject = await getDoubanSubject(picked.item.id, 0)
+          const douban = toDoubanEnrichment(picked.item, subject)
+          if (!(Number(douban.voteAverage) > 0)) continue
+          const nextRecord: CacheRecord = record.tmdb
+            ? {
+                ...record,
+                tmdb: {
+                  ...record.tmdb,
+                  voteAverage: douban.voteAverage,
+                  voteCount: douban.voteCount,
+                  ...(record.tmdb.poster ? {} : douban.poster ? { poster: douban.poster } : {}),
+                  ...(record.tmdb.overview ? {} : douban.overview ? { overview: douban.overview } : {}),
+                },
+                douban,
+                doubanChecked: true,
+              }
+            : { ...record, douban, doubanChecked: true }
+          const entry = cacheRecordToPoolEntry(cacheKey, nextRecord, startedAt)
+          if (!entry) continue
+          await db
+            .prepare('UPDATE cms_tmdb_cache SET data = ?, expires_at = ? WHERE cache_key = ?')
+            .bind(JSON.stringify(nextRecord), startedAt + CACHE_POSITIVE_TTL_MS, cacheKey)
+            .run()
+          const poolKey = tmdbCacheKey(entry.sourceName || entry.name, entry.year)
+          if (!existing.has(poolKey)) {
+            try {
+              const res = await db
+                .prepare(
+                  'INSERT INTO cms_rating_pool (pool_key, rating, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(pool_key) DO NOTHING',
+                )
+                .bind(poolKey, Number(entry.enrichment.voteAverage) || 0, JSON.stringify(entry), startedAt)
+                .run() as { meta?: { changes?: number } }
+              if (Number(res?.meta?.changes ?? 0) > 0) {
+                added += 1
+                existing.add(poolKey)
+              }
+            } catch {
+              /* 单条失败不打断 */
+            }
+          }
+        } catch {
+          /* 网络/解析失败留待下一轮定时刷新 */
         }
       }
     } catch {
@@ -999,9 +1073,12 @@ export async function classifyCmsFilms(
     const picked = pickTmdbMatch(response.data?.results ?? [], entry.film)
     const enrichment = picked ? toTmdbEnrichment(picked.item, picked.mediaType) : null
     if (enrichment) {
-      entry.record = { ...entry.record, tmdbChecked: true, tmdb: enrichment, doubanChecked: true, douban: null }
+      // TMDB 命中但票数不足没有可靠评分时，不把 doubanChecked 置 true：下一阶段用豆瓣补评分，
+      // 补到就合并进 TMDB 主档并写入评分池，解决「今晚可看」绝大多数无分的供给缺口。
+      const hasRating = Number(enrichment.voteAverage) > 0
+      entry.record = { ...entry.record, tmdbChecked: true, tmdb: enrichment, doubanChecked: hasRating, douban: null }
       entry.tmdbChecked = true
-      entry.doubanChecked = true
+      entry.doubanChecked = hasRating
       matches[entry.film.key] = enrichment
       rememberMatch(entry.film, enrichment)
       writes.push({ key: entry.cacheKey, value: entry.record, positive: true })
@@ -1012,12 +1089,14 @@ export async function classifyCmsFilms(
     }
   }
 
-  // 第二阶段：TMDB 没命中的再查豆瓣（最多 16 条建议 + 8 条详情）。
+  // 第二阶段：TMDB 没命中，或命中但没有可靠评分的，再查豆瓣（最多 16 条建议 + 8 条详情）。
+  const needsDoubanRating = (record: CacheRecord): boolean =>
+    !record.tmdb || !(Number(record.tmdb.voteAverage) > 0)
   const needDouban = active
-    .filter(entry => entry.tmdbChecked && entry.record.tmdb === null && !entry.doubanChecked)
+    .filter(entry => entry.tmdbChecked && needsDoubanRating(entry.record) && !entry.doubanChecked)
     .slice(0, DOUBAN_BATCH_LIMIT)
   const deferredDouban = active.filter(
-    entry => entry.tmdbChecked && entry.record.tmdb === null && !entry.doubanChecked && !needDouban.includes(entry),
+    entry => entry.tmdbChecked && needsDoubanRating(entry.record) && !entry.doubanChecked && !needDouban.includes(entry),
   )
   for (const entry of deferredDouban) pendingKeys.add(entry.film.key)
 
@@ -1033,12 +1112,25 @@ export async function classifyCmsFilms(
     }
     const picked = pickDoubanMatch(suggestions as DoubanCandidate[], entry.film)
     if (!picked) {
-      entry.record = { ...entry.record, tmdbChecked: true, tmdb: null, doubanChecked: true, douban: null }
+      // 保留已有 TMDB 主档，别因为豆瓣没命中把已核对身份擦掉。
+      entry.record = { ...entry.record, tmdbChecked: true, tmdb: entry.record.tmdb ?? null, doubanChecked: true, douban: null }
       entry.doubanChecked = true
-      writes.push({ key: entry.cacheKey, value: entry.record, positive: false })
+      writes.push({ key: entry.cacheKey, value: entry.record, positive: Boolean(entry.record.tmdb) })
       continue
     }
     doubanMatched.push({ entry, candidate: picked.item })
+  }
+
+  const mergeDoubanRating = (base: CmsEnrichment | null | undefined, douban: CmsEnrichment): CmsEnrichment => {
+    if (!base) return douban
+    if (!(Number(douban.voteAverage) > 0)) return base
+    return {
+      ...base,
+      voteAverage: douban.voteAverage,
+      voteCount: douban.voteCount,
+      ...(base.poster ? {} : douban.poster ? { poster: douban.poster } : {}),
+      ...(base.overview ? {} : douban.overview ? { overview: douban.overview } : {}),
+    }
   }
 
   const doubanDetailed = await withLimit(doubanMatched.slice(0, DOUBAN_SUBJECT_LIMIT), 4, async pair => ({
@@ -1046,8 +1138,12 @@ export async function classifyCmsFilms(
     subject: await getDoubanSubject(pair.candidate.id, 0),
   }))
   for (const { entry, candidate, subject } of doubanDetailed) {
-    const enrichment = toDoubanEnrichment(candidate, subject)
-    entry.record = { ...entry.record, tmdbChecked: true, tmdb: null, doubanChecked: true, douban: enrichment }
+    const douban = toDoubanEnrichment(candidate, subject)
+    const tmdbBase = entry.record.tmdb ?? null
+    const enrichment = mergeDoubanRating(tmdbBase, douban)
+    entry.record = tmdbBase
+      ? { ...entry.record, tmdbChecked: true, tmdb: enrichment, doubanChecked: true, douban }
+      : { ...entry.record, tmdbChecked: true, tmdb: null, doubanChecked: true, douban }
     entry.doubanChecked = true
     matches[entry.film.key] = enrichment
     rememberMatch(entry.film, enrichment)
@@ -1055,8 +1151,12 @@ export async function classifyCmsFilms(
   }
   // 超过详情预算的豆瓣命中：只用建议结果确认身份（有海报/年份，无评分），不额外消耗外网 fetch。
   for (const { entry, candidate } of doubanMatched.slice(DOUBAN_SUBJECT_LIMIT)) {
-    const enrichment = toDoubanEnrichment(candidate, null)
-    entry.record = { ...entry.record, tmdbChecked: true, tmdb: null, doubanChecked: true, douban: enrichment }
+    const douban = toDoubanEnrichment(candidate, null)
+    const tmdbBase = entry.record.tmdb ?? null
+    const enrichment = mergeDoubanRating(tmdbBase, douban)
+    entry.record = tmdbBase
+      ? { ...entry.record, tmdbChecked: true, tmdb: enrichment, doubanChecked: true, douban }
+      : { ...entry.record, tmdbChecked: true, tmdb: null, doubanChecked: true, douban }
     entry.doubanChecked = true
     matches[entry.film.key] = enrichment
     rememberMatch(entry.film, enrichment)
