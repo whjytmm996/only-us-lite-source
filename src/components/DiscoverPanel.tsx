@@ -655,20 +655,22 @@ function HeroCarousel({
                 <button
                   key={item.id}
                   type="button"
-                  className={`hero-dot${active ? ' is-active' : ''}${active && autoplay ? ' is-progress' : ''}`}
+                  className="hero-dot-btn"
                   aria-label={`第 ${position + 1} 部，共 ${count} 部：${item.title}`}
                   aria-current={active ? 'true' : undefined}
                   onClick={() => jump(position)}
                 >
-                  {active && autoplay && (
-                    <span
-                      className="hero-dot-fill"
-                      aria-hidden="true"
-                      onAnimationEnd={event => {
-                        if (event.animationName === 'hero-dot-progress') advance()
-                      }}
-                    />
-                  )}
+                  <span className={`hero-dot${active ? ' is-active' : ''}${active && autoplay ? ' is-progress' : ''}`} aria-hidden="true">
+                    {active && autoplay && (
+                      <span
+                        className="hero-dot-fill"
+                        aria-hidden="true"
+                        onAnimationEnd={event => {
+                          if (event.animationName === 'hero-dot-progress') advance()
+                        }}
+                      />
+                    )}
+                  </span>
                 </button>
               )
             })}

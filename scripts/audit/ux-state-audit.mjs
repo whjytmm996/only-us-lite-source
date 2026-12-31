@@ -258,16 +258,29 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
       try { return JSON.parse(window.localStorage.getItem('only-us-cms-home-v11') || 'null')?.value ?? null } catch { return null }
     })
     const recognized = Array.isArray(cached?.films) ? cached.films : []
+    // 1.9.18：Hero 5 部与三轨全去重，高分轨不再包含 Hero 已占用的片目；
+    // 期望列表 = 评分 ≥7.0 已核对片目减去 Hero 5 部，顺延补位后仍按分降序。
+    const heroTitles = await page.evaluate(() =>
+      [...document.querySelectorAll('.hero-dots .hero-dot-btn')]
+        .map(btn => String(btn.getAttribute('aria-label') || '').split('：').pop().trim())
+        .filter(Boolean),
+    )
+    const heroTitleSet = new Set(heroTitles)
     const ratedNames = recognized
       .filter(f => typeof f.voteAverage === 'number' && f.voteAverage >= 7.0 && (f.verifiedBy === 'tmdb' || f.verifiedBy === 'douban'))
       .sort((a, b) => (Number(b.voteAverage) || 0) - (Number(a.voteAverage) || 0) || String(a.name ?? '').localeCompare(String(b.name ?? ''), 'zh-CN'))
       .map(f => String(f.name ?? '').trim())
-      .filter(Boolean)
+      .filter(name => Boolean(name) && !heroTitleSet.has(name))
     // 1.9.13：高分推荐与另两轨同一模板，默认 12（手机 6）+ 展开全部；只取已核对且真实评分 ≥ 7.0，按分降序。
     const highPreview = viewport.width <= 640 ? 6 : 12
     const expectedFull = ratedNames
     const expected = ratedNames.slice(0, highPreview)
-    if (highRated) snapshot[`${label}-topRated`] = { expected, actual: highRated.titles }
+    if (highRated) snapshot[`${label}-topRated`] = { expected, actual: highRated.titles, heroTitles }
+    check(
+      `${label} Hero 5 部与高分推荐去重：重复 0`,
+      Boolean(highRated && heroTitles.length === 5 && highRated.titles.every(title => !heroTitleSet.has(title))),
+      highRated ? `Hero ${heroTitles.length} 部（${heroTitles.join('/')}）· 高分 ${highRated.titles.length} 部 · 重复 ${highRated.titles.filter(title => heroTitleSet.has(title)).join('/') || '0'}` : '无高分轨道',
+    )
     check(`${label} 今晚可看只展示 TMDB/豆瓣已核对影视剧`, Boolean(running && running.titles.length > 0 && running.titles.every(title => !liveRe.test(title))), running ? `${running.titles.length} 部 · ${running.titles.slice(0, 3).join('/')}` : `rails=${rails.map(r => r.heading).join(',')}`)
     check(`${label} 未收录条目分流到下方模板且无评分`, Boolean(unknown && unknown.titles.length > 0 && unknown.titles.every(title => !runningTitles.has(title)) && unknown.ratings.every(v => !v)), unknown ? `${unknown.titles.length} 部 · 评分 ${unknown.ratings.length}` : '无未收录分区')
     check(
