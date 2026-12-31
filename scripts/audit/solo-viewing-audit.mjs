@@ -94,15 +94,15 @@ async function attachRoutes(page, { cms = { query: '单人测试片', sources: [
         updatedAt: Date.now(), sources: [], verifiedFilms: [], fallbackFilms: [],
         films: [
           { key: 'solotest', name: '单人测试片', year: '2025', type: '电影', remarks: '正片', poster: '/icon-512.png', lineCount: 1, siteCount: 1, episodeCount: 1 },
-          // 1.9.18：Hero 与三轨全去重后，只有 1 部已核对片时 Hero 独占总片单、三轨为空；补一部低分已核对片让「今晚可看」仍有卡片。
-          { key: 'solotest-low', name: '单人测试片·低分', year: '2025', type: '电影', remarks: '正片', poster: '/icon-512.png', lineCount: 1, siteCount: 1, episodeCount: 1 },
+          // 1.9.18：Hero 与三轨全去重后，高分片进 Hero、不再重复占「今晚可看」；测试片放 6.5 分留在今晚轨（带本机源），另配一部 7.5 分片给 Hero。
+          { key: 'solotest-high', name: '单人测试片·高分', year: '2025', type: '电影', remarks: '正片', poster: '/icon-512.png', lineCount: 1, siteCount: 1, episodeCount: 1 },
         ],
       })
     }
     if (p === '/api/cms/recognize') {
       return ok({ matches: {
-        solotest: { source: 'tmdb', tmdbId: 990001, tmdbMediaType: 'movie', title: '单人测试片', year: 2025, voteAverage: 7.5, genres: ['剧情'], poster: '/icon-512.png' },
-        'solotest-low': { source: 'tmdb', tmdbId: 990002, tmdbMediaType: 'movie', title: '单人测试片·低分', year: 2025, voteAverage: 6.5, genres: ['剧情'], poster: '/icon-512.png' },
+        solotest: { source: 'tmdb', tmdbId: 990001, tmdbMediaType: 'movie', title: '单人测试片', year: 2025, voteAverage: 6.5, genres: ['剧情'], poster: '/icon-512.png' },
+        'solotest-high': { source: 'tmdb', tmdbId: 990002, tmdbMediaType: 'movie', title: '单人测试片·高分', year: 2025, voteAverage: 7.5, genres: ['剧情'], poster: '/icon-512.png' },
       }, pending: [] })
     }
     if (p === '/api/douban/suggest') return ok({ items: [] })
