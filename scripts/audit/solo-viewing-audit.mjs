@@ -92,11 +92,18 @@ async function attachRoutes(page, { cms = { query: '单人测试片', sources: [
     if (p === '/api/cms/home') {
       return ok({
         updatedAt: Date.now(), sources: [], verifiedFilms: [], fallbackFilms: [],
-        films: [{ key: 'solotest', name: '单人测试片', year: '2025', type: '电影', remarks: '正片', poster: '/icon-512.png', lineCount: 1, siteCount: 1, episodeCount: 1 }],
+        films: [
+          { key: 'solotest', name: '单人测试片', year: '2025', type: '电影', remarks: '正片', poster: '/icon-512.png', lineCount: 1, siteCount: 1, episodeCount: 1 },
+          // 1.9.18：Hero 与三轨全去重后，只有 1 部已核对片时 Hero 独占总片单、三轨为空；补一部低分已核对片让「今晚可看」仍有卡片。
+          { key: 'solotest-low', name: '单人测试片·低分', year: '2025', type: '电影', remarks: '正片', poster: '/icon-512.png', lineCount: 1, siteCount: 1, episodeCount: 1 },
+        ],
       })
     }
     if (p === '/api/cms/recognize') {
-      return ok({ matches: { solotest: { source: 'tmdb', tmdbId: 990001, tmdbMediaType: 'movie', title: '单人测试片', year: 2025, voteAverage: 7.5, genres: ['剧情'], poster: '/icon-512.png' } }, pending: [] })
+      return ok({ matches: {
+        solotest: { source: 'tmdb', tmdbId: 990001, tmdbMediaType: 'movie', title: '单人测试片', year: 2025, voteAverage: 7.5, genres: ['剧情'], poster: '/icon-512.png' },
+        'solotest-low': { source: 'tmdb', tmdbId: 990002, tmdbMediaType: 'movie', title: '单人测试片·低分', year: 2025, voteAverage: 6.5, genres: ['剧情'], poster: '/icon-512.png' },
+      }, pending: [] })
     }
     if (p === '/api/douban/suggest') return ok({ items: [] })
     if (p === '/api/douban/subject') return ok(null)
