@@ -73,6 +73,7 @@ export function SettingsSheet({ open, onClose, version }: Props) {
                         <strong>{item.title}</strong>
                         <span>{item.hint}</span>
                       </label>
+                      <span className="set-switch-state" aria-hidden="true">{checked ? '已开启' : '已关闭'}</span>
                       <button
                         id={switchId}
                         type="button"

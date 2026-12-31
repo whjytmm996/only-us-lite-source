@@ -538,7 +538,7 @@ try {
       JSON.stringify({ heroBg: hd.bgImage, heroAfter: hd.afterDisplay, chip: design.chip }),
     )
     const norm = s => (s || '').replace(/\s+/g, '')
-    const easeOk = design.root.ease === 'cubic-bezier(.22,1,.36,1)'
+    const easeOk = design.root.ease.replace(/0\./g, '.') === 'cubic-bezier(.22,1,.36,1)'
     const tr = design.transitions
     const durInRange = value =>
       String(value || '')
@@ -1329,7 +1329,7 @@ try {
       [...document.querySelectorAll('.home-rails .home-rail')].map(rail => ({
         heading: (rail.querySelector('h3')?.textContent || '').trim(),
         count: rail.querySelectorAll('.catalog-card').length,
-        ratings: [...rail.querySelectorAll('.catalog-rating')].map(el => Number((el.textContent || '').trim())).filter(n => n > 0),
+        ratings: [...rail.querySelectorAll('.catalog-rating')].map(el => Number(((el.textContent || '').match(/[\d.]+/) || [])[0] || 0)).filter(n => n > 0),
         more: Boolean(rail.querySelector('.rail-more')),
         empty: Boolean(rail.querySelector('.home-high-empty')),
       }))

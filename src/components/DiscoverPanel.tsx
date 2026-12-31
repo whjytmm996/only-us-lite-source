@@ -190,6 +190,46 @@ function sourceMetaLabel(source: PlaybackSource): string {
   return [sourceFormat(source), source.quality, source.subtitle].filter(Boolean).join(' · ')
 }
 
+
+/** 采集站字段偶尔写「记录片」：展示前统一成「纪录片」，不改源数据。 */
+function fixCopyText(value: string | undefined): string {
+  return (value ?? '').replace(/记录片/g, '纪录片')
+}
+
+function currentShanghaiYear(): number {
+  try {
+    return Number(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric' }).format(new Date())) || new Date().getFullYear()
+  } catch {
+    return new Date().getFullYear()
+  }
+}
+
+/** 首页推荐只看已上映/今年及以前；明年才上的片不能写成「今晚可看」。 */
+function isFutureHomeFilm(film: { year?: string | number }): boolean {
+  const year = Number(String(film.year ?? '').slice(0, 4))
+  return Number.isFinite(year) && year > currentShanghaiYear()
+}
+
+function ratingSourceLabel(item: Pick<CatalogFilm, 'voteSource' | 'verifiedBy'>): string {
+  const source = item.voteSource && item.voteSource !== 'none' ? item.voteSource : item.verifiedBy
+  if (source === 'douban') return '豆瓣'
+  if (source === 'tmdb') return 'TMDB'
+  return ''
+}
+
+/** Hero 每片一句选片理由：优先用真实简介首句，没有简介才回退评分/题材事实，不编造卖点。 */
+function heroReasonFor(item: CatalogFilm): string {
+  const overview = fixCopyText((item.overview ?? '').trim()).replace(/\s+/g, ' ')
+  if (overview) {
+    const first = overview.split(/[。！？!?]/)[0]?.trim() || overview
+    return first.length > 52 ? `${first.slice(0, 52)}…` : first
+  }
+  const source = ratingSourceLabel(item)
+  const rating = typeof item.voteAverage === 'number' && item.voteAverage > 0 ? item.voteAverage.toFixed(1) : ''
+  const facts = [source && rating ? `${source} ${rating}` : '', item.region, item.genres?.[0]].filter(Boolean)
+  return facts.length > 0 ? `${facts.join(' · ')}，今晚和 TA 一起看` : '今晚挑一部，和 TA 一起看'
+}
+
 /** 本机片源也复用全站词表：抽检状态（lineTrustLabel）+ 速度/可用性（lineSpeedLabel）。 */
 function localSourceLineLabels(source: PlaybackSource, titleName?: string): { trust: '已验证' | '未抽检' | '已标水印'; speed: LineSpeedLabel } {
   const lineId = parseCmsSourceId(source.id)?.lineId
@@ -448,12 +488,11 @@ function HeroCarousel({
   const current = items[index] ?? items[0]
   if (!current) return null
   const typeLabel = current.mediaType === 'tv' ? '剧集' : '电影'
-  // 背景与右侧海报不复用同一素材：没有独立剧照时只展示背景，右侧不摆重复海报。
-  const hasDistinctBackdrop = Boolean(current.backdrop && current.backdrop !== current.poster)
-  const heroPoster = hasDistinctBackdrop ? current.poster ?? null : null
+  // 1.9.19：Hero 只保留一张背景图，不再叠右侧竖版海报；首屏高度还给下面的片单卡片。
   const rating =
     typeof current.voteAverage === 'number' && current.voteAverage > 0 ? current.voteAverage.toFixed(1) : null
-  const meta = [current.year, current.genres?.slice(0, 3).join(' / ')].filter(Boolean).join(' · ')
+  const ratingSource = ratingSourceLabel(current)
+  const meta = [current.year, current.region, current.genres?.slice(0, 2).join(' / ')].filter(Boolean).join(' · ')
   // 图题绑定同一个数据对象：先把目标片的横版 backdrop + 海报预加载完，再一起切标题、海报和背景；
   // 图片还没到位时保持旧标题和旧背景，不叠旧图层，也不出现「标题已换、图还是上一张」的错位。
   const commitJump = (target: number, announce = true) => {
@@ -608,15 +647,17 @@ function HeroCarousel({
             <p className="hero-meta">
               {rating && (
                 <>
-                  <span className="hero-rating">{current.provider === 'cms' ? `评分 ${rating}` : `TMDB ${rating}`}</span>
+                  <span className="hero-rating">
+                    {current.provider === 'cms' ? (ratingSource ? `${ratingSource} ${rating}` : `评分 ${rating}`) : `TMDB ${rating}`}
+                  </span>
                   {meta && <span className="hero-meta-dot">·</span>}
                 </>
               )}
               {meta}
             </p>
           )}
-          {current.overview && current.provider !== 'cms' && <p className="hero-overview">{current.overview}</p>}
-          <p className="hero-promise">一个房码，两台设备，同一部片。挑片 → 选源 → 把房码发给 TA。</p>
+          <p className="hero-overview hero-reason">{heroReasonFor(current)}</p>
+          <p className="hero-promise">一个房码，两台设备，同一部片。</p>
           <div className="hero-actions">
             <button className="hero-play" type="button" onClick={() => onOpen(current)}>
               <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -634,20 +675,6 @@ function HeroCarousel({
             )}
           </div>
         </div>
-        {heroPoster && (
-          <aside className="hero-poster" aria-hidden="true">
-            <div className="hero-poster-frame">
-              <img
-                key={current.id}
-                src={posterSrc(heroPoster, 'w500')}
-                srcSet={posterSrcSet(heroPoster, ['w342', 'w500', 'w780'])}
-                sizes="(max-width: 1100px) 0px, 300px"
-                alt=""
-                decoding="async"
-              />
-            </div>
-          </aside>
-        )}
         {count > 1 && (
           <div className="hero-dots">
             {items.map((item, position) => {
@@ -702,13 +729,16 @@ function CatalogResultCard({
   const rating = typeof item.voteAverage === 'number' && item.voteAverage > 0 ? item.voteAverage.toFixed(1) : ''
   const isCmsCard = item.provider === 'cms'
   const isAdult = adult || Boolean(item.isAdult)
-  const cmsType = item.rawType || (item.mediaType === 'tv' ? '剧集' : '电影')
-  const cmsEpisodeText = typeof item.episodeCount === 'number' && item.episodeCount > 1 ? `${item.episodeCount} 集` : ''
+  const cmsType = fixCopyText(item.rawType) || (item.mediaType === 'tv' ? '剧集' : '电影')
+  const cmsCategory = item.category || (item.mediaType === 'tv' ? '剧集' : '电影')
+  const cmsEpisodeText = typeof item.episodeCount === 'number' && item.episodeCount > 1 && cmsCategory !== '电影' ? `${item.episodeCount} 集` : ''
+  const ratingSource = ratingSourceLabel(item)
+  // 元信息槽位固定：年份 / 形式 / 地区 / 题材 / 集数；空槽直接省略，不在同一行混塞「时长未知」。
   const metaLine = isCmsCard
-    ? [item.year, item.verifiedBy ? item.genres?.[0] || cmsType : cmsType, cmsEpisodeText]
+    ? [item.year, cmsCategory, item.region, item.genres?.[0] ? fixCopyText(item.genres[0]) : cmsType, cmsEpisodeText]
         .filter(Boolean)
         .join(' · ')
-    : [item.year, item.mediaType === 'tv' ? '剧集' : '电影', item.genres?.filter(Boolean).slice(0, 2).join(' / '), !item.genres?.length && item.runtime ? `${item.runtime} 分钟` : '']
+    : [item.year, item.mediaType === 'tv' ? '剧集' : '电影', item.region, item.genres?.filter(Boolean).slice(0, 2).map(fixCopyText).join(' / '), !item.genres?.length && item.runtime ? `${item.runtime} 分钟` : '']
         .filter(Boolean)
         .join(' · ')
   // 新片常常只有剧照没有竖版海报（复仇者联盟5 就是），拿剧照兜底比一块黑卡体面。
@@ -767,7 +797,10 @@ function CatalogResultCard({
         <span className="catalog-cover-shade" aria-hidden="true" />
         {isAdult && <span className="cms-adult-badge" aria-hidden="true">18+</span>}
         {rating ? (
-          <span className="catalog-rating" aria-label={`评分 ${rating}`}>{rating}</span>
+          <span className="catalog-rating" aria-label={`${ratingSource ? `${ratingSource} ` : ''}评分 ${rating}`}>
+            {ratingSource && <em className="catalog-rating-source">{ratingSource}</em>}
+            {rating}
+          </span>
         ) : (
           <span className="catalog-rating is-empty">暂无评分</span>
         )}
@@ -999,19 +1032,24 @@ function DoubanDetailBlock({ douban, hasOverview }: { douban: DoubanSubject; has
 }
 
 const MOOD_RULES: Array<{ label: string; re: RegExp }> = [
-  { label: '治愈', re: /治愈|温馨|温情|家庭|动画|成长|日常|自然/i },
+  { label: '治愈', re: /治愈|温馨|温情|家庭|成长|日常|自然|音乐|萌宠/i },
   { label: '好笑', re: /喜剧|搞笑|幽默|欢乐|笑料|comedy/i },
-  { label: '刺激', re: /动作|冒险|惊悚|恐怖|悬疑|犯罪|战争|科幻|灾难|犯罪/i },
+  { label: '刺激', re: /动作|冒险|惊悚|恐怖|悬疑|犯罪|战争|科幻|灾难|武侠/i },
   { label: '浪漫', re: /爱情|浪漫|恋爱|心动|romance/i },
-  { label: '催泪', re: /剧情|悲剧|亲情|离别|催泪|drama/i },
+  { label: '催泪', re: /悲剧|亲情|离别|催泪|绝症|生离死别/i },
 ]
 
 /** 情侣选片用的轻量氛围标签：只按现有类型/简介/时长做规则映射，不上人工打标。 */
 function moodTagsFor(detail: CatalogDetail, episodeCount: number): string[] {
-  const text = `${(detail.genres ?? []).join(' ')} ${detail.overview ?? detail.title}`
-  const tags = MOOD_RULES.filter(rule => rule.re.test(text)).map(rule => rule.label)
-  if ((detail.runtime && detail.runtime <= 100) || detail.mediaType === 'tv' || episodeCount > 1) tags.push('下饭')
-  if (tags.length === 0) tags.push(detail.mediaType === 'tv' ? '下饭' : '适合一起看')
+  void episodeCount
+  const text = fixCopyText(`${(detail.genres ?? []).join(' ')} ${detail.overview ?? detail.title}`)
+  let tags = MOOD_RULES.filter(rule => rule.re.test(text)).map(rule => rule.label)
+  const heavy = /恐怖|惊悚|犯罪|战争|血腥|暴力|悬疑/.test(text)
+  if (heavy) tags = tags.filter(tag => tag !== '治愈' && tag !== '浪漫' && tag !== '下饭')
+  // 「下饭」只给轻松/短篇/纪录综艺，不再因为片长 ≤100 分钟或所有剧集就无脑贴给恐怖片、苦情片。
+  const light = /喜剧|搞笑|动画|纪录片|综艺|美食|日常|脱口秀/.test(text)
+  if (light) tags.push('下饭')
+  if (tags.length === 0) tags.push(detail.mediaType === 'tv' ? '适合追剧' : '适合一起看')
   return [...new Set(tags)].slice(0, 3)
 }
 
@@ -1155,10 +1193,10 @@ function CatalogDetailPanel({
   const rememberedLine = local ? lastLineOf(local.id) : null
   const rememberedSource = rememberedLine ? localOnlySources.find(source => source.id === rememberedLine) : undefined
   // 上次看过的线后来被锁/判坏，就别再让它当默认按钮：跳过它，优先选本机还能用的线。
+  // 1.9.19：超时/被源站拒的本机片源不能挂「和 TA 一起看」的假按钮；没有可用线就不给 primarySource。
   const primarySource =
     (rememberedSource && sourceUsableOnThisDevice(rememberedSource) ? rememberedSource : undefined) ??
-    localOnlySources.find(sourceUsableOnThisDevice) ??
-    localOnlySources[0]
+    localOnlySources.find(sourceUsableOnThisDevice)
   const sourceAnchorRef = useRef<HTMLDivElement>(null)
   // 顶部大按钮和片源区那颗真按钮之间只隔一次点击：没有本地片源时直接顶上真按钮，
   // 别再让用户「点一下 → 页面滚一下 → 再点一次」。
@@ -1284,22 +1322,27 @@ function CatalogDetailPanel({
   // 满分/接近满分但票数少或来源单一：不展示失真数字，只给「暂无可靠评分」。
   const doubanReliable = doubanScore > 0 && (doubanScore < 9.9 || doubanVotes >= 5000)
   const tmdbReliable = score > 0 && (score < 9.9 || (doubanScore >= 9.9 && doubanVotes >= 5000))
-  const hasReliableRating = doubanReliable || tmdbReliable
+  // 全站一个权威分：有可靠豆瓣分就只展示豆瓣，否则 TMDB；不再同页并排两个数字。
+  const primaryRating = doubanReliable
+    ? { source: '豆瓣', value: doubanScore.toFixed(1) }
+    : tmdbReliable
+      ? { source: 'TMDB', value: score.toFixed(1) }
+      : null
   const seasonEpisodeCount = (detail.seasons ?? []).reduce(
     (max, season) => Math.max(max, season.episodeCount || 0),
     0,
   )
   const totalEpisodeCount = catalogEpisodeCount || seasonEpisodeCount
+  const isMovieDetail = detail.mediaType === 'movie' || detail.category === '电影'
+  const formatLabel = isMovieDetail ? '电影' : detail.mediaType === 'tv' ? '剧集' : detail.category || '剧集'
+  const episodeStatusLabel =
+    !isMovieDetail && totalEpisodeCount > 1 ? catalogUpdateStatus || `全 ${totalEpisodeCount} 集` : ''
   const durationLabel =
     detail.runtime && detail.runtime > 0
       ? `${detail.runtime} 分钟`
-      : totalEpisodeCount > 1
-        ? catalogUpdateStatus || `全 ${totalEpisodeCount} 集`
-        : '时长未知'
+      : episodeStatusLabel || (isMovieDetail ? '电影' : '时长未知')
   const moodTags = moodTagsFor(detail, totalEpisodeCount)
   const savedLocally = Boolean(local || localSources.length > 0)
-  const episodeStatusLabel =
-    totalEpisodeCount > 1 ? catalogUpdateStatus || `全 ${totalEpisodeCount} 集` : ''
   // 长简介默认收三行，和影牛一样给「更多」；展开只是解掉行数限制，不重新拉数据。
   const [overviewOpen, setOverviewOpen] = useState(false)
   const overviewText = (detail.overview ?? '').trim()
@@ -1365,18 +1408,20 @@ function CatalogDetailPanel({
                   <p className="dt-original">{detail.originalTitle}</p>
                 )}
                 <p className="dt-meta">
-                  {doubanReliable && <span className="dt-score is-douban">豆瓣 {doubanScore.toFixed(1)}</span>}
-                  {tmdbReliable && (
-                    <span className={`dt-score${doubanReliable ? ' is-tmdb' : ''}`}>TMDB {score.toFixed(1)}</span>
-                  )}
-                  {!hasReliableRating && <span className="dt-score is-muted">暂无可靠评分</span>}
-                  {detail.year ? <span>{detail.year}</span> : null}
-                  <span>{durationLabel}</span>
-                  {detail.genres && detail.genres.length > 0 ? (
-                    <span>{detail.genres.slice(0, 3).join(' / ')}</span>
+                  {primaryRating ? (
+                    <span className={`dt-score${primaryRating.source === '豆瓣' ? ' is-douban' : ' is-tmdb'}`}>
+                      {primaryRating.source} {primaryRating.value}
+                    </span>
                   ) : null}
-                  {episodeStatusLabel && detail.runtime && detail.runtime > 0 ? <span>{episodeStatusLabel}</span> : null}
-                  {localSources.length > 0 ? <span>{localSources.length} 个本机片源</span> : null}
+                  {detail.year ? <span data-slot="year">{detail.year}</span> : null}
+                  <span data-slot="format">{formatLabel}</span>
+                  {detail.region ? <span data-slot="region">{detail.region}</span> : null}
+                  {detail.genres && detail.genres.length > 0 ? (
+                    <span data-slot="genre">{detail.genres.slice(0, 3).map(fixCopyText).join(' / ')}</span>
+                  ) : null}
+                  {episodeStatusLabel ? <span data-slot="episode">{episodeStatusLabel}</span> : null}
+                  {isMovieDetail && detail.runtime && detail.runtime > 0 ? <span data-slot="duration">{durationLabel}</span> : null}
+                  {localSources.length > 0 ? <span data-slot="sources">{localSources.length} 个本机片源</span> : null}
                 </p>
                 <div className="dt-moods" aria-label="氛围标签">
                   {moodTags.map(tag => (
@@ -1472,36 +1517,52 @@ function CatalogDetailPanel({
                 <span className="catalog-source-count">{localSources.length} 个</span>
               </div>
               <div className="catalog-source-list">
-                {sortedLocal.map(source => (
-                  <div className="catalog-source-row" key={source.id}>
-                    <div className="catalog-source-info">
-                      <strong>
-                        {source.name}
-                        {local?.defaultSourceId === source.id && <em>默认</em>}
-                      </strong>
-                      <span className="catalog-source-meta">{sourceMetaLabel(source)}</span>
-                      {(() => {
-                        const labels = localSourceLineLabels(source, detail.sourceTitle || detail.title)
-                        return (
-                          <span className="catalog-source-health">
-                            <em className={`catalog-source-tag is-${labels.trust === '已验证' ? 'clean' : labels.trust === '未抽检' ? 'unknown' : 'dirty'}`}>{labels.trust}</em>
-                            <em className={`catalog-source-speed is-${labels.speed.tone}`}>{labels.speed.text}</em>
+                {sortedLocal.map(source => {
+                  const labels = localSourceLineLabels(source, detail.sourceTitle || detail.title)
+                  const blocked = labels.speed.tone === 'bad' || labels.speed.tone === 'locked'
+                  return (
+                    <div className={`catalog-source-row${blocked ? ' is-blocked' : ''}`} key={source.id}>
+                      <div className="catalog-source-info">
+                        <strong>
+                          {source.name}
+                          {local?.defaultSourceId === source.id && <em>默认</em>}
+                        </strong>
+                        <span className="catalog-source-meta">{sourceMetaLabel(source)}</span>
+                        <span className="catalog-source-health">
+                          <em className={`catalog-source-tag is-${labels.trust === '已验证' ? 'clean' : labels.trust === '未抽检' ? 'unknown' : 'dirty'}`}>{labels.trust}</em>
+                          <em className={`catalog-source-speed is-${labels.speed.tone}`}>{labels.speed.text}</em>
+                        </span>
+                        {blocked && (
+                          <span className="catalog-source-blocked" role="note">
+                            该片源{labels.speed.text}，暂不可播，换一条线路或重新检测后再试
                           </span>
-                        )
-                      })()}
-                    </div>
-                    <div className="catalog-source-actions">
-                      <button className="catalog-play" type="button" onClick={() => play(source)}>
-                        和 TA 一起看
-                      </button>
-                      {onPlaySolo && (
-                        <button className="catalog-play is-solo" type="button" onClick={() => play(source, true)}>
-                          自己看
+                        )}
+                      </div>
+                      <div className="catalog-source-actions">
+                        <button
+                          className="catalog-play"
+                          type="button"
+                          disabled={blocked}
+                          title={blocked ? `该片源${labels.speed.text}，暂不可播` : undefined}
+                          onClick={() => play(source)}
+                        >
+                          和 TA 一起看
                         </button>
-                      )}
+                        {onPlaySolo && (
+                          <button
+                            className="catalog-play is-solo"
+                            type="button"
+                            disabled={blocked}
+                            title={blocked ? `该片源${labels.speed.text}，暂不可播` : undefined}
+                            onClick={() => play(source, true)}
+                          >
+                            自己看
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </>
           )}
@@ -1991,16 +2052,17 @@ function cmsBrowseToCatalog(film: CmsBrowseFilm): CatalogFilm {
     year: Number(film.year) || undefined,
     poster: film.poster || undefined,
     backdrop: film.backdrop || undefined,
-    genres: film.genres && film.genres.length > 0 ? film.genres : undefined,
+    genres: film.genres && film.genres.length > 0 ? film.genres.map(item => fixCopyText(item)) : undefined,
     overview: film.overview || undefined,
     runtime: film.runtime || undefined,
     // 只展示 TMDB / 豆瓣可信评分；采集站 vod_score 只用于内部排序，绝不冒名推荐分。
+    // 来源一律跟着评分走：旧缓存缺 voteSource 时回退 verifiedBy，不能再出现「有分没来源」。
     ...(typeof film.voteAverage === 'number' && film.voteAverage > 0
-      ? { voteAverage: film.voteAverage, voteSource: film.voteSource ?? 'none' }
+      ? { voteAverage: film.voteAverage, voteSource: film.voteSource && film.voteSource !== 'none' ? film.voteSource : film.verifiedBy ?? 'none' }
       : { voteSource: 'none' as const }),
     ...(film.verifiedBy ? { verifiedBy: film.verifiedBy } : {}),
     ...(film.region ? { region: film.region } : {}),
-    rawType: film.type || undefined,
+    rawType: film.type ? fixCopyText(film.type) : undefined,
     sourceTitle: film.sourceTitle || undefined,
     posterHd: Boolean(film.posterHd),
     category: film.category,
@@ -2036,6 +2098,16 @@ function homeTitleKey(name: string): string {
 }
 
 /** 未收录轨道：有海报、不与已核对/已出现条目近重复；明确成人向条目保留并沉底。 */
+/** 未收录近重复键：在片名归一化基础上再剥掉版本/清晰度/更新集数标记，仅用于同轨兜底去重。 */
+function homeUnknownNearKey(name: string): string {
+  return homeTitleKey(name)
+    .replace(/(?:高清|超清|蓝光|hd|bd|tc|ts|抢先|国语|粤语|中字|中文字幕|双字|修复|导演剪辑|加长|电影|剧场|tv|4k|1080p|720p)版?$/gi, '')
+    .replace(/(?:更新至|更至|全|共)\d+集?$/u, '')
+    .replace(/(?:第[一二三四五六七八九十\d]+季|season\d+)$/i, '')
+    .replace(/(?:19|20)\d{2}$/u, '')
+    .replace(/[·:：\-—_]+$/u, '')
+}
+
 const HOME_LIVE_TYPE_RE = /(足球|篮球|体育|赛事|直播|录像|集锦|回放|NBA|CBA|英超|西甲|意甲|德甲|法甲|欧冠|中超|世界杯|奥运|网球|羽毛球|乒乓球|排球|斯诺克|台球|赛车|F1|电竞|LPL|KPL)/i
 const HOME_LIVE_TITLE_RE = /(?:vs\.?|V\.?S|对阵|赛季|联赛|总决赛|决赛|半决赛|1\/?4决赛|常规赛|季后赛|小组赛|第\d+轮|锦标赛|公开赛|大奖赛|冠军赛)/i
 const HOME_EVENT_TITLE_RE = /(?:歌谣大战|演唱会|音乐会|跨年晚会|春晚|颁奖礼|颁奖典礼|盛典|音乐节|粉丝见面会|直播回放|全程直播|晚会)/i
@@ -2092,7 +2164,7 @@ function mergeCmsFilm(prev: CmsBrowseFilm, item: CmsBrowseFilm): CmsBrowseFilm {
   const merged: CmsBrowseFilm = { ...prev }
   if (!(typeof prev.voteAverage === 'number' && prev.voteAverage > 0) && typeof item.voteAverage === 'number' && item.voteAverage > 0) {
     merged.voteAverage = item.voteAverage
-    merged.voteSource = item.voteSource ?? item.verifiedBy
+    merged.voteSource = item.voteSource && item.voteSource !== 'none' ? item.voteSource : item.verifiedBy
   }
   if (!prev.verifiedBy) merged.verifiedBy = item.verifiedBy
   if (!prev.poster && item.poster) merged.poster = item.poster
@@ -2136,10 +2208,13 @@ function dedupeHomeFilms(list: CmsBrowseFilm[]): CmsBrowseFilm[] {
 function sanitizeHomeUnknown(list: CmsBrowseFilm[], recognized: CmsBrowseFilm[]): CmsBrowseFilm[] {
   const seen = new Set<string>()
   const seenTitles = new Set<string>()
+  const seenNear = new Set<string>()
   for (const film of recognized) {
     for (const key of homeIdentityKeys(film)) seen.add(key)
     const titleKey = homeTitleKey(film.name)
     if (titleKey) seenTitles.add(titleKey)
+    const nearKey = homeUnknownNearKey(film.name)
+    if (nearKey) seenNear.add(nearKey)
   }
   const out: CmsBrowseFilm[] = []
   for (const film of list) {
@@ -2149,10 +2224,17 @@ function sanitizeHomeUnknown(list: CmsBrowseFilm[], recognized: CmsBrowseFilm[])
     if (/(月\d+日|\d{2}-\d{2}赛季|足球|篮球)/.test(film.name) && HOME_LIVE_TITLE_RE.test(film.name)) continue
     const keys = homeIdentityKeys(film)
     const titleKey = homeTitleKey(film.name)
-    // 同片不跨轨重复：身份键（ID / 片名+年份）或归一化片名任一命中已收录轨都排除；轨内同理。
-    if (keys.length === 0 || keys.some(key => seen.has(key)) || (titleKey && seenTitles.has(titleKey))) continue
+    const nearKey = homeUnknownNearKey(film.name)
+    // 同片不跨轨重复：身份键（ID / 片名+年份）或归一化片名/近重复名任一命中都已出现条目都排除；轨内同理。
+    if (
+      keys.length === 0 ||
+      keys.some(key => seen.has(key)) ||
+      (titleKey && seenTitles.has(titleKey)) ||
+      (nearKey && seenNear.has(nearKey))
+    ) continue
     for (const key of keys) seen.add(key)
     if (titleKey) seenTitles.add(titleKey)
+    if (nearKey) seenNear.add(nearKey)
     const adult = isExplicitAdultUnknown(film)
     out.push({
       ...film,
@@ -2178,6 +2260,102 @@ function sanitizeHomeUnknown(list: CmsBrowseFilm[], recognized: CmsBrowseFilm[])
 /** 把服务端已核对评分池（TMDB / 豆瓣）合并进首页已识别列表：同片合并评分，补回被上游换池挤掉的高分片。 */
 function mergeVerifiedPool(base: CmsBrowseFilm[], pool: CmsBrowseFilm[]): CmsBrowseFilm[] {
   return dedupeHomeFilms([...base, ...pool.filter(item => item.verifiedBy === 'tmdb' || item.verifiedBy === 'douban')])
+}
+
+export type HomeRailSummary = {
+  hero: number
+  tonight: number
+  high: number
+  unknown: number
+  candidateCount: number
+  verifiedPoolCount: number
+  rawFallbackCount: number
+}
+
+/**
+ * 后台只读对账用：完整走一遍首页同一套 /cms/home → /cms/recognize → 去重/去未来/减 Hero 计算，
+ * 只返回三轨数量，不写缓存、不改前台状态。保证后台看到的三轨数字与前台实际渲染一致。
+ */
+export async function fetchHomeRailSummary(): Promise<HomeRailSummary> {
+  const response = await browseCmsHome()
+  const candidates = (response.films ?? []).filter(film => !isCmsTrailerName(film.name))
+  const rawFallback = (response.fallbackFilms ?? []).filter(film => !isCmsTrailerName(film.name))
+  const matches = new Map<string, CmsRecognition>()
+  let pendingInputs: CmsRecognitionInput[] = candidates.map(film => ({
+    key: film.key,
+    name: film.name,
+    year: film.year,
+    episodeCount: film.episodeCount,
+    ...(film.type ? { type: film.type } : {}),
+    ...(film.lineCount ? { lineCount: film.lineCount } : {}),
+    ...(film.siteCount ? { siteCount: film.siteCount } : {}),
+  }))
+  let lastError: unknown = null
+  for (let round = 0; round < 3 && pendingInputs.length > 0; round += 1) {
+    let recognized
+    try {
+      recognized = await recognizeCmsFilms(pendingInputs)
+      lastError = null
+    } catch (error) {
+      lastError = error
+      break
+    }
+    for (const [key, match] of Object.entries(recognized.matches)) matches.set(key, match)
+    const pendingSet = new Set(recognized.pending)
+    const next = pendingInputs.filter(input => pendingSet.has(input.key))
+    if (next.length === pendingInputs.length) break
+    pendingInputs = next
+  }
+  if (lastError && matches.size === 0) throw lastError
+  const recognizedFromCandidates = candidates
+    .filter(film => matches.has(film.key))
+    .map(film => applyCmsRecognition(film, matches.get(film.key)!))
+    .filter(film => film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban')
+  const verifiedPool = (response.verifiedFilms ?? []).filter(
+    film => film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban',
+  )
+  const recognizedFilms = mergeVerifiedPool(recognizedFromCandidates, verifiedPool)
+  const recognizedKeys = new Set(recognizedFilms.flatMap(film => homeIdentityKeys(film)))
+  const unknownFilms = sanitizeHomeUnknown(
+    [...candidates, ...rawFallback].filter(film => !recognizedKeys.has(film.key)),
+    recognizedFilms,
+  )
+  const catalog = dedupeHomeFilms(recognizedFilms.filter(film => film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban'))
+    .filter(film => !isFutureHomeFilm(film))
+    .map(cmsBrowseToCatalog)
+  const unknownCatalog = unknownFilms.filter(film => !isFutureHomeFilm(film)).map(cmsBrowseToCatalog)
+  const reliableHeroImage = (value?: string) =>
+    Boolean(value && (value.startsWith('/') || value.startsWith('douban:') || /^https?:\/\/image\.tmdb\.org\/t\/p\//i.test(value) || /^https?:\/\/img\d+\.doubanio\.com\/view\/photo\//i.test(value)))
+  const withImage = catalog.filter(item => reliableHeroImage(item.backdrop) || reliableHeroImage(item.poster))
+  const tonightKeys = new Set<string>()
+  for (const item of catalog) {
+    if (typeof item.voteAverage === 'number' && item.voteAverage >= 7.0) continue
+    for (const key of catalogIdentityKeys(item)) tonightKeys.add(key)
+  }
+  const highPool = withImage
+    .filter(item => !catalogIdentityKeys(item).some(key => tonightKeys.has(key)))
+    .filter(item => typeof item.voteAverage === 'number' && item.voteAverage >= 7.0)
+    .sort((a, b) => (Number(b.voteAverage) || 0) - (Number(a.voteAverage) || 0) || a.title.localeCompare(b.title, 'zh-CN'))
+  const heroItems = highPool.slice(0, 5)
+  const heroKeys = new Set(heroItems.flatMap(item => catalogIdentityKeys(item)))
+  const withoutHero = (items: CatalogFilm[]) => items.filter(item => !catalogIdentityKeys(item).some(key => heroKeys.has(key)))
+  const tonight = withoutHero(catalog).filter(item => !(typeof item.voteAverage === 'number' && item.voteAverage >= 7.0))
+  const high = withoutHero(catalog).filter(
+    item =>
+      (item.verifiedBy === 'tmdb' || item.verifiedBy === 'douban') &&
+      typeof item.voteAverage === 'number' &&
+      item.voteAverage >= 7.0,
+  )
+  const unknown = withoutHero(unknownCatalog)
+  return {
+    hero: heroItems.length,
+    tonight: tonight.length,
+    high: high.length,
+    unknown: unknown.length,
+    candidateCount: candidates.length,
+    verifiedPoolCount: verifiedPool.length,
+    rawFallbackCount: rawFallback.length,
+  }
 }
 
 const RECENT_SEARCH_KEY = 'only-us-recent-searches-v1'
@@ -2218,6 +2396,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   const [cmsSourceCount, setCmsSourceCount] = useState(0)
   const [cmsExtraOpen, setCmsExtraOpen] = useState(false)
   const [recentSearches, setRecentSearches] = useState<string[]>(() => readRecentSearches())
+  const rememberedSearchRef = useRef('')
   const [cmsLoading, setCmsLoading] = useState(false)
   const [cmsExpanded, setCmsExpanded] = useState(false)
   const [doubanOpen, setDoubanOpen] = useState<DoubanSuggestion | null>(null)
@@ -2707,14 +2886,18 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
 
   const allFilms = useMemo(() => [...films, ...DEMO_FILMS], [films])
   // 服务端候选已按类型/权重排好；识别后仍保持原顺序，合并层再做一次同片去重。
+  // 首页三轨只展示今年及以前已上映的条目；未来年份片不进「今晚可看 / 高分推荐 / Hero」。
   const homeCmsCatalog = useMemo(
-    () => dedupeHomeFilms(homeCmsFilms.filter(film => film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban')).map(cmsBrowseToCatalog),
+    () =>
+      dedupeHomeFilms(homeCmsFilms.filter(film => film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban'))
+        .filter(film => !isFutureHomeFilm(film))
+        .map(cmsBrowseToCatalog),
     [homeCmsFilms],
   )
   // 未收录池以服务端返回为准：海报失败只在卡片内显示占位，不再把卡片从池子里移除，
   // 否则外链图床偶发 503 会让「未收录」数量在滚动时 60→59→52 来回跳。
   const homeCmsUnknownCatalog = useMemo(
-    () => homeCmsFallback.map(cmsBrowseToCatalog),
+    () => homeCmsFallback.filter(film => !isFutureHomeFilm(film)).map(cmsBrowseToCatalog),
     [homeCmsFallback],
   )
   const homeCmsUnratedCount = useMemo(
@@ -2818,6 +3001,15 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     }
     return { categories, genres, moods, durations }
   }, [useCmsHome, homeCmsCatalog, matchHomeFilters])
+  // 题材 opts 用全量片库口径，选中「电影」后选项不消失；当前分类下 0 部的只禁用不隐藏。
+  const homeGenreOptions = useMemo(() => {
+    if (!useCmsHome) return [] as string[]
+    const totals: Record<string, number> = {}
+    for (const item of homeCmsCatalog) {
+      for (const genre of item.genres ?? []) totals[genre] = (totals[genre] ?? 0) + 1
+    }
+    return HOME_GENRES.filter(genre => (totals[genre] ?? 0) > 0)
+  }, [useCmsHome, homeCmsCatalog])
   // 有首页片单时只消费 CMS 三轨；核对完成前渲染同版式骨架，绝不先闪旧 TMDB 分区。
   const railItems = useCmsHome ? cmsGenreRail : isAllGenre ? trendingWithSources : discoverWithSources
   const catalogPage = isAllGenre ? trendingPage : discoverPage
@@ -3193,11 +3385,52 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     setMobileTab('home')
   }
 
+  // 搜索历史只在真的有结果时落盘：搜错字/无结果不污染最近搜过。
+  useEffect(() => {
+    if (mode === 'loading') return
+    const text = submitted.trim()
+    if (!text || rememberedSearchRef.current === text) return
+    const hasResult =
+      results.length > 0 ||
+      localResults.length > 0 ||
+      doubanResults.length > 0 ||
+      cmsResults.length > 0 ||
+      cmsExtraResults.length > 0 ||
+      cmsAdultResults.length > 0
+    if (!hasResult) return
+    rememberedSearchRef.current = text
+    setRecentSearches(prev => {
+      if (prev[0] === text) return prev
+      const next = [text, ...prev.filter(item => item !== text)].slice(0, 6)
+      writeRecentSearches(next)
+      return next
+    })
+  }, [submitted, mode, results, localResults, doubanResults, cmsResults, cmsExtraResults, cmsAdultResults])
+
   const scrollBehavior = (): ScrollBehavior =>
     document.documentElement.classList.contains('reduce-motion') ||
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
       ? 'auto'
       : 'smooth'
+
+  /** 「继续看」锚点：搜索空态/结果态先回到首页把 #recent 渲染出来，再滚到导航下方留出准确落点。 */
+  const jumpToRecent = () => {
+    const run = () => {
+      const el = document.getElementById('recent')
+      if (!el) return false
+      const navHeight = document.querySelector('.nav')?.getBoundingClientRect().height ?? 0
+      const top = el.getBoundingClientRect().top + window.scrollY - navHeight - 12
+      window.scrollTo({ top: Math.max(0, top), behavior: scrollBehavior() })
+      return true
+    }
+    if (run()) return
+    if (mode !== 'idle') clearSearch()
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        if (!run()) window.setTimeout(run, 140)
+      })
+    })
+  }
 
   const leaveSearch = () => {
     if (mode === 'idle') return
@@ -3264,11 +3497,6 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   const runSearch = async (rawQuery: string) => {
     const text = rawQuery.trim()
     if (!text) return
-    setRecentSearches(prev => {
-      const next = [text, ...prev.filter(item => item !== text)].slice(0, 6)
-      writeRecentSearches(next)
-      return next
-    })
 
     searchAbortRef.current?.abort()
     const controller = new AbortController()
@@ -3964,16 +4192,17 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
               >
                 全部题材
               </button>
-              {HOME_GENRES.map(genre => {
+              {homeGenreOptions.map(genre => {
                 const count = homeFacetCounts.genres[genre] ?? 0
-                // 可播片不足 8 部的题材直接不渲染，不再堆一排灰色废选项。
-                if (count < 8) return null
+                const disabled = count === 0 && activeGenre !== genre
                 return (
                   <button
                     key={genre}
                     type="button"
                     className={`genre-chip${activeGenre === genre ? ' is-active' : ''}`}
                     aria-pressed={activeGenre === genre}
+                    disabled={disabled}
+                    title={disabled ? '当前类型下暂无可播片' : undefined}
                     onClick={() => applyHomeFilters({ genre })}
                   >
                     {genre}
@@ -4120,7 +4349,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
                   <button
                     className="catalog-recent-link"
                     type="button"
-                    onClick={() => document.getElementById('recent')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                    onClick={jumpToRecent}
                   >
                     继续看 {recentCount}
                   </button>

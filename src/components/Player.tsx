@@ -6,6 +6,7 @@ import { getSetting, saveSetting } from '../lib/db'
 import {
   clearLineSpeed,
   cmsLineIdOf,
+  hasRecentPlaybackSuccess,
   isLineBad,
   isLineLocked,
   lineHealthOf,
@@ -16,6 +17,7 @@ import {
   noteLinePlaybackStall,
   noteLineResult,
   probeLine,
+  recentPlaybackSuccessMs,
   sourceProbeTarget,
   sourceRouteOf,
 } from '../lib/line-probe'
@@ -433,16 +435,32 @@ function pickFallbackSource(
       if (sa !== sb) return sb - sa
       return (listOrder.get(a.id) ?? 0) - (listOrder.get(b.id) ?? 0)
     })
-  // 起播阶段已提前探活成功的线优先：8 秒换线直接落到能出帧的线，不再拿盲选试错。
+  const fresh = tried && tried.size ? healthy.filter(item => !tried.has(item.id)) : healthy
+  if (!fresh.length) return undefined
+  // 1.9.19：自动换线先只挑「近期真实播放成功」的线，按成功耗时从快到慢；同源站尽量避开，避免又撞同一个出口。
+  const recentSuccess = fresh.filter(item => {
+    const lineId = cmsLineIdOf(item.id)
+    return Boolean(lineId && hasRecentPlaybackSuccess(lineId))
+  })
+  if (recentSuccess.length) {
+    const rankedRecent = recentSuccess.toSorted((a, b) => {
+      const la = cmsLineIdOf(a.id) ?? ''
+      const lb = cmsLineIdOf(b.id) ?? ''
+      const ma = la ? recentPlaybackSuccessMs(la) : Number.POSITIVE_INFINITY
+      const mb = lb ? recentPlaybackSuccessMs(lb) : Number.POSITIVE_INFINITY
+      if (ma !== mb) return ma - mb
+      return linePreferenceScore(lb) - linePreferenceScore(la) || (listOrder.get(a.id) ?? 0) - (listOrder.get(b.id) ?? 0)
+    })
+    return rankedRecent.find(item => hostOf(item.url) !== host) ?? rankedRecent[0]
+  }
+  // 冷设备还没有真实成功样本：起播阶段提前探活成功的线优先，8 秒换线直接落到能出帧的线。
   if (verified && verified.size) {
-    const warm = healthy.filter(item => verified.has(item.id) && (!tried || !tried.has(item.id)))
+    const warm = fresh.filter(item => verified.has(item.id))
     if (warm.length) {
       const rankedWarm = rankByLedger(warm)
       return rankedWarm.find(item => hostOf(item.url) !== host) ?? rankedWarm[0]
     }
   }
-  const fresh = tried && tried.size ? healthy.filter(item => !tried.has(item.id)) : healthy
-  if (!fresh.length) return undefined
   const ranked = rankByLedger(fresh)
   return ranked.find(item => hostOf(item.url) !== host) ?? ranked[0]
 }
@@ -3260,7 +3278,14 @@ export function Player({
                   复制邀请链接
                 </button>
               )}
-              <button type="button" className="solo-wait-dismiss" onClick={() => setSoloDismissedFor(state.url)}>
+              <button
+                type="button"
+                className="solo-wait-dismiss"
+                onClick={() => {
+                  setSoloDismissedFor(state.url)
+                  resumeNow()
+                }}
+              >
                 我先试一下
               </button>
             </div>

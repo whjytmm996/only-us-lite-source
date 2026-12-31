@@ -420,12 +420,22 @@ async function writeRatingPool(env: { ROOM_DB?: unknown }, entries: RatedPoolEnt
 }
 
 function cacheRecordToPoolEntry(cacheKey: string, record: CacheRecord, now: number): RatedPoolEntry | null {
-  const enrichment =
-    record.tmdb && Number(record.tmdb.voteAverage) > 0
-      ? record.tmdb
-      : record.douban && Number(record.douban.voteAverage) > 0
-        ? record.douban
-        : null
+  const tmdb = record.tmdb && Number(record.tmdb.voteAverage) > 0 ? record.tmdb : null
+  const douban = record.douban && Number(record.douban.voteAverage) > 0 ? record.douban : null
+  // 1.9.19 统一权威分：有豆瓣用豆瓣，没有再回退 TMDB；同片全站只认这一套优先级，避免 8.3/5.9 并存。
+  const enrichment = douban
+    ? tmdb
+      ? {
+          ...tmdb,
+          ...douban,
+          source: 'douban' as const,
+          tmdbId: tmdb.tmdbId ?? douban.tmdbId,
+          tmdbMediaType: tmdb.tmdbMediaType ?? douban.tmdbMediaType,
+          poster: douban.poster || tmdb.poster,
+          overview: douban.overview || tmdb.overview,
+        }
+      : douban
+    : tmdb
   if (!enrichment) return null
   const year = String(enrichment.year || normYear(cacheKey.split('|')[1] || '') || '').trim()
   const displayName = (enrichment.title || '').trim()
@@ -1126,8 +1136,11 @@ export async function classifyCmsFilms(
     if (!(Number(douban.voteAverage) > 0)) return base
     return {
       ...base,
+      ...(douban.doubanId ? { doubanId: douban.doubanId } : {}),
       voteAverage: douban.voteAverage,
       voteCount: douban.voteCount,
+      // 评分来源跟着权威分一起切到豆瓣，不能继续挂着 tmdb 的 source 却显示豆瓣分。
+      source: 'douban',
       ...(base.poster ? {} : douban.poster ? { poster: douban.poster } : {}),
       ...(base.overview ? {} : douban.overview ? { overview: douban.overview } : {}),
     }

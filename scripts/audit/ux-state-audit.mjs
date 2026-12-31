@@ -69,6 +69,11 @@ const cmsMockRated = [
   cmsFilm('hi2', '高分剧B', '欧美剧', { episodeCount: 8 }),
   cmsFilm('hi3', '高分剧C', '欧美剧', { episodeCount: 8 }),
   cmsFilm('hi4', '低分剧D', '欧美剧', { episodeCount: 8 }),
+  cmsFilm('hi5', '高分剧E', '欧美剧', { episodeCount: 8 }),
+  cmsFilm('hi6', '高分剧F', '欧美剧', { episodeCount: 8 }),
+  cmsFilm('hi7', '高分剧G', '欧美剧', { episodeCount: 8 }),
+  cmsFilm('hi8', '高分剧H', '欧美剧', { episodeCount: 8 }),
+  cmsFilm('hi9', '高分剧I', '欧美剧', { episodeCount: 8 }),
 ]
 const cmsMockLive = [
   cmsFilm('live1', '足球录像 12月27日', '足球'),
@@ -87,7 +92,7 @@ const cmsMockHomePayload = {
   fallbackFilms: cmsMockFallback,
   adultFilms: [],
 }
-const cmsMockRatings = { 高分剧A: 9.2, 高分剧B: 8.9, 高分剧C: 8.5, 低分剧D: 6.1 }
+const cmsMockRatings = { 高分剧A: 9.2, 高分剧B: 8.9, 高分剧C: 8.5, 低分剧D: 6.1, 高分剧E: 8.2, 高分剧F: 8.0, 高分剧G: 7.8, 高分剧H: 7.6, 高分剧I: 7.5 }
 function cmsMockRecognize(items) {
   const matches = {}
   for (const item of items) {
@@ -228,11 +233,12 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
       bgOpacity: cs?.opacity ?? '',
       bgTransition: cs?.transitionDuration ?? '',
       hasPoster: Boolean(poster && poster.getBoundingClientRect().width > 0),
-      allowNoPoster: Boolean(bg && bg.classList.contains('is-cms')),
+      posterDomCount: document.querySelectorAll('.hero-poster, .hero-poster-frame').length,
       sameMedia: Boolean(poster && bg && bg.getAttribute('src') === poster.getAttribute('src')),
     }
   })
-  check(`${label} Hero 同帧单背景无叠层淡入（无残影）`, (viewport.width <= 640 || heroState.hasPoster || heroState.allowNoPoster) && !heroState.sameMedia && heroState.bgCount === 1 && heroState.bgOpacity === '1' && heroState.bgTransition.split(',').every(v => v.trim() === '0s'), JSON.stringify(heroState))
+  // 1.9.19：Hero 只保留单层背景，不再渲染右侧海报；仍要求单背景、无叠层淡入。
+  check(`${label} Hero 同帧单背景无叠层淡入（无残影）`, !heroState.hasPoster && heroState.posterDomCount === 0 && !heroState.sameMedia && heroState.bgCount === 1 && heroState.bgOpacity === '1' && heroState.bgTransition.split(',').every(v => v.trim() === '0s'), JSON.stringify(heroState))
 
   /* ---------- 高分轨道数据源（1.8.40 起 CMS 模式走可播池，异常时回退 TMDB） ---------- */
   const topRatedData = topRatedResponse ? await topRatedResponse.json().catch(() => null) : null
@@ -464,7 +470,11 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     const expandOk = hasHighExpand
       ? afterExpand.highVisible && afterExpand.highTitles.length > highBefore.length && ratedDescending && !afterExpand.highTitles.includes('低分剧D')
       : MOCK
-        ? afterExpand.highVisible && afterExpand.highTitles.length === 3 && afterExpand.highTitles.includes('高分剧A') && !afterExpand.highTitles.includes('低分剧D')
+        ? afterExpand.highVisible && afterExpand.highTitles.length === 3 && ratedDescending && !afterExpand.highTitles.includes('低分剧D') &&
+          await page.evaluate(() => {
+            const hero = new Set([...document.querySelectorAll('.hero-dots .hero-dot-btn')].map(btn => String(btn.getAttribute('aria-label') || '').replace(/^第\s*\d+\s*部，共\s*\d+\s*部：/, '').trim()))
+            return [...document.querySelectorAll('.home-high-grid .catalog-title')].every(el => !hero.has(el.innerText.trim()))
+          })
         : highBefore.length === 0
           ? !afterExpand.highVisible && afterExpand.highEmpty
           : afterExpand.highVisible && afterExpand.highTitles.length === highBefore.length && JSON.stringify(afterExpand.highTitles) === JSON.stringify(highBefore) && ratedDescending && !afterExpand.highTitles.includes('低分剧D')
