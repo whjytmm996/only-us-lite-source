@@ -221,8 +221,15 @@ try {
   await seedRoom(code, clientA, videoUrl)
 
   a = await openRoomPage(br, code, { clientId: clientA, host: true })
-  await a.page.locator('.solo-wait-dismiss').first().click({ timeout: 1500 }).catch(() => {})
-  await startPlaying(a.page)
+  // 1.9.19：单人等待卡的「我先试一下」点击即起播；点过就不再用 k 切换（否则会把刚起播的视频又暂停）。
+  const dismissed = await a.page.locator('.solo-wait-dismiss').first().click({ timeout: 1500 }).then(() => true).catch(() => false)
+  if (dismissed) {
+    await sleep(300)
+    const afterDismiss = await videoState(a.page)
+    if (!afterDismiss || afterDismiss.paused) await startPlaying(a.page)
+  } else {
+    await startPlaying(a.page)
+  }
   await a.page.waitForFunction(() => {
     const v = document.querySelector('video')
     return Boolean(v && !v.paused && v.currentTime >= 3.8)
