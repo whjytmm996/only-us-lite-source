@@ -515,7 +515,8 @@ function HeroCarousel({
   const advance = () => {
     if (!autoplay) return
     // 自动轮播不打断读屏播报；用户主动切换才更新状态区。
-    jump(index + 1, false)
+    // 不等待下一张图预加载：7 秒进度条走完就提交下一部，弱网也不会停在旧片。
+    commitJump((index + 1) % count, false)
   }
   const onTouchStart = (event: ReactTouchEvent<HTMLElement>) => {
     const touch = event.touches[0]
