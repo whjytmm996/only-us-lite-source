@@ -262,7 +262,7 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     // 期望列表 = 评分 ≥7.0 已核对片目减去 Hero 5 部，顺延补位后仍按分降序。
     const heroTitles = await page.evaluate(() =>
       [...document.querySelectorAll('.hero-dots .hero-dot-btn')]
-        .map(btn => String(btn.getAttribute('aria-label') || '').split('：').pop().trim())
+        .map(btn => String(btn.getAttribute('aria-label') || '').replace(/^第\s*\d+\s*部，共\s*\d+\s*部：/, '').trim())
         .filter(Boolean),
     )
     const heroTitleSet = new Set(heroTitles)
