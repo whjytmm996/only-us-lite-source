@@ -202,7 +202,11 @@ try {
     check(`${p} 线路页正常`, lines.active === '线路' && lines.headings.includes('线路质量') && linesLayout.ok, compact({ ...lines, ...linesLayout }))
 
     // 6) 安全：等访客/地区加载完成，验证 IP 地区展示
+    // 1.9.26：切到安全页的首帧尚未触发 effect 时 visitsLoading 还是 false、列表短暂为空态，
+    // 先等本轮 /api/admin/visits 200 返回并等「刷新」按钮离开读取中，避免空态占位被当成已加载完成。
+    const visitsResponse = page.waitForResponse(res => res.url().includes('/api/admin/visits') && res.request().method() === 'GET' && res.status() === 200, { timeout: 15000 }).catch(() => null)
     await openTab('安全', '最近访客')
+    await visitsResponse
     await page.waitForFunction(() => {
       const btn = document.querySelector('.admin-visit-tools .admin-probe-all')
       return btn && !btn.disabled && !btn.textContent?.includes('读取中')
@@ -210,7 +214,8 @@ try {
     await page.waitForFunction(() => {
       const count = document.querySelectorAll('.admin-visit-item').length
       const empty = document.querySelector('.admin-sources > li.admin-empty')
-      return count > 0 || Boolean(empty)
+      const emptyReady = Boolean(empty && /还没有访客记录|没有匹配的访客/.test(empty.textContent || ''))
+      return count > 0 || emptyReady
     }, null, { timeout: 15000 })
     const security = await page.evaluate(() => {
       const badges = [...document.querySelectorAll('.admin-geo-badge')].map(el => el.textContent?.trim() ?? '')
