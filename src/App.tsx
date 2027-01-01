@@ -7,6 +7,7 @@ import { DiscoverPanel } from './components/DiscoverPanel'
 import { InstallButton } from './components/InstallButton'
 import { AdminPanel } from './components/AdminPanel'
 import { SettingsSheet } from './components/SettingsSheet'
+import { DuoMark } from './components/DuoMark'
 import { APP_VERSION } from './version'
 import { DEMO_FILMS, defaultSource, filmUrl, sourcesOf, type Film, type FilmSource } from './lib/library'
 import { prefetchHls } from './lib/hls-prefetch'
@@ -1885,12 +1886,7 @@ function App() {
       <header className={`nav${navSolid && view === 'landing' ? ' is-solid' : ''}`}>
         <button className="brand" type="button" onClick={leaveRoom}>
           <span className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 32 32" width="20" height="20">
-              <rect x="4" y="7" width="18" height="13" rx="3" fill="currentColor" opacity=".9" />
-              <rect x="20" y="13" width="8" height="12" rx="3" fill="currentColor" opacity=".55" />
-              <circle cx="9" cy="13.5" r="1.6" fill="var(--bg-0)" />
-              <circle cx="17" cy="13.5" r="1.6" fill="var(--bg-0)" />
-            </svg>
+            <DuoMark size={20} />
           </span>
           <span>一起看</span>
           <span className="brand-en">ONLY US</span>
