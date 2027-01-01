@@ -247,6 +247,26 @@ export function writeCachedCmsHome(value: CmsHomeResponse): void {
   }
 }
 
+/**
+ * 1.9.26 首包快照：index.html 内联的首页快照（生产构建注入）。
+ * 首次访问/当天无本地缓存时先用它立即出卡片，后台再刷新 /cms/home + 识别并覆盖为当日结果。
+ */
+export function readFirstPacketCmsHome(): CmsHomeResponse | null {
+  if (typeof document === 'undefined') return null
+  try {
+    const el = document.getElementById('only-us-home-snapshot')
+    if (!el?.textContent) return null
+    const value = JSON.parse(el.textContent) as CmsHomeResponse | null
+    if (!value || !Array.isArray(value.films) || value.films.length === 0) return null
+    return {
+      ...value,
+      recognizedAt: typeof value.recognizedAt === 'number' ? value.recognizedAt : 0,
+    }
+  } catch {
+    return null
+  }
+}
+
 /** 首页候选片单：服务端返回待识别的影视剧候选和未收录兜底池，不写缓存（等识别完再写最终结果）。 */
 export async function browseCmsHome(signal?: AbortSignal): Promise<CmsHomeResponse> {
   return requestCms<CmsHomeResponse>(new URLSearchParams(), signal, '/cms/home')

@@ -9675,3 +9675,126 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
     transform: none !important;
   }
 }
+
+/* ==========================================================================
+   1.9.26 手机筛选紧凑化 / 底栏避让 / 首屏收紧
+   - 手机类型、题材 chip 视觉改 30px 小圆角矩形（4px 水平内边距 + 12px 字号），
+     按钮实际点击盒仍保持 44px 高（上下外扩由筛选行承担），触控不缩水；
+   - 筛选两行总高 92 → 80px，首屏 390×844 首卡底部元信息压到固定底栏上方；
+   - home-rails 底部额外留出底栏避让空间。
+   ========================================================================== */
+@media (max-width: 640px) {
+  .discover-panel .hero {
+    height: 244px;
+  }
+  .discover-panel .home-filters {
+    gap: var(--s-3);
+    margin-bottom: var(--s-3);
+  }
+  .discover-panel .home-filters .home-filter-row {
+    height: 36px;
+    gap: var(--s-2);
+  }
+  .discover-panel .home-filters .genre-chips {
+    height: 44px;
+    margin: calc(-1 * var(--s-2)) 0;
+    padding: var(--s-0);
+    gap: var(--s-2);
+    align-items: center;
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label] .genre-chip {
+    position: relative;
+    z-index: 0;
+    height: 44px;
+    min-height: 44px;
+    padding: 0 var(--s-2);
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    line-height: 1;
+    box-shadow: none;
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label] .genre-chip::before {
+    content: "";
+    position: absolute;
+    top: 7px;
+    right: 0;
+    bottom: 7px;
+    left: 0;
+    z-index: -1;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--bg-1);
+    transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label] .genre-chip:hover {
+    border: 0;
+    background: transparent;
+    color: var(--ink-1);
+    box-shadow: none;
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label] .genre-chip:hover::before {
+    border-color: var(--hairline-strong);
+    background: var(--bg-2);
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label] .genre-chip.is-active {
+    border: 0;
+    background: transparent;
+    color: var(--action-blue-on-dark);
+    font-weight: 600;
+    box-shadow: none;
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label] .genre-chip.is-active::before {
+    border-color: var(--action-blue-on-dark);
+    background: var(--surface-pearl);
+    box-shadow: inset 0 0 0 1px var(--action-blue-on-dark);
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label] .genre-chip:disabled {
+    opacity: 0.4;
+  }
+  .discover-panel .home-filters .home-genre-more {
+    position: relative;
+    z-index: 0;
+    height: 44px;
+    margin: calc(-1 * var(--s-2)) 0;
+    padding: 0 var(--s-2);
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: var(--text-xs);
+    box-shadow: none;
+  }
+  .discover-panel .home-filters .home-genre-more::before {
+    content: "";
+    position: absolute;
+    top: 7px;
+    right: 0;
+    bottom: 7px;
+    left: 0;
+    z-index: -1;
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--r-md);
+    background: var(--bg-2);
+  }
+  .discover-panel .home-filters .home-genre-more:active {
+    background: transparent;
+  }
+  .discover-panel .home-filters .home-genre-more:active::before {
+    background: var(--bg-3);
+  }
+  .discover-panel .home-rails {
+    margin-top: var(--s-2);
+    padding-top: var(--s-2);
+    padding-bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+  }
+  .discover-panel .home-rails:has(.home-rail + .home-rail) {
+    padding-bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+  }
+  .discover-panel .home-rails .home-cms-grid {
+    margin-top: var(--s-2);
+  }
+}

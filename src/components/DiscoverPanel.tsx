@@ -51,6 +51,7 @@ import {
   browseCms,
   browseCmsHome,
   readCachedCmsHome,
+  readFirstPacketCmsHome,
   parseCmsSourceId,
   parseCmsFilmId,
   recognizeCmsFilms,
@@ -2440,20 +2441,23 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   const [topRatedFallback, setTopRatedFallback] = useState(false)
   // 首页「今晚可看」：只消费已通过 TMDB / 豆瓣核对的剧集；未收录的原始条目放到下方独立模板。
   const cachedCmsHome = useMemo(() => readCachedCmsHome(), [])
+  // 1.9.26：首次访问/跨天无本地缓存时，用首包 HTML 内联快照立即出卡片；后台再刷新当日结果。
+  const firstPacketCmsHome = useMemo(() => readFirstPacketCmsHome(), [])
+  const initialCmsHome = cachedCmsHome ?? firstPacketCmsHome
   const [homeCmsFilms, setHomeCmsFilms] = useState<CmsBrowseFilm[]>(() =>
-    (cachedCmsHome?.films ?? []).filter(
+    (initialCmsHome?.films ?? []).filter(
       film => !isCmsTrailerName(film.name) && (film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban'),
     ),
   )
   const [homeCmsFallback, setHomeCmsFallback] = useState<CmsBrowseFilm[]>(() =>
     sanitizeHomeUnknown(
-      (cachedCmsHome?.fallbackFilms ?? []).filter(film => !isCmsTrailerName(film.name)),
-      (cachedCmsHome?.films ?? []).filter(
+      (initialCmsHome?.fallbackFilms ?? []).filter(film => !isCmsTrailerName(film.name)),
+      (initialCmsHome?.films ?? []).filter(
         film => !isCmsTrailerName(film.name) && (film.verifiedBy === 'tmdb' || film.verifiedBy === 'douban'),
       ),
     ),
   )
-  const [homeCmsLoading, setHomeCmsLoading] = useState(() => !cachedCmsHome)
+  const [homeCmsLoading, setHomeCmsLoading] = useState(() => !initialCmsHome)
   const [homeCmsError, setHomeCmsError] = useState('')
   const [homeCmsReloadKey, setHomeCmsReloadKey] = useState(0)
   const [unknownExpanded, setUnknownExpanded] = useState(false)
@@ -2809,12 +2813,15 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   useEffect(() => {
     let cancelled = false
     const controller = new AbortController()
-    const hasInitialCache = Boolean(cachedCmsHome)
+    const hasLocalCache = Boolean(cachedCmsHome)
+    const hasSeedData = Boolean(initialCmsHome)
     // 当日快照已在本机：直接展示缓存的三轨，不再重拉 /cms/home + /cms/recognize 覆盖池子。
-    if (cachedCmsHome && homeCmsReloadKey === 0) {
+    if (hasLocalCache && homeCmsReloadKey === 0) {
       setHomeCmsLoading(false)
       return
     }
+    // 首包快照只负责立即出卡片；后台仍刷新当日片上架与识别结果，成功后覆盖首包并写当日缓存。
+    setHomeCmsLoading(true)
     const load = async () => {
       try {
         // 发布冷启动/瞬时 5xx 时自动再试一次，期间保持骨架，不把一次抖动直接甩成错误态。
@@ -2864,8 +2871,8 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
         }
         if (cancelled) return
         if (lastError && matches.size === 0) {
-          // 识别接口整体失败：不把未核对的原始候选当推荐位展示；有缓存继续用缓存，没缓存给可重试错误态。
-          if (!hasInitialCache) setHomeCmsError('首页片单暂时没加载出来')
+          // 识别接口整体失败：不把未核对的原始候选当推荐位展示；有首包/缓存继续用，没种子才给可重试错误态。
+          if (!hasSeedData) setHomeCmsError('首页片单暂时没加载出来')
           return
         }
         const recognizedFromCandidates = candidates
@@ -2882,6 +2889,11 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
           [...candidates, ...rawFallback].filter(film => !recognizedKeys.has(film.key)),
           recognizedFilms,
         )
+        if (recognizedFilms.length === 0 && unknownFilms.length === 0) {
+          // 上游返回空集时不能把首包/缓存擦空；无种子才进入错误态。
+          if (!hasSeedData) setHomeCmsError('首页片单暂时没加载出来')
+          return
+        }
         setHomeCmsFilms(recognizedFilms)
         setHomeCmsFallback(unknownFilms)
         setHomeCmsError('')
@@ -2893,8 +2905,8 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
           recognizedAt: Date.now(),
         })
       } catch {
-        // 拉不到就沿用缓存，不把首页打空；无缓存时给错误态，绝不回退旧 TMDB 分区。
-        if (!cancelled && !hasInitialCache) setHomeCmsError('首页片单暂时没加载出来')
+        // 拉不到就沿用首包/缓存，不把首页打空；无种子时给错误态，绝不回退旧 TMDB 分区。
+        if (!cancelled && !hasSeedData) setHomeCmsError('首页片单暂时没加载出来')
       } finally {
         if (!cancelled) setHomeCmsLoading(false)
       }
@@ -2904,7 +2916,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
       cancelled = true
       controller.abort()
     }
-  }, [homeCmsReloadKey, cachedCmsHome])
+  }, [homeCmsReloadKey, cachedCmsHome, initialCmsHome])
 
   const allFilms = useMemo(() => [...films, ...DEMO_FILMS], [films])
   // 服务端候选已按类型/权重排好；识别后仍保持原顺序，合并层再做一次同片去重。
@@ -3180,9 +3192,12 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
 
   const scrollToHomeResults = () => {
     window.requestAnimationFrame(() => {
-      const target = document.getElementById('catalog-trending') ?? document.getElementById('home-filter-results')
+      // 1.9.26：切题材后把筛选区顶边紧贴顶栏下沿，上一行搜索栏完全收进顶栏后面，题材行/类型行不被遮挡。
+      const target = document.getElementById('home-filter-results') ?? document.getElementById('catalog-trending')
       if (!target) return
-      const top = target.getBoundingClientRect().top + window.scrollY - 84
+      const nav = document.querySelector<HTMLElement>('.shell-wide .nav')
+      const navHeight = nav?.getBoundingClientRect().height || 44
+      const top = target.getBoundingClientRect().top + window.scrollY - navHeight
       window.scrollTo({ top: Math.max(0, top), behavior: scrollBehavior() })
     })
   }
@@ -3220,14 +3235,9 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
 
   const selectGenre = async (genre: string) => {
     if (genre === activeGenre) return
-    // 换类型后卡片数会变，页面高度骤缩会把视线甩走；先把海报区锚在视口上沿再换
-    const anchor = document.querySelector('.catalog-trending')
-    if (anchor) {
-      const top = anchor.getBoundingClientRect().top + window.scrollY - 96
-      if (window.scrollY > top + 40) window.scrollTo({ top, behavior: 'smooth' })
-    }
     setActiveGenre(genre)
     setCatalogExpanded(false)
+    scrollToHomeResults()
     // 有可播片单时类型筛选只在本地可播池里过滤，不再去 TMDB 拉一批查不到源的片。
     if (useCmsHome) return
     // 换分类时把上一分类的“加载更多”请求作废，避免旧页数据追到新分类里。
@@ -4270,7 +4280,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
               <button
                 type="button"
                 className="home-genre-more"
-                aria-label="题材还有更多，点击或左右滑动查看"
+                aria-label="题材还有更多，点击查看更多题材"
                 onClick={() => {
                   const rail = genreChipsRef.current
                   if (!rail) return
@@ -4283,7 +4293,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
                   }
                 }}
               >
-                {genreChipFade === 'left' ? '‹ 回开头' : '更多题材 ›'}
+                {genreChipFade === 'left' ? '‹ 回开头' : '更多 ›'}
               </button>
             )}
           </div>
