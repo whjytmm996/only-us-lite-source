@@ -169,6 +169,17 @@ export function evaluateFilmLineTrust(
         verified: false,
       }
     }
+    // 冷却结束后只允许少量探测：首帧探测成功（晚于失败与冷却截止）降级为待验证，
+    // 但保留失败计数，直到真实播放 5 秒成功才清零恢复可播。
+    if (firstFrameAt > lastFailureAt && firstFrameAt >= circuitOpenUntil) {
+      return {
+        ...base,
+        state: 'pending',
+        tag: '待验证',
+        tone: 'checking',
+        verified: false,
+      }
+    }
     return {
       ...base,
       state: 'half_open',
@@ -291,9 +302,8 @@ export function recordFilmLineFirstFrame(
     firstFrameAt: at,
     firstFrameMs: Math.max(0, Math.round(ms)),
     probeStartedAt: undefined,
-    // 拿到首帧只证明当前可出画：解除熔断、允许作为默认线放行，但可播标签仍要等 5 秒真实成功。
-    consecutiveFailures: 0,
-    circuitOpenUntil: undefined,
+    // 拿到首帧只证明当前可出画，不抹掉连续失败/熔断历史，也不冒充可播；
+    // 熔断线要等冷却结束后的探测才由 evaluateFilmLineTrust 降级为待验证，5 秒真实成功才清零。
     attempts: pruneAttempts(prev.attempts, at),
   }
   map[key] = next
@@ -378,7 +388,12 @@ export function applyServerFilmHealth(filmKey: string, lines: ServerFilmLineHeal
     const serverFailure = Number(item.lastFailureAt) || 0
     const localSuccess = prev.verifiedAt ?? 0
     const localFailure = prev.lastFailureAt ?? 0
-    if (serverSuccess <= localSuccess && serverFailure <= localFailure) continue
+    const serverFailures = Math.max(0, Number(item.consecutiveFailures) || 0)
+    const serverOpenUntil = Number(item.circuitOpenUntil) || 0
+    const newerTimestamp = serverSuccess > localSuccess || serverFailure > localFailure
+    const moreFailures = serverFailure >= localFailure && serverFailures > prev.consecutiveFailures
+    const newerCircuit = item.circuit === 'open' && serverOpenUntil > (prev.circuitOpenUntil ?? 0)
+    if (!newerTimestamp && !moreFailures && !newerCircuit) continue
     const next: FilmLineTrust = { ...prev }
     if (serverSuccess > localSuccess) {
       next.verifiedAt = serverSuccess
@@ -389,10 +404,11 @@ export function applyServerFilmHealth(filmKey: string, lines: ServerFilmLineHeal
       next.lastFailureAt = serverFailure
       next.lastFailureReason = item.lastFailureReason || '播放失败'
     }
-    next.consecutiveFailures = Math.max(0, Number(item.consecutiveFailures) || 0)
-    if (item.circuit === 'open' && item.circuitOpenUntil) next.circuitOpenUntil = item.circuitOpenUntil
-    else if (item.circuit === 'closed') next.circuitOpenUntil = undefined
-    else next.circuitOpenUntil = Number(item.circuitOpenUntil) || prev.circuitOpenUntil
+    // 服务端连续失败更多时必须覆盖，否则会漏掉另一台设备累计的熔断。
+    if (newerTimestamp || moreFailures) next.consecutiveFailures = Math.max(prev.consecutiveFailures, serverFailures)
+    if (item.circuit === 'open' && serverOpenUntil) next.circuitOpenUntil = Math.max(prev.circuitOpenUntil ?? 0, serverOpenUntil)
+    else if (item.circuit === 'closed' && newerTimestamp) next.circuitOpenUntil = undefined
+    else if (serverOpenUntil) next.circuitOpenUntil = Math.max(prev.circuitOpenUntil ?? 0, serverOpenUntil)
     map[key] = next
     changed = true
   }

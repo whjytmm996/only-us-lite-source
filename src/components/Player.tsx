@@ -431,17 +431,21 @@ function pickFallbackSource(
     const lineId = cmsLineIdOf(item.id)
     if (!lineId) return true
     // 有本片上下文时只认「影片 × 线路」账本；线路级历史失败不跨片连坐。
-    if (filmKey) return filmLineCanAttempt(filmKey, lineId)
+    // 已经记录 failing（最近一次真实失败晚于成功）的线排除；熔断线由 filmLineCanAttempt 拦。
+    if (filmKey) {
+      if (!filmLineCanAttempt(filmKey, lineId)) return false
+      return filmLineTrustOf(filmKey, lineId).state !== 'failing'
+    }
     if (isLineBad(lineId) || isLineLocked(lineId)) return false
     return true
   })
-  // 全被锁时退一步：至少找没锁的（判坏但没锁），再不行才用全部，别把换线彻底堵死。
+  // 全被排除时退一步：至少找没锁/没熔断的（failing 线可作最后备选），别把换线彻底堵死。
   const fallbackPool = usable.length
     ? usable
     : pool.filter(item => {
         const lineId = cmsLineIdOf(item.id)
         if (!lineId) return true
-        return filmKey ? true : !isLineLocked(lineId)
+        return filmKey ? filmLineCanAttempt(filmKey, lineId) : !isLineLocked(lineId)
       })
   const healthy = fallbackPool.length ? fallbackPool : pool
   const listOrder = new Map(healthy.map((item, index) => [item.id, index]))
@@ -2484,7 +2488,8 @@ export function Player({
     setScrubbing(null)
     setScrubTip(null)
     localIntentUntilRef.current = Date.now() + 1500
-    onLocalTimeRef.current?.(committed, video.duration)
+    // 首帧后连续播放满 5 秒才算真实成功；确认前不写观看进度，失败片不能污染「继续看」。
+    if (startupReportedRef.current) onLocalTimeRef.current?.(committed, video.duration)
     emit('seek', committed, video.paused, true)
     reportPosition(true)
   }
@@ -2495,7 +2500,7 @@ export function Player({
     if (scrubbing !== null) return
     if (Math.abs(video.currentTime - lastTimeUiRef.current) < 0.25) return
     lastTimeUiRef.current = video.currentTime
-    onLocalTimeRef.current?.(video.currentTime, video.duration)
+    if (startupReportedRef.current) onLocalTimeRef.current?.(video.currentTime, video.duration)
     setCurrentTime(video.currentTime)
     reportPosition()
   }
@@ -2861,7 +2866,7 @@ export function Player({
     video.currentTime = next
     lastTimeUiRef.current = next
     setCurrentTime(next)
-    onLocalTimeRef.current?.(next, video.duration)
+    if (startupReportedRef.current) onLocalTimeRef.current?.(next, video.duration)
     emit('seek', next, video.paused, true)
     reportPosition(true)
     // 键盘步进没有鼠标位移，控制条此时多半是隐藏的。唤回一次，
@@ -3156,8 +3161,11 @@ export function Player({
           }
         }}
         onPlaying={() => {
-          // 真正播起来 = 换源成功：只保留换源当下的短提示，播放成功立即清掉失败横幅。
+          // 真正播起来 = 换源成功：只保留换源当下的短提示，播放成功立即清掉旧失败横幅与报错浮层。
           clearFailoverNotice()
+          setLoadError('')
+          setDiagnostics([])
+          setFinalAttempts([])
           if (!firstFrameAtRef.current) firstFrameAtRef.current = Date.now()
           armPlaybackConfirm(currentSourceRef.current)
           setBuffering(false)

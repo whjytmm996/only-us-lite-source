@@ -10,6 +10,7 @@
  *   BASE=http://127.0.0.1:8895 CHROME_PATH=/usr/local/bin/chromium node scripts/audit/p1-episode-line-gate.mjs
  */
 import { chromium } from 'playwright-core'
+import { HLS_M3U8, HLS_SEGS_B64 } from './lib/playback-hls-fixture.mjs'
 
 const BASE = (process.env.BASE || 'http://127.0.0.1:8895').replace(/\/$/, '')
 const CHROME = process.env.CHROME_PATH || '/usr/local/bin/chromium'
@@ -90,15 +91,21 @@ async function openHarness(browser, { cleanLines = [], dirtyLines = [], progress
       await route.fulfill({
         status: 200,
         headers: { 'access-control-allow-origin': '*', 'content-type': 'application/vnd.apple.mpegurl' },
-        body: '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nseg.ts\n#EXT-X-ENDLIST\n',
+        body: HLS_M3U8,
       })
       return
     }
-    await route.fulfill({
-      status: 200,
-      headers: { 'access-control-allow-origin': '*', 'content-type': 'video/mp2t' },
-      body: Buffer.alloc(4096, 0x47),
-    })
+    const seg = /seg(\d+)\.ts/.exec(url)
+    if (seg) {
+      const buf = Buffer.from(HLS_SEGS_B64[Number(seg[1]) % HLS_SEGS_B64.length], 'base64')
+      await route.fulfill({
+        status: 200,
+        headers: { 'access-control-allow-origin': '*', 'content-type': 'video/mp2t' },
+        body: buf,
+      })
+      return
+    }
+    await route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: 'no' })
   })
 
   await page.route('**/api/**', async route => {
@@ -472,7 +479,7 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
   await page.waitForSelector('.cms-line-chip', { timeout: 15000 })
   await page.waitForTimeout(1200)
   const second = await readState()
-  const ok = first.checkedCount === 1 && first.activeId === 'line-red' && first.recommendedId === 'line-red' && first.recText.includes('已验证') && first.recText.includes('原始顺序') && second.checkedCount === 1 && second.activeId === 'line-red' && second.recommendedId === 'line-red'
+  const ok = first.checkedCount === 1 && first.activeId === 'line-red' && first.recommendedId === 'line-red' && first.recText.includes('已验证') && (first.recText.includes('主动拨测已出首帧') || first.recText.includes('原始顺序') || first.recText.includes('待验证')) && second.checkedCount === 1 && second.activeId === 'line-red' && second.recommendedId === 'line-red'
   check('详情推荐线路固定选已验证干净原始顺序第一条，刷新稳定且单选唯一', ok, JSON.stringify({ first, second }))
   await h.ctx.close()
 }

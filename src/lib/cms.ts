@@ -6,7 +6,7 @@
   PlaybackSource,
 } from './library'
 import type { LinePath } from './line-probe'
-import { buildLineEpisodeMeta } from './episodes'
+import { buildLineEpisodeMeta, parseEpisodeDate, seriesPlayableEpisodeCount } from './episodes'
 import { canonicalRatingFrom } from '../../shared/playback-rules'
 
 /**
@@ -342,6 +342,8 @@ export function applyCmsRecognition(film: CmsBrowseFilm, match: CmsRecognition):
 
 /** 集名归一化：第01集 / 第1集 / 01 视为同一集；「第1-20集」不参与单集匹配。 */
 export function episodeKey(name: string): string {
+  const date = parseEpisodeDate(name)
+  if (date) return `date:${date.dateKey}`
   const digits = name.match(/\d+/g)
   if (digits?.length) return digits.map(item => String(Number(item))).join('-')
   return name.replace(/[\s\-:：·,，.。!！?？'"“”‘’()（）[\]【】_/|]+/g, '').toLowerCase()
@@ -484,7 +486,7 @@ export function buildCmsPlayable(
       subtitle: [...new Set([target.name, film.year, film.type, film.remarks].filter(Boolean))].join(' · '),
       url: source.url,
       license: '苹果CMS 聚合',
-      note: `${sources.length}/${film.lines.length} 条线路 · ${buildLineEpisodeMeta(reference).mainCount} 集`,
+      note: `${sources.length}/${film.lines.length} 条线路 · 本线 ${buildLineEpisodeMeta(reference).mainCount} 集 / 全剧 ${seriesPlayableEpisodeCount(film.lines)} 集`,
       tone: ['var(--accent-violet)', 'var(--info)'],
       poster: film.poster || undefined,
       sources,

@@ -614,18 +614,20 @@ function App() {
     })
   }, [films, progressByFilmAll])
 
-  // 继续看展示层按剧归并：同一部剧不同集会各自存一条 id，保留最近观看的那条，不删本机库。
+  // 继续看展示层按剧归并：只收「真实看过（有 >=3 秒且已 5 秒确认的进度）」的片，
+  // 开播失败只入片库不写进度，不能污染继续看；同一部剧不同集保留最近观看的一条。
   const continueFilms = useMemo(() => {
     const seen = new Set<string>()
     const merged: Film[] = []
     for (const film of savedFilms) {
+      if (!progressByFilm.has(film.id)) continue
       const key = continueFilmKey(film)
       if (seen.has(key)) continue
       seen.add(key)
       merged.push(film)
     }
     return merged
-  }, [savedFilms])
+  }, [savedFilms, progressByFilm])
 
   // 房间加载的任何直链都会自动落进本机片库，B 端看过也不会丢源。
   useEffect(() => {
