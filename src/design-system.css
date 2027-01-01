@@ -9798,3 +9798,290 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
     margin-top: var(--s-2);
   }
 }
+
+/* ==========================================================================
+   1.9.27 深度布局：中尺寸 chip / 详情 CTA 去重 / 层次与间距 / 筛选底板
+   ========================================================================== */
+
+/* 本轮新增的视觉字面量集中登记为 token，规则里只引用变量，守住 check-design-tokens 的 0 裸色值/0 刻度外间距预算 */
+:root {
+  --ou27-canvas-color: #0a0a0d;
+  --ou27-canvas-bg:
+    radial-gradient(1100px 620px at 50% -180px, rgba(229, 72, 77, 0.17), transparent 64%),
+    radial-gradient(900px 520px at 88% 16%, rgba(96, 110, 255, 0.085), transparent 62%),
+    radial-gradient(760px 520px at 8% 86%, rgba(229, 72, 77, 0.06), transparent 66%),
+    linear-gradient(180deg, #0f0f14 0%, #0b0b0f 46%, #09090c 100%);
+  --ou27-hero-shade:
+    radial-gradient(120% 95% at 10% 82%, rgba(6, 6, 9, 0.72) 0%, rgba(6, 6, 9, 0.3) 44%, rgba(6, 6, 9, 0) 72%),
+    linear-gradient(90deg, rgba(6, 6, 9, 0.94) 0%, rgba(6, 6, 9, 0.78) 27%, rgba(6, 6, 9, 0.3) 55%, rgba(6, 6, 9, 0.04) 82%, transparent 100%),
+    linear-gradient(180deg, rgba(6, 6, 9, 0.58) 0%, rgba(6, 6, 9, 0.12) 24%, rgba(6, 6, 9, 0.18) 54%, rgba(8, 8, 12, 0.86) 86%, #0a0a0d 100%),
+    linear-gradient(0deg, rgba(229, 72, 77, 0.08) 0%, transparent 34%);
+  --ou27-title-shadow: 0 1px 2px rgba(0, 0, 0, 0.7), 0 10px 30px rgba(0, 0, 0, 0.6), 0 24px 64px rgba(0, 0, 0, 0.45);
+  --ou27-overview-shadow: 0 1px 2px rgba(0, 0, 0, 0.75), 0 4px 16px rgba(0, 0, 0, 0.5);
+  --ou27-card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 14px 30px -16px rgba(0, 0, 0, 0.78),
+    0 6px 14px -8px rgba(0, 0, 0, 0.55);
+  --ou27-card-shadow-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 22px 44px -20px rgba(0, 0, 0, 0.9),
+    0 0 0 1px rgba(255, 255, 255, 0.16);
+  --ou27-filter-bg: linear-gradient(180deg, rgba(28, 28, 34, 0.88) 0%, rgba(17, 17, 22, 0.82) 100%);
+  --ou27-filter-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 18px 40px -24px rgba(0, 0, 0, 0.85);
+  --ou27-chip-bg: #16161b;
+  --ou27-chip-bg-hover: #1c1c22;
+  --ou27-rail-bottom: 74px;
+}
+
+/* 背景分层：低饱和多层径向 + 纵向渐变，不再平铺纯黑
+   注意：`html:has(.shell-wide) body { background: var(--canvas-parchment) }`（1.8.34，--canvas-parchment:#000）
+   权重大于单写 body，故这里用同权重覆盖，并让 body 透明以露出 html 的固定视口渐变。 */
+html:has(.shell-wide) {
+  background-color: var(--ou27-canvas-color);
+  background-image: var(--ou27-canvas-bg);
+  background-attachment: fixed;
+  background-repeat: no-repeat;
+}
+html:has(.shell-wide) body {
+  background-color: transparent;
+  background-image: none;
+}
+
+/* Hero 四层渐变遮罩 + 标题/简介双层暗影 */
+.discover-panel .hero-shade {
+  background: var(--ou27-hero-shade);
+}
+.discover-panel .hero .hero-title {
+  text-shadow: var(--ou27-title-shadow);
+}
+.discover-panel .hero .hero-overview {
+  text-shadow: var(--ou27-overview-shadow);
+}
+
+/* 卡片统一 12px 圆角 + 双层阴影；hover 抬起与描边同源（选择器与 1.9.23 卡片规则同权重并后置覆盖） */
+.discover-panel :is(.catalog-grid, .rail-track, .home-rails) .catalog-card .catalog-cover.catalog-open {
+  border-radius: var(--r-xl);
+  box-shadow: var(--ou27-card-shadow);
+}
+.discover-panel :is(.catalog-grid, .rail-track, .home-rails) .catalog-card:hover .catalog-cover.catalog-open,
+.discover-panel :is(.catalog-grid, .rail-track, .home-rails) .catalog-card:focus-within .catalog-cover.catalog-open {
+  box-shadow: var(--ou27-card-shadow-hover);
+}
+
+/* 筛选收进单栏底板：桌面与手机同一结构，内边距/行距/底板全部走 8/16 节奏 */
+.discover-panel .home-filters {
+  width: 100%;
+  max-width: 1160px;
+  margin: 0 auto var(--s-3);
+  padding: var(--s-3);
+  gap: var(--s-3);
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-2xl);
+  background: var(--ou27-filter-bg);
+  box-shadow: var(--ou27-filter-shadow);
+}
+.discover-panel .home-filters .home-filter-row {
+  height: 38px;
+  min-height: 38px;
+  gap: var(--s-3);
+}
+.discover-panel .home-filters .home-filter-label {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.discover-panel .home-filters .genre-chips {
+  gap: var(--s-3);
+}
+.discover-panel .home-filters .genre-chip {
+  height: 38px;
+  min-height: 38px;
+  padding: 0 var(--s-4);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--r-md);
+  background: var(--ou27-chip-bg);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1;
+  box-shadow: none;
+}
+.discover-panel .home-filters .genre-chip:hover {
+  border-color: var(--hairline-strong);
+  background: var(--ou27-chip-bg-hover);
+  color: var(--ink-1);
+}
+.discover-panel .home-filters .genre-chip.is-active {
+  border-color: var(--action-blue-on-dark);
+  background: var(--surface-pearl);
+  color: var(--action-blue-on-dark);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--action-blue-on-dark);
+}
+.discover-panel .home-filters .genre-chip:disabled {
+  opacity: 0.4;
+}
+
+/* 桌面首屏：Hero 略收 14px（只改 761px 以上高度的 900–1600 宽度区间），筛选底板增高的同时保住一行卡片+元信息 */
+@media (min-width: 900px) and (min-height: 761px) and (max-width: 1600px) {
+  .discover-panel .hero {
+    height: clamp(286px, 32.4vh, 340px);
+  }
+}
+@media (min-width: 641px) {
+  .discover-panel .discover-toolbar {
+    padding-top: var(--s-3);
+  }
+  .discover-panel .home-filters .genre-chips {
+    height: auto;
+    margin: 0;
+    flex-wrap: wrap;
+    overflow: visible;
+    row-gap: var(--s-3);
+  }
+  .discover-panel .home-rails {
+    padding-top: 0;
+  }
+  .discover-panel .home-rails .home-cms-grid {
+    margin-top: var(--s-3);
+  }
+}
+
+/* 手机：38px 视觉 chip（44px 点击盒，::before 上下各收 3px），14px 字号一排露出 4–5 个 */
+@media (max-width: 640px) {
+  .discover-panel .hero {
+    height: 230px;
+  }
+  .discover-panel .hero .hero-actions {
+    margin-top: var(--s-3);
+  }
+  .discover-panel .discover-toolbar {
+    padding-top: var(--s-3);
+  }
+  .discover-panel .home-filters {
+    margin: 0 auto var(--s-3);
+    padding: var(--s-3);
+    gap: var(--s-3);
+  }
+  .discover-panel .home-filters .home-filter-row,
+  .discover-panel .home-filters .home-filter-row[aria-label="一级类型"] {
+    height: 36px;
+    min-height: 36px;
+    gap: var(--s-3);
+  }
+  .discover-panel .home-filters .genre-chips,
+  .discover-panel .home-filters .home-filter-row[aria-label="一级类型"] .genre-chips {
+    height: 44px;
+    margin: calc(-1 * var(--s-2)) 0;
+    padding: 0;
+    gap: var(--s-3);
+    overflow-x: auto;
+    overflow-y: hidden;
+    align-items: center;
+    flex-wrap: nowrap;
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label="一级类型"] .genre-chips {
+    overflow: visible;
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label] .genre-chip {
+    height: 44px;
+    min-height: 44px;
+    padding: 0 calc(var(--s-3) + var(--s-1));
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    box-shadow: none;
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label] .genre-chip::before {
+    top: 3px;
+    bottom: 3px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--r-md);
+    background: var(--ou27-chip-bg);
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label] .genre-chip:hover {
+    border: 0;
+    background: transparent;
+    color: var(--ink-1);
+    box-shadow: none;
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label] .genre-chip:hover::before {
+    border-color: var(--hairline-strong);
+    background: var(--ou27-chip-bg-hover);
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label] .genre-chip.is-active {
+    border: 0;
+    background: transparent;
+    color: var(--action-blue-on-dark);
+    font-weight: 600;
+    box-shadow: none;
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label] .genre-chip.is-active::before {
+    border-color: var(--action-blue-on-dark);
+    background: var(--surface-pearl);
+    box-shadow: inset 0 0 0 1px var(--action-blue-on-dark);
+  }
+  .discover-panel .home-filters .home-genre-more {
+    height: 44px;
+    margin: calc(-1 * var(--s-2)) 0;
+    padding: 0 var(--s-3);
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: var(--text-xs);
+    box-shadow: none;
+  }
+  .discover-panel .home-filters .home-genre-more::before {
+    top: 3px;
+    bottom: 3px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--r-md);
+    background: var(--ou27-chip-bg);
+  }
+  .discover-panel .home-rails {
+    margin-top: var(--s-3);
+    padding-top: 0;
+    padding-bottom: calc(var(--ou27-rail-bottom) + env(safe-area-inset-bottom, 0px));
+  }
+  .discover-panel .home-rails:has(.home-rail + .home-rail) {
+    padding-bottom: calc(var(--ou27-rail-bottom) + env(safe-area-inset-bottom, 0px));
+  }
+  .discover-panel .home-rails .home-cms-grid {
+    margin-top: var(--s-3);
+  }
+}
+
+/* 详情页：≤720 只保留底部常驻双 CTA，去掉页面内重复双 CTA；隐藏截断标题让两个按钮文案完整露出 */
+@media (max-width: 720px) {
+  .dt .cms-play-actions {
+    display: none !important;
+  }
+  .dt-mobile-cta {
+    gap: var(--s-4);
+    padding: var(--s-4) var(--s-5) calc(var(--s-4) + env(safe-area-inset-bottom, 0px));
+  }
+  .dt-mobile-cta-title {
+    display: none;
+  }
+  .dt-mobile-cta-play {
+    flex: 1 1 auto;
+    max-width: none;
+    padding: 0 var(--s-5);
+  }
+  .dt-mobile-cta-play span {
+    overflow: visible;
+    text-overflow: clip;
+  }
+  .dt-mobile-cta-solo {
+    flex: 0 0 auto;
+    padding: 0 var(--s-5);
+  }
+}

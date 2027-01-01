@@ -58,7 +58,10 @@ function blockedPage(): Response {
 export const onRequest = async (ctx: Ctx): Promise<Response> => {
   const { request } = ctx
   const url = new URL(request.url)
-  const navigation = request.method === 'GET' && !url.pathname.startsWith('/api/')
+  // 1.9.27：只让页面文档经过封禁检查与访客记录；带扩展名的静态资源（/assets、/fonts、/sw.js、图片、json 等）
+  // 直接放行，避免每个资源请求都走一次 D1 黑名单查询，降低首屏资源延迟与 React 接管时间。
+  const isStaticAsset = /\.[a-z0-9]{1,8}$/i.test(url.pathname) && url.pathname !== '/index.html'
+  const navigation = request.method === 'GET' && !url.pathname.startsWith('/api/') && !isStaticAsset
   if (!navigation) return ctx.next()
 
   const adminPath = url.pathname === '/admin' || url.pathname === '/admin/'

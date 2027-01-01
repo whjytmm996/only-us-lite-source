@@ -197,16 +197,21 @@ async function cachedCmsSearch(
   producer: () => Promise<unknown>,
   fresh: boolean,
   ttlMs: number = CMS_SEARCH_CACHE_TTL,
+  responseCacheControl?: string,
 ): Promise<Response> {
   const db = ctx.env.ROOM_DB
   const cacheKey = keyUrl.toString()
   const now = Date.now()
+  const headers = (base: Record<string, string>): Record<string, string> => ({
+    ...base,
+    ...(!fresh && responseCacheControl ? { 'cache-control': responseCacheControl } : {}),
+  })
 
   if (!fresh) {
     const local = memoryGetCmsSearch(cacheKey, now)
     if (local) {
       try {
-        return json(JSON.parse(local), { headers: { 'x-catalog-cache': 'hit-l1' } })
+        return json(JSON.parse(local), { headers: headers({ 'x-catalog-cache': 'hit-l1' }) })
       } catch {
         /* 内存体损坏就当没命中 */
       }
@@ -220,7 +225,7 @@ async function cachedCmsSearch(
         if (row && row.expires_at > now) {
           const body = await decodeCmsCacheBody(row.body)
           memorySetCmsSearch(cacheKey, body, row.expires_at)
-          return json(JSON.parse(body), { headers: { 'x-catalog-cache': 'hit' } })
+          return json(JSON.parse(body), { headers: headers({ 'x-catalog-cache': 'hit' }) })
         }
       } catch {
         /* 表还没建、缓存体损坏或 D1 临时失败：不拦搜索 */
@@ -251,7 +256,7 @@ async function cachedCmsSearch(
       /* 写缓存失败不影响这次返回 */
     }
   }
-  return json(data, { headers: { 'x-catalog-cache': 'miss' } })
+  return json(data, { headers: headers({ 'x-catalog-cache': 'miss' }) })
 }
 
 /**
@@ -389,6 +394,7 @@ async function posterProxy(ctx: Ctx, url: URL): Promise<Response> {
     if (hit) {
       const cached = new Response(hit.body, hit)
       cached.headers.set('x-poster-cache', 'hit')
+      cached.headers.set('cache-control', `public, max-age=${POSTER_TTL}, s-maxage=${POSTER_TTL}, stale-while-revalidate=86400`)
       return cached
     }
   }
@@ -422,7 +428,7 @@ async function posterProxy(ctx: Ctx, url: URL): Promise<Response> {
     status: 200,
     headers: {
       'content-type': type,
-      'cache-control': `public, max-age=${POSTER_TTL}`,
+      'cache-control': `public, max-age=${POSTER_TTL}, s-maxage=${POSTER_TTL}, stale-while-revalidate=86400`,
       'x-poster-cache': 'miss',
     },
   })
@@ -601,7 +607,14 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
       cacheUrl.searchParams.set('v', '14')
       cacheUrl.searchParams.set('day', dayKey)
       const fresh = url.searchParams.get('fresh') === '1'
-      return await cachedCmsSearch(ctx, cacheUrl, () => browseCmsHome(ctx.env), fresh, Math.max(60_000, nextShanghaiMidnight - nowMs))
+      return await cachedCmsSearch(
+        ctx,
+        cacheUrl,
+        () => browseCmsHome(ctx.env),
+        fresh,
+        Math.max(60_000, nextShanghaiMidnight - nowMs),
+        'public, max-age=60, s-maxage=300, stale-while-revalidate=600',
+      )
     }
 
     // 首页候选片的 TMDB / 豆瓣身份核对：独立路由把外网 fetch 控制在 38 次以内，

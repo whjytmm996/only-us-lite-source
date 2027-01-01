@@ -3839,6 +3839,23 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     void openDetail({ ...cmsBrowseToCatalog(film), ...(isAdult ? { isAdult: true } : {}) }, trigger)
   }
 
+  // 1.9.27：静态首包卡片（index.html 内联 #fp-home）先记录待打开 key，React 接管后消费并自动进详情。
+  useEffect(() => {
+    const win = window as typeof window & { __ouPendingFilmKey?: string }
+    const consumePendingFilm = () => {
+      const key = win.__ouPendingFilmKey
+      if (!key) return
+      const film = homeCmsFilms.find(item => item.key === key)
+      if (!film) return
+      delete win.__ouPendingFilmKey
+      openCmsFilm(film)
+    }
+    consumePendingFilm()
+    window.addEventListener('ou:open-film', consumePendingFilm)
+    return () => window.removeEventListener('ou:open-film', consumePendingFilm)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [homeCmsFilms])
+
   const finalizeCloseDetail = () => {
     cancelDetailClose()
     detailAbortRef.current?.abort()
