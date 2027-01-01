@@ -241,27 +241,30 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       return trust.state !== 'circuit_open' && trust.state !== 'failing'
     })
     const byOrder = (a: CmsLine, b: CmsLine) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)
+    // 已抽检干净的线路优先于未抽检线；只有一条干净线时默认推荐必须稳定落在它身上。
+    const cleanBase = base.filter(item => lineCleanlinessOf(item.id, item.sourceName, targetFilm.name) === 'clean')
+    const pool = cleanBase.length > 0 ? cleanBase : base
     // 1) 本片真实 5 秒成功（72h 内、成功晚于失败）——预检失败也以真实播放为准
-    const verified = base
+    const verified = pool
       .filter(item => hasVerifiedFilmLine(targetFilm.key, item.id))
       .sort((a, b) => filmLineTrustOf(targetFilm.key, a.id).ms - filmLineTrustOf(targetFilm.key, b.id).ms || byOrder(a, b))
     if (verified[0]) return verified[0]
     // 2) 冷启动主动拨测已出首帧，但预检明确失败的不算（避免 CORS/源站拒的线被推荐）
-    const firstFrame = base
+    const firstFrame = pool
       .filter(item => hasFreshFirstFrameProbe(targetFilm.key, item.id) && speedMap[item.id]?.ok !== false && filmLineTrustOf(targetFilm.key, item.id).state !== 'half_open')
       .sort((a, b) => {
         const ta = filmLineTrustOf(targetFilm.key, a.id)
         const tb = filmLineTrustOf(targetFilm.key, b.id)
-        return tb.firstFrameAt - ta.firstFrameAt || ta.ms - tb.ms || byOrder(a, b)
+        return ta.ms - tb.ms || tb.firstFrameAt - ta.firstFrameAt || byOrder(a, b)
       })
     if (firstFrame[0]) return firstFrame[0]
     // 3) 本轮预检成功里最快（不采信失败/半开）
-    const fast = base
+    const fast = pool
       .filter(item => speedMap[item.id]?.ok && filmLineTrustOf(targetFilm.key, item.id).state !== 'half_open')
       .sort((a, b) => (speedMap[a.id]?.ms ?? Number.MAX_SAFE_INTEGER) - (speedMap[b.id]?.ms ?? Number.MAX_SAFE_INTEGER) || byOrder(a, b))
     if (fast[0]) return fast[0]
     // 4) 待验证的干净线：预检明确失败、半开、坏线一律不推；没有则不给推荐（播放前主动拨测首帧）
-    const pending = base
+    const pending = pool
       .filter(item => speedMap[item.id]?.ok !== false && filmLineTrustOf(targetFilm.key, item.id).state !== 'half_open')
       .sort((a, b) => {
         const ca = lineCleanlinessOf(a.id, a.sourceName, targetFilm.name) === 'clean' ? 0 : 1
@@ -609,23 +612,30 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
     const targets = pickProbeTargets(film, speedsRef.current, undefined, 3)
     if (targets.length === 0) return () => controller.abort()
     void (async () => {
-      for (const target of targets) {
-        if (cancelled || controller.signal.aborted) break
-        if (!claimFilmLineProbe(film.key, target.id)) continue
+      // 冷启动拨测与开播抢跑同口径：候选最多 3 条并行，拿到第一个真实首帧就停掉其余探测并立刻更新默认线，
+      // 不能让第一条慢源拖到 7 秒，界面还挂着未验证的默认线让用户盲点。
+      await new Promise(resolve => window.setTimeout(resolve, 20))
+      const tasks = targets.map(async target => {
+        if (cancelled || controller.signal.aborted) return null
+        if (!claimFilmLineProbe(film.key, target.id)) return null
         let keepClaim = false
         try {
           const result = await probeCmsFirstFrame(film.key, target.id, target.episodes[0], controller.signal, 7000)
-          if (cancelled || controller.signal.aborted) break
-          if (result.ok) {
-            recordFilmLineFirstFrame(film.key, target.id, result.ms)
-            keepClaim = true
-            break
-          }
-          // 被开播主动掐断的探测不再继续跑后面的线路，避免和首帧抢带宽。
-          if (!result.ok && result.reason === '已取消') break
+          if (cancelled || controller.signal.aborted) return null
+          if (!result.ok) return null
+          recordFilmLineFirstFrame(film.key, target.id, result.ms)
+          keepClaim = true
+          return target
         } finally {
           if (!keepClaim) releaseFilmLineProbe(film.key, target.id)
         }
+      })
+      try {
+        await Promise.any(tasks.map(task => task.then(item => (item ? item : Promise.reject(new Error('probe failed'))))))
+      } catch {
+        // 全部失败：保持待验证，不把任何线路写成可播。
+      } finally {
+        if (!cancelled) controller.abort()
       }
     })()
     return () => {
@@ -699,11 +709,29 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
     }
   }
 
-  const probeFirstPlayable = async (targetFilm: CmsFilm): Promise<CmsLine | null> => {
-    const targets = pickProbeTargets(targetFilm, speedsRef.current, undefined, 3)
-    if (targets.length === 0) return null
+  const probeFirstPlayable = async (targetFilm: CmsFilm, preferred?: CmsLine): Promise<CmsLine | null> => {
     // 等后台探测的 abort 真正清掉 inflight 占位，避免新探测被「已有探测进行中」挡回。
     await new Promise(resolve => window.setTimeout(resolve, 30))
+    // 已抽检干净的当前默认线优先：先单独给它一次首帧机会，成功就不换成未抽检线（不把用户推回水印确认）。
+    if (preferred && lineCleanlinessOf(preferred.id, preferred.sourceName, targetFilm.name) === 'clean') {
+      if (claimFilmLineProbe(targetFilm.key, preferred.id)) {
+        let keep = false
+        try {
+          const result = await probeCmsFirstFrame(targetFilm.key, preferred.id, preferred.episodes[0], undefined, 6500)
+          if (result.ok) {
+            recordFilmLineFirstFrame(targetFilm.key, preferred.id, result.ms)
+            keep = true
+            return preferred
+          }
+        } catch {
+          // 干净线没拿到首帧，继续走下面的并行候选兜底。
+        } finally {
+          if (!keep) releaseFilmLineProbe(targetFilm.key, preferred.id)
+        }
+      }
+    }
+    const targets = pickProbeTargets(targetFilm, speedsRef.current, undefined, 3)
+    if (targets.length === 0) return null
     const controller = new AbortController()
     const tasks = targets.map(async item => {
       if (!claimFilmLineProbe(targetFilm.key, item.id)) return null
@@ -763,7 +791,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
         if (freshBest) activeLine = freshBest
         if (!directEvidence) {
           // 冷启动不靠用户踩雷：开播前主动拨测候选线路（最多 3 条并行），拿到首帧才放行默认线。
-          const probed = await probeFirstPlayable(film)
+          const probed = await probeFirstPlayable(film, activeLine)
           if (!probed) {
             setError('候选线路拨测都没拿到首帧，未进入播放；请稍后重试或换一部片')
             return
