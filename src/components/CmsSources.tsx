@@ -249,8 +249,11 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       .filter(item => hasVerifiedFilmLine(targetFilm.key, item.id))
       .sort((a, b) => filmLineTrustOf(targetFilm.key, a.id).ms - filmLineTrustOf(targetFilm.key, b.id).ms || byOrder(a, b))
     if (verified[0]) return verified[0]
+    // 已抽检干净的线路固定按原始顺序稳定推荐：1.9.22 并行拨测谁先回包/测速毫秒不同都会改默认线（同一片刷新跳线），
+    // 与「详情推荐线路固定按原始顺序、测速只更新标签」冲突；只有没有干净线的新片才用「拨测首帧 > 测速最快」现场排序。
+    const allowLiveOrder = cleanBase.length === 0
     // 2) 冷启动主动拨测已出首帧，但预检明确失败的不算（避免 CORS/源站拒的线被推荐）
-    const firstFrame = pool
+    const firstFrame = (allowLiveOrder ? pool : [])
       .filter(item => hasFreshFirstFrameProbe(targetFilm.key, item.id) && speedMap[item.id]?.ok !== false && filmLineTrustOf(targetFilm.key, item.id).state !== 'half_open')
       .sort((a, b) => {
         const ta = filmLineTrustOf(targetFilm.key, a.id)
@@ -259,7 +262,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       })
     if (firstFrame[0]) return firstFrame[0]
     // 3) 本轮预检成功里最快（不采信失败/半开）
-    const fast = pool
+    const fast = (allowLiveOrder ? pool : [])
       .filter(item => speedMap[item.id]?.ok && filmLineTrustOf(targetFilm.key, item.id).state !== 'half_open')
       .sort((a, b) => (speedMap[a.id]?.ms ?? Number.MAX_SAFE_INTEGER) - (speedMap[b.id]?.ms ?? Number.MAX_SAFE_INTEGER) || byOrder(a, b))
     if (fast[0]) return fast[0]
@@ -1080,11 +1083,13 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                       {isDirtyLine(preferredLine) ? '暂无干净推荐线' : '推荐线路'} · {sourceGroupName(preferredLine)} · {lineTrustLabel(preferredLine.id, preferredLine.sourceName, film?.name)}
                       （{filmVerifiedLines[0]?.id === preferredLine.id
                         ? '本片近期真实 5 秒播放成功'
-                        : filmFirstFrameLines[0]?.id === preferredLine.id
-                          ? '冷启动主动拨测已出首帧'
-                          : measuredFastest[0]?.id === preferredLine.id
-                            ? '本轮测速成功中最快'
-                            : '待验证，开播前先拨测首帧'}；列表顺序固定，测速只更新标签）
+                        : lineCleanlinessOf(preferredLine.id, preferredLine.sourceName, film?.name) === 'clean'
+                          ? '按原始顺序优先'
+                          : filmFirstFrameLines[0]?.id === preferredLine.id
+                            ? '冷启动主动拨测已出首帧'
+                            : measuredFastest[0]?.id === preferredLine.id
+                              ? '本轮测速成功中最快'
+                              : '待验证，开播前先拨测首帧'}；列表顺序固定，测速只更新标签）
                     </span>
                   ) : null}
                   {(watermarkNotice || feedbackNotice) && (
