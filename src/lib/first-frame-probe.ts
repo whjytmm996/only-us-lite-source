@@ -80,6 +80,13 @@ export async function probeCmsFirstFrame(
       }, timeoutMs)
       void (async () => {
         try {
+          if (controller.signal.aborted) return onAbort()
+          // 直链 mp4/webm 不走 HLS，直接挂原生 video 等首帧；硬塞给 hls.js 会把可播直链误判成失败。
+          if (!/\.m3u8(?:\?|$)/i.test(url) && !url.includes('/api/hls?')) {
+            el.src = url
+            void el.play().catch(() => undefined)
+            return
+          }
           const HlsModule = await import('hls.js/light')
           const HlsClass = HlsModule.default
           if (controller.signal.aborted) return onAbort()

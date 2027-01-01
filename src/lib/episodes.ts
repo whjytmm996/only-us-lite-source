@@ -11,6 +11,8 @@ export type EpisodeRow = {
   unit: EpisodeUnit
   /** 集号紧邻的分 P 标记（上/中/下/终/前篇/后篇/partN）；无分 P 为 null。 */
   part: string | null
+  /** 日期型期数归一化后的 YYYYMMDD；普通编号集为 null。 */
+  dateKey: string | null
 }
 
 export type LineEpisodeMeta = {
@@ -76,6 +78,51 @@ function partRank(part: string | null): number {
 }
 
 /** 从真实集名解析集号：支持「第1集 / 第01集 / 第3期 / EP12 / 12」；解析失败返回 null，由调用方按位置兜底。 */
+/** 日期型集名解析：第230507期 / 20230507 / 第20230507期 / 2023-05-07，统一成 YYYYMMDD。 */
+export function parseEpisodeDate(rawName: string): { dateKey: string; unit: EpisodeUnit } | null {
+  const name = String(rawName ?? '').trim()
+  if (!name) return null
+  const candidates: Array<{ y: number; m: number; d: number }> = []
+  const push = (y: string | number, m: string | number, d: string | number) => {
+    const year = Number(y)
+    const month = Number(m)
+    const day = Number(d)
+    if (year < 1950 || year > 2099) return
+    const dt = new Date(Date.UTC(year, month - 1, day))
+    if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) return
+    candidates.push({ y: year, m: month, d: day })
+  }
+  const eight = /(?:^|[^\d])((?:19|20)\d{2})[-./]?(\d{2})[-./]?(\d{2})(?:[^\d]|$)/.exec(name)
+  if (eight) push(eight[1], eight[2], eight[3])
+  const six = /第\s*(\d{2})(\d{2})(\d{2})\s*期/.exec(name)
+  if (six) push(2000 + Number(six[1]), six[2], six[3])
+  const first = candidates[0]
+  if (!first) return null
+  return {
+    dateKey: `${first.y}${String(first.m).padStart(2, '0')}${String(first.d).padStart(2, '0')}`,
+    unit: /期/.test(name) ? '期' : '集',
+  }
+}
+
+function normalizeEpisodeName(rawName: string): string {
+  return String(rawName ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+/**
+ * 跨线路对齐 / 可播集数并集使用的规范集名键：
+ * - 日期型统一到 date:YYYYMMDD（第230507期 与 20230507 视为同一期）
+ * - 编号型统一到 num:N（忽略前导 0 与 第/集/期 文案）
+ * - 其余按去除空白后的名称；单集电影在 seriesPlayableEpisodeCount 内再按 feature 归一。
+ */
+export function episodeCanonicalKey(rawName: string): string {
+  const name = String(rawName ?? '').trim()
+  const date = parseEpisodeDate(name)
+  if (date) return `date:${date.dateKey}`
+  const parsed = parseEpisodeNumber(name)
+  if (parsed) return `num:${parsed.number}`
+  return `name:${normalizeEpisodeName(name)}`
+}
+
 export function parseEpisodeNumber(rawName: string): { number: number; unit: EpisodeUnit; part: string | null } | null {
   const name = String(rawName ?? '').trim()
   if (!name) return null
@@ -87,7 +134,7 @@ export function parseEpisodeNumber(rawName: string): { number: number; unit: Epi
     rest = name.slice(numbered.index + numbered[0].length)
   } else {
     const english = /(?:^|[^A-Za-z])(?:EP?|Episode)\s*0*(\d+)\b/i.exec(name)
-    const tail = /^0*(\d+)\s*([集期话回])?$/u.exec(name)
+    const tail = /^第?\s*0*(\d+)\s*([集期话回])?$/u.exec(name)
     const match = english ?? tail
     if (match) {
       number = Number(match[1])
@@ -95,6 +142,8 @@ export function parseEpisodeNumber(rawName: string): { number: number; unit: Epi
       rest = name.slice(match.index + match[0].length)
     }
   }
+  // 「第1-20集」这类合集范围不是单集，交给调用方按名称处理。
+  if (/^\s*[-~～至到]\s*\d/.test(rest)) return null
   if (!Number.isInteger(number) || number < 1 || number > MAX_REASONABLE_EPISODE) return null
   return { number, unit, part: parsePartAfter(rest) }
 }
@@ -107,47 +156,61 @@ export function buildLineEpisodeMeta(line: { episodes?: CmsEpisodeRef[] } | unde
   const episodes = line?.episodes ?? []
   const rows: EpisodeRow[] = episodes.map((episode, index) => {
     const derived = DERIVED_EPISODE_RE.test(episode.name ?? '')
-    const parsed = derived ? null : parseEpisodeNumber(episode.name ?? '')
+    const date = derived ? null : parseEpisodeDate(episode.name ?? '')
+    const parsed = derived || date ? null : parseEpisodeNumber(episode.name ?? '')
     return {
       index,
       episode,
       derived,
       explicit: Boolean(parsed),
       number: parsed?.number ?? index + 1,
-      unit: parsed?.unit ?? '集',
+      unit: parsed?.unit ?? date?.unit ?? '集',
       part: parsed?.part ?? null,
+      dateKey: date?.dateKey ?? null,
     }
   })
-  // 去重键是「期号 + 紧邻分 P」：同一期的上/下是独立 URL 的分段，必须都保留；
-  // 只有同号且同分 P（或同号无分 P）的重复镜像才只留第一条。
+  // 去重键是「期号/日期 + 紧邻分 P」：同一期的上/下是独立 URL 的分段，必须都保留；
+  // 只有同号同日期、同分 P 的重复镜像才只留第一条。
   const seenKeys = new Set<string>()
   const mainRows = rows
     .filter(row => {
       if (row.derived) return false
+      if (row.dateKey) {
+        const key = `date:${row.dateKey}`
+        if (seenKeys.has(key)) return false
+        seenKeys.add(key)
+        return true
+      }
       if (!row.explicit) return true
-      const key = `${row.number}#${row.part ?? ''}`
+      const key = `num:${row.number}#${row.part ?? ''}`
       if (seenKeys.has(key)) return false
       seenKeys.add(key)
       return true
     })
-    .sort((a, b) => a.number - b.number || partRank(a.part) - partRank(b.part) || a.index - b.index)
+    .sort((a, b) => {
+      if (a.dateKey && b.dateKey) return a.dateKey.localeCompare(b.dateKey) || a.index - b.index
+      if (a.dateKey) return 1
+      if (b.dateKey) return -1
+      return a.number - b.number || partRank(a.part) - partRank(b.part) || a.index - b.index
+    })
   const extraRows = rows.filter(row => row.derived).sort((a, b) => a.index - b.index)
   const explicitRows = mainRows.filter(row => row.explicit)
-  // 期数按集号去重（同一期的上/下只算一期）；无明确集号的条目仍逐条计入，与后端口径一致。
-  const periodNumbers = new Set<number>()
+  // 期数按集号/日期去重（同一期的上/下只算一期）；无明确集号的条目仍逐条计入，与后端口径一致。
+  const periodKeys = new Set<string>()
   let unnumbered = 0
   for (const row of mainRows) {
-    if (row.explicit) periodNumbers.add(row.number)
+    if (row.dateKey) periodKeys.add(`date:${row.dateKey}`)
+    else if (row.explicit) periodKeys.add(`num:${row.number}`)
     else unnumbered += 1
   }
   const maxNumber = explicitRows.length > 0
     ? Math.max(...explicitRows.map(row => row.number))
     : mainRows.length
-  const allExplicit = mainRows.length > 0 && explicitRows.length === mainRows.length
+  const allExplicit = mainRows.length > 0 && explicitRows.length === mainRows.length && !mainRows.some(row => row.dateKey)
   return {
     mainRows,
     extraRows,
-    mainCount: periodNumbers.size + unnumbered,
+    mainCount: periodKeys.size + unnumbered,
     segmentCount: mainRows.length,
     maxNumber,
     allExplicit,
@@ -164,21 +227,30 @@ export function seriesEpisodeTotal(lines: Array<{ episodes?: CmsEpisodeRef[] }>)
 
 /** 全剧实际可播正片集数：按真实集号跨线路取并集，只算有播放地址的正片；不再拿元数据声称的集数凑数。 */
 export function seriesPlayableEpisodeCount(lines: Array<{ episodes?: CmsEpisodeRef[] }>): number {
-  const explicitNumbers = new Set<number>()
-  const unnumberedKeys = new Set<string>()
-  let hasAnyPlayable = false
+  const keys = new Set<string>()
   for (const line of lines) {
     const meta = buildLineEpisodeMeta(line)
-    for (const row of meta.mainRows) {
-      if (!row.episode?.url) continue
-      hasAnyPlayable = true
-      if (row.explicit) explicitNumbers.add(row.number)
-      else unnumberedKeys.add(row.episode.name.trim() || `#${row.index}`)
+    const playableRows = meta.mainRows.filter(row => Boolean(row.episode?.url))
+    // 正片只有一条且没有编号/日期（如「正片」「HD中字」「高清」）：同一部电影的不同叫法按一个 feature 计。
+    const featureLine = playableRows.length === 1 && !playableRows[0].explicit && !playableRows[0].dateKey
+    for (const row of playableRows) {
+      if (featureLine) {
+        keys.add('feature')
+        continue
+      }
+      const date = row.dateKey ?? parseEpisodeDate(row.episode.name ?? '')?.dateKey
+      if (date) {
+        keys.add(`date:${date}`)
+        continue
+      }
+      if (row.explicit) {
+        keys.add(`num:${row.number}`)
+        continue
+      }
+      keys.add(`name:${normalizeEpisodeName(row.episode.name ?? '') || `#${row.index}`}`)
     }
   }
-  if (explicitNumbers.size === 0) return hasAnyPlayable ? Math.max(1, unnumberedKeys.size) : 0
-  // 有明确集号时，正片集数 = 实际存在 URL 的不同集号；无集号附加段按名称去重后计入。
-  return explicitNumbers.size + unnumberedKeys.size
+  return keys.size
 }
 
 /** 缺集对照全剧最大集号计算；只有整条线所有正片都有明确集号时才计算。 */

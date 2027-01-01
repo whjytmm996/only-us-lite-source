@@ -136,6 +136,37 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
   await h.ctx.close()
 }
 
+// ---------- A2. 默认线不推荐预检失败/历史失败线（即使有首帧探测或旧成功） ----------
+{
+  const film = makeFilm('pickfilm', '默认线选择测试片', [
+    { id: 'line-speedfail', sourceName: '预检失败线', url: 'https://bad.example.com/pick.m3u8' },
+    { id: 'line-oldfail', sourceName: '历史失败线', url: 'https://bad2.example.com/pick.m3u8' },
+    { id: 'line-ok', sourceName: '可播线', url: 'https://media.example.com/trust/ok.m3u8' },
+  ])
+  const detail = { id: 'tmdb-tv-990101', provider: 'tmdb', tmdbId: 990101, mediaType: 'tv', title: film.name, year: 2025, poster, overview: '测试', genres: ['剧情'], voteAverage: 8.4 }
+  const nowPick = Date.now()
+  const seed = {
+    // 预检失败但冷启动首帧探测成功过：不得因此被推荐
+    'pickfilm::line-speedfail': { attempts: [], firstFrameAt: nowPick - 5000, firstFrameMs: 400, consecutiveFailures: 0 },
+    // 曾经可播但最近真实失败更晚：不得推荐
+    'pickfilm::line-oldfail': { attempts: [{ at: nowPick - 60000, ok: true, ms: 500 }, { at: nowPick - 1000, ok: false, reason: '网络失败' }], verifiedAt: nowPick - 60000, firstFrameAt: nowPick - 60000, lastFailureAt: nowPick - 1000, lastFailureReason: '网络失败', consecutiveFailures: 1 },
+  }
+  const h = await setupPage(browser, { film, detail, seedTrust: seed })
+  await h.page.goto(`${BASE}/m/tmdb-tv-990101`, { waitUntil: 'domcontentloaded', timeout: 30000 })
+  await h.page.waitForSelector('.cms-line-chip', { timeout: 15000 })
+  await sleep(3200)
+  const pick = await h.page.evaluate(() => ({
+    active: document.querySelector('.cms-line-chip.is-active')?.getAttribute('data-line-id') || '',
+    rec: document.querySelector('.cms-line-recommend')?.textContent?.replace(/\s+/g, ' ').trim() || '',
+    chips: Array.from(document.querySelectorAll('.cms-line-chip')).map(el => ({ id: el.getAttribute('data-line-id'), text: (el.textContent || '').replace(/\s+/g, ' ').trim() })),
+  }))
+  check('预检失败线即使首帧拨测成功也不被推荐', pick.active === 'line-ok' && /可播线/.test(pick.rec) && !/预检失败线/.test(pick.rec), JSON.stringify(pick))
+  check('历史失败未恢复线不进默认位', pick.active !== 'line-oldfail' && !/历史失败线/.test(pick.rec), JSON.stringify(pick))
+  check('预检失败/历史失败线标签不显示可播', pick.chips.filter(c => c.id !== 'line-ok').every(c => !/快|可播/.test(c.text)), JSON.stringify(pick.chips))
+  check('无JS报错', h.errors.length === 0, h.errors.join('|'))
+  await h.ctx.close()
+}
+
 // ---------- B. 真实播放 5 秒确认 + 冷启动首帧拨测 + 上报 filmKey/confirmed ----------
 {
   const film = makeFilm('trustfilm', '真实播放测试片', [
@@ -231,6 +262,8 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
   const h = await setupPage(browser, { film, detail, cleanLines: film.lines.map(l=>l.id) })
   await h.page.goto(`${BASE}/m/tmdb-tv-990101`, { waitUntil: 'domcontentloaded', timeout: 30000 })
   await h.page.waitForSelector('.cms-line-chip', { timeout: 15000 })
+  // 冷启动默认线全失败会先被主动拨测拦住，不进房；这里手动选线验证房间内换源状态机最多 3 条。
+  await h.page.locator('.cms-line-chip[data-line-id="line-1"]').click()
   const failClickReqStart = h.requests.length
   await h.page.locator('.cms-play-go.is-solo').first().click({ force: true, timeout: 5000 })
   await h.page.waitForSelector('.room-page', { timeout: 10000 })
@@ -246,6 +279,25 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
   check('起播最多尝试3条线路（不碰第4条）', hosts.length <= 3 && !hosts.includes('bad4.example.com'), JSON.stringify({ hosts, badAttempts: badAttempts.length }))
   check('失败遥测带 filmKey 且 confirmed=false', badAttempts.length >= 1 && badAttempts.every(r => r.filmKey === 'failfilm' && !r.confirmed), JSON.stringify(badAttempts.slice(0, 3)))
   await h.ctx.close()
+
+  // 冷启动默认线：拨测全失败时停在详情页并明确报错，不进房、不保存失败片。
+  const h2 = await setupPage(browser, { film, detail, cleanLines: film.lines.map(l=>l.id) })
+  const savesBefore = []
+  await h2.page.goto(`${BASE}/m/tmdb-tv-990101`, { waitUntil: 'domcontentloaded', timeout: 30000 })
+  await h2.page.waitForSelector('.cms-line-chip', { timeout: 15000 })
+  await h2.page.locator('.cms-play-go.is-solo').first().click({ force: true, timeout: 5000 })
+  let coldErr = ''
+  for (let i = 0; i < 80; i++) {
+    coldErr = await h2.page.evaluate(() => {
+      const el = document.querySelector('.cms-auto .form-error')?.textContent || ''
+      return el || (document.body.innerText.includes('候选线路拨测都没拿到首帧') ? document.body.innerText.match(/[^\n]*拨测都没拿到首帧[^\n]*/)?.[0] || '' : '')
+    })
+    if (/拨测都没拿到首帧/.test(coldErr)) break
+    await sleep(200)
+  }
+  const entered = await h2.page.locator('.room-page').count()
+  check('冷启动默认线拨测全失败：明确提示且不进房', /拨测都没拿到首帧/.test(coldErr) && entered === 0, JSON.stringify({ coldErr, entered, savesBefore }))
+  await h2.ctx.close()
 }
 
 // ---------- E. 数据同源：主源评分/实际可播集数 ----------
@@ -285,6 +337,42 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
   await h.ctx.close()
 }
 
+
+// ---------- E2. 数据同源：日期型跨线路并集 + 单集电影不因“正片/HD中字”算 2 集 ----------
+{
+  const mkDate = d => `${d.getUTCFullYear()}${String(d.getUTCMonth()+1).padStart(2,'0')}${String(d.getUTCDate()).padStart(2,'0')}`
+  const dates = Array.from({ length: 183 }, (_, i) => new Date(Date.UTC(2023, 4, 7 + i * 7)))
+  const epsA = dates.slice(0, 180).map((d, i) => ({ name: `第${mkDate(d).slice(2)}期`, url: `https://media.example.com/dates/a${i}.m3u8`, direct: true }))
+  const epsB = dates.map((d, i) => ({ name: mkDate(d), url: `https://media.example.com/dates/b${i}.m3u8`, direct: true }))
+  const film = makeFilm('datefilm', '日期集数同源片', [
+    { id: 'line-date-a', sourceName: '日期A线', episodes: epsA },
+    { id: 'line-date-b', sourceName: '日期B线', episodes: epsB },
+  ])
+  film.episodeCount = 999
+  const detail = { id: 'tmdb-tv-990101', provider: 'tmdb', tmdbId: 990101, mediaType: 'tv', title: film.name, year: 2025, poster, overview: '测试', genres: ['综艺'], voteAverage: 8.4 }
+  const h = await setupPage(browser, { film, detail, cleanLines: ['line-date-a', 'line-date-b'] })
+  await h.page.goto(`${BASE}/m/tmdb-tv-990101`, { waitUntil: 'domcontentloaded', timeout: 30000 })
+  await h.page.waitForSelector('.cms-line-chip', { timeout: 15000 })
+  await sleep(1200)
+  const body = await h.page.evaluate(() => ({ text: document.body.innerText, chipA: document.querySelector('.cms-line-chip[data-line-id="line-date-a"]')?.textContent?.replace(/\s+/g, ' ').trim() || '', chipB: document.querySelector('.cms-line-chip[data-line-id="line-date-b"]')?.textContent?.replace(/\s+/g, ' ').trim() || '' }))
+  check('日期型集名跨线路归一并集 183 集（不吃 999 声称值）', /183 集/.test(body.text) && !/999 集/.test(body.text) && /180\/183 集/.test(body.chipA) && /183 集/.test(body.chipB), JSON.stringify(body))
+  await h.ctx.close()
+
+  const movie = makeFilm('moviefilm', '单集电影同源片', [
+    { id: 'line-movie-a', sourceName: '正片线', episodes: [{ name: '正片', url: 'https://media.example.com/movie/a.m3u8', direct: true }] },
+    { id: 'line-movie-b', sourceName: 'HD中字线', episodes: [{ name: 'HD中字', url: 'https://media.example.com/movie/b.m3u8', direct: true }] },
+  ])
+  movie.type = '爱情片'
+  movie.episodeCount = 2
+  const movieDetail = { id: 'tmdb-tv-990101', provider: 'tmdb', tmdbId: 990101, mediaType: 'movie', title: movie.name, year: 2017, poster, overview: '测试', genres: ['爱情'], voteAverage: 8.4 }
+  const hm = await setupPage(browser, { film: movie, detail: movieDetail, cleanLines: ['line-movie-a', 'line-movie-b'] })
+  await hm.page.goto(`${BASE}/m/tmdb-tv-990101`, { waitUntil: 'domcontentloaded', timeout: 30000 })
+  await hm.page.waitForSelector('.cms-line-chip', { timeout: 15000 })
+  await sleep(800)
+  const mbody = await hm.page.evaluate(() => document.body.innerText.replace(/\s+/g, ' '))
+  check('单集电影“正片/HD中字”归一为 1 集，不显示全 2 集可播', !/全 2 集可播/.test(mbody) && !/2 集/.test(mbody), mbody.slice(0, 300))
+  await hm.ctx.close()
+}
 
 // ---------- F. 解码错误自动换源 ----------
 {
@@ -339,12 +427,14 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
   await h.page.waitForSelector('.cms-line-chip', { timeout: 15000 })
   await sleep(1800)
   const chip = await h.page.evaluate(() => ({ text: (document.querySelector('.cms-line-chip')?.textContent||'').replace(/\s+/g,' ').trim(), trust: JSON.parse(localStorage.getItem('only-us-playback-trust-v1')||'{}')['recoverfilm::line-ok'] }))
-  check('冷却后半开探测成功解除熔断且不冒充可播', chip.trust?.firstFrameAt > 0 && chip.trust?.consecutiveFailures === 0 && chip.text.includes('待验证') && !chip.text.includes('已锁定'), JSON.stringify(chip))
+  check('冷却后探测成功降级待验证且不抹掉失败计数', chip.trust?.firstFrameAt > 0 && chip.trust?.consecutiveFailures >= 2 && chip.text.includes('待验证') && !chip.text.includes('已锁定'), JSON.stringify(chip))
   await h.page.locator('.cms-play-go.is-solo').first().click({ force: true, timeout: 5000 })
   await h.page.waitForSelector('.room-page', { timeout: 10000 })
   let confirmed = null
   for (let i = 0; i < 100; i++) { confirmed = h.reports.find(r => r.kind === 'startup' && r.ok === true && r.confirmed === true); if (confirmed) break; await sleep(150) }
   check('半开线路真实播放5秒后恢复可播', Boolean(confirmed && confirmed.lineId === 'line-ok'), JSON.stringify(confirmed))
+  const recovered = await h.page.evaluate(() => JSON.parse(localStorage.getItem('only-us-playback-trust-v1') || '{}')['recoverfilm::line-ok'])
+  check('真实5秒成功后失败计数清零恢复可播', recovered?.consecutiveFailures === 0 && Boolean(recovered?.verifiedAt), JSON.stringify(recovered))
   await h.ctx.close()
 }
 
@@ -354,7 +444,7 @@ console.log(`\nSUMMARY ${results.length - failed.length}/${results.length} passe
 const outIdx = process.argv.indexOf('--out')
 if (outIdx >= 0 && process.argv[outIdx + 1]) {
   writeFileSync(process.argv[outIdx + 1], JSON.stringify({
-    version: '1.9.20',
+    version: '1.9.21',
     generatedAt: new Date().toISOString(),
     base: BASE,
     passed: results.length - failed.length,
