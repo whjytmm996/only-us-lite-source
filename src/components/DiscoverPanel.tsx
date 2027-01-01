@@ -226,7 +226,8 @@ function heroReasonFor(item: CatalogFilm): string {
   const overview = fixCopyText((item.overview ?? '').trim()).replace(/\s+/g, ' ')
   if (overview) {
     const first = overview.split(/[。！？!?]/)[0]?.trim() || overview
-    return first.length > 52 ? `${first.slice(0, 52)}…` : first
+    // 390px 手机宽度下 14px 中文每行约 25 字，46 字 + 省略号保证两行内完整显示；避免省略号落进被裁掉的第三行。
+    return first.length > 46 ? `${first.slice(0, 46)}…` : first
   }
   const source = ratingSourceLabel(item)
   const rating = typeof item.voteAverage === 'number' && item.voteAverage > 0 ? item.voteAverage.toFixed(1) : ''
@@ -280,6 +281,13 @@ function RevealRail({ children, className = '' }: { children: ReactNode; classNa
     if (revealed) return
     const node = ref.current
     if (!node) return
+    // 首屏轨道不靠 IntersectionObserver 的 30% 比例门槛：手机首轨高于视口，永远到不了 30%，
+    // 结果卡片在滚动前一直是 opacity:0。挂载时已经在视口内（含异步数据占位时高度为 0）就直接揭示。
+    const rect = node.getBoundingClientRect()
+    if (rect.top < window.innerHeight * 0.92 && rect.bottom > 0) {
+      setRevealed(true)
+      return
+    }
     const observer = new IntersectionObserver(
       entries => {
         if (
@@ -486,18 +494,14 @@ function HeroCarousel({
   // 悬停/键盘聚焦只暂停动画，不重置进度；点过或滑过只重置当前 7 秒进度，之后继续自动轮播。
   // 指针点击按钮会留下 focus（手机上尤其明显），不能把它当成键盘聚焦，否则点一次就永久停表。
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
+  // 1.9.24：圆点指示器去掉后，自动轮播不再依赖圆点内的 CSS 动画，改用独立 7 秒计时器。
+  // elapsed/startedAt 用于悬停、键盘聚焦时暂停并保留剩余时间；手动切换后从 7 秒重新计。
+  const cycleRef = useRef({ elapsed: 0, startedAt: 0 })
+  const advanceRef = useRef<() => void>(() => {})
   useEffect(() => () => {
     if (swapTimerRef.current !== null) window.clearTimeout(swapTimerRef.current)
   }, [])
 
-  const current = items[index] ?? items[0]
-  if (!current) return null
-  const typeLabel = current.mediaType === 'tv' ? '剧集' : '电影'
-  // 1.9.19：Hero 只保留一张背景图，不再叠右侧竖版海报；首屏高度还给下面的片单卡片。
-  const rating =
-    typeof current.voteAverage === 'number' && current.voteAverage > 0 ? current.voteAverage.toFixed(1) : null
-  const ratingSource = ratingSourceLabel(current)
-  const meta = [current.year, current.region, current.genres?.slice(0, 2).join(' / ')].filter(Boolean).join(' · ')
   // 图题绑定同一个数据对象：先把目标片的横版 backdrop + 海报预加载完，再一起切标题、海报和背景；
   // 图片还没到位时保持旧标题和旧背景，不叠旧图层，也不出现「标题已换、图还是上一张」的错位。
   const commitJump = (target: number, announce = true) => {
@@ -506,6 +510,7 @@ function HeroCarousel({
       swapTimerRef.current = null
     }
     setPendingIndex(null)
+    cycleRef.current = { elapsed: 0, startedAt: 0 }
     setCursor({ index: target })
     if (announce) {
       const nextItem = items[target]
@@ -559,9 +564,41 @@ function HeroCarousel({
   const advance = () => {
     if (!autoplay) return
     // 自动轮播不打断读屏播报；用户主动切换才更新状态区。
-    // 不等待下一张图预加载：7 秒进度条走完就提交下一部，弱网也不会停在旧片。
+    // 不等待下一张图预加载：7 秒计时走完就提交下一部，弱网也不会停在旧片。
     commitJump((index + 1) % count, false)
   }
+  advanceRef.current = advance
+  useEffect(() => {
+    if (!autoplay || count < 2) {
+      cycleRef.current = { elapsed: 0, startedAt: 0 }
+      return
+    }
+    if (paused || pendingIndex !== null) {
+      if (cycleRef.current.startedAt) {
+        cycleRef.current.elapsed += performance.now() - cycleRef.current.startedAt
+        cycleRef.current.startedAt = 0
+      }
+      return
+    }
+    if (!cycleRef.current.startedAt) cycleRef.current.startedAt = performance.now()
+    const remaining = Math.max(
+      0,
+      7000 - cycleRef.current.elapsed - (performance.now() - cycleRef.current.startedAt),
+    )
+    const timer = window.setTimeout(() => {
+      cycleRef.current = { elapsed: 0, startedAt: 0 }
+      advanceRef.current()
+    }, remaining)
+    return () => window.clearTimeout(timer)
+  }, [autoplay, paused, pendingIndex, index, count])
+  const current = items[index] ?? items[0]
+  if (!current) return null
+  const typeLabel = current.mediaType === 'tv' ? '剧集' : '电影'
+  // 1.9.19：Hero 只保留一张背景图，不再叠右侧竖版海报；首屏高度还给下面的片单卡片。
+  const rating =
+    typeof current.voteAverage === 'number' && current.voteAverage > 0 ? current.voteAverage.toFixed(1) : null
+  const ratingSource = ratingSourceLabel(current)
+  const meta = [current.year, current.region, current.genres?.slice(0, 2).join(' / ')].filter(Boolean).join(' · ')
   const onTouchStart = (event: ReactTouchEvent<HTMLElement>) => {
     const touch = event.touches[0]
     if (touch) touchStartRef.current = { x: touch.clientX, y: touch.clientY }
@@ -682,35 +719,6 @@ function HeroCarousel({
             )}
           </div>
         </div>
-        {count > 1 && (
-          <div className="hero-dots">
-            {items.map((item, position) => {
-              const active = position === index
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="hero-dot-btn"
-                  aria-label={`第 ${position + 1} 部，共 ${count} 部：${item.title}`}
-                  aria-current={active ? 'true' : undefined}
-                  onClick={() => jump(position)}
-                >
-                  <span className={`hero-dot${active ? ' is-active' : ''}${active && autoplay ? ' is-progress' : ''}`} aria-hidden="true">
-                    {active && autoplay && (
-                      <span
-                        className="hero-dot-fill"
-                        aria-hidden="true"
-                        onAnimationEnd={event => {
-                          if (event.animationName === 'hero-dot-progress') advance()
-                        }}
-                      />
-                    )}
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-        )}
       </div>
       <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{slideStatus}</p>
     </section>

@@ -9369,6 +9369,22 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
    1.9.23 审美整改：P0 裁切 / P1 Hero 焦点与海报 / P2 去模板味
    ========================================================================== */
 
+/* 1.9.24：首屏收紧 16px（两个 4px 栅格：24+16 → 12+12），保证 1440×900 首行卡片与元信息完整露出。 */
+.discover-panel .home-rails {
+  margin-top: var(--s-4);
+  padding-top: var(--s-4);
+}
+/* 1.9.24：设置品牌条右侧版本号；头部不再重复 ONLY US 品牌字样。 */
+.settings-sheet .set-about-version {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* P0-1 Hero 简介：彻底去掉 1.9.14 遗留的黑条背景与内边距，自动行高、最多两行 */
 .discover-panel .hero .hero-overview {
   display: -webkit-box;
@@ -9382,6 +9398,7 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
   font-size: var(--text-sm);
   line-height: 1.5;
   overflow: hidden;
+  text-overflow: ellipsis;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   text-shadow: 0 1px 2px var(--scrim-a88), 0 0 14px var(--scrim-a56);

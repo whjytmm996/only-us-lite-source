@@ -462,13 +462,13 @@ try {
     const sp = design.spacing
     check(
       'spacing-rhythm',
-      '首页间距落到 4/8/12/16/24/32 网格（标题 8、按钮组 16/12、搜索 4、轨道 16、深灰瓷砖 48 内边距）',
+      '首页间距落到 4/8/12/16/24/32 网格（标题 8、按钮组 16/12、搜索 4、轨道 16、首轨上边距 12、深灰瓷砖 48 内边距）',
       sp.heroTitleMt === '8px' &&
         sp.heroActionsMt === '16px' &&
         sp.heroActionsGap === '12px' &&
         sp.formGap === '4px' &&
         sp.railTrackGap === '16px' &&
-        sp.homeRailsMt === '24px' &&
+        sp.homeRailsMt === '12px' &&
         sp.railBetweenMt === '0px' &&
         sp.railFirstPadBottom === '48px' &&
         sp.railBetweenPadTop === '48px',
@@ -507,26 +507,22 @@ try {
     }
     check(
       'hero-actions-fit',
-      '桌面「换一部」文字与箭头完整落在胶囊内，与主按钮同高，圆点不压按钮（2px 几何容差）',
+      '桌面「换一部」文字与箭头完整落在胶囊内、与主按钮同高，且 Hero 不再渲染圆点指示器',
       Boolean(
         hl &&
           hl.play &&
           hl.round &&
           hl.actions &&
-          hl.dotsContent &&
+          !hl.dots &&
           hl.roundScrollWidth <= hl.roundClientWidth + 2 &&
           hl.roundScrollHeight <= hl.roundClientHeight + 2 &&
           hl.round.width >= 90 &&
           Math.abs(hl.round.height - hl.play.height) <= 2 &&
           hl.round.left >= 0 &&
           hl.round.right <= hl.viewportWidth + 1 &&
-          !heroHit(hl.dotsContent, hl.play) &&
-          !heroHit(hl.dotsContent, hl.round) &&
-          Math.abs(hl.dotsContentCenter - hl.dotsCenter) <= 2 &&
-          hl.dotsMaxHeight <= 12 &&
-          hl.dotsMaxWidth <= 12
+          !heroHit(hl.play, hl.round)
       ),
-      JSON.stringify(hl),
+      JSON.stringify({ ...hl, dots: hl?.dots ?? null }),
     )
     check(
       'home-surfaces-flat',
@@ -613,26 +609,18 @@ try {
         firstDuration: rails.second?.firstDuration,
       }),
     )
-    const firstVisibleEnough = Boolean(rails.first && rails.first.visibleRatio >= 0.3)
+    const firstInFirstScreen = Boolean(rails.first && rails.first.rect && rails.first.rect.top < 1080 * 0.92 && rails.first.rect.bottom > 0)
     check(
       'first-rail-revealed',
-      firstVisibleEnough
-        ? '首屏「正在热播」轨道已露出 ≥30% 并揭示'
-        : '首屏「正在热播」未露出 30% 时保持待揭示（滚入后再揭示）',
-      firstVisibleEnough
-        ? Boolean(
-            rails.first?.revealClass &&
-              rails.first.revealed &&
-              rails.first.headOpacity === 1 &&
-              rails.first.firstOpacity === 1,
-          )
-        : Boolean(
-            rails.first?.revealClass &&
-              !rails.first.revealed &&
-              rails.first.headOpacity === 0 &&
-              rails.first.firstOpacity === 0,
-          ),
-      JSON.stringify({ ...rails.first, firstVisibleEnough }),
+      '首屏「正在热播」轨道在挂载时即揭示（不再依赖 IntersectionObserver 阈值后才显示）',
+      Boolean(
+        firstInFirstScreen &&
+          rails.first?.revealClass &&
+          rails.first.revealed &&
+          rails.first.headOpacity === 1 &&
+          rails.first.firstOpacity === 1,
+      ),
+      JSON.stringify({ ...rails.first, firstInFirstScreen }),
     )
     check(
       'rail-card-stagger',
@@ -817,6 +805,7 @@ try {
       }
       return {
         overflow: document.documentElement.scrollWidth - window.innerWidth,
+        dotCount: document.querySelectorAll('.hero-dots, .hero-dot').length,
         typeSizes: {
           heroTitle: typeOf('.hero-title'),
           heroPromise: typeOf('.hero-promise'),
@@ -869,50 +858,39 @@ try {
       mobile.heroSettled && mobile.actions.width > 0 && mobile.actions.height > 0,
       `heroSettled=${mobile.heroSettled}`,
     )
-    await page.locator('.home-rail').first().scrollIntoViewIfNeeded()
-    await sleep(900)
     const firstRailMobile = await page.evaluate(() => {
       const rail = document.querySelectorAll('.home-rail')[0]
-      return rail
-        ? {
-            revealed: rail.classList.contains('is-revealed'),
-            headOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-head')).opacity),
-            firstOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-track .catalog-card, .home-cms-grid .catalog-card')).opacity),
-          }
-        : null
+      if (!rail) return null
+      const box = rail.getBoundingClientRect()
+      return {
+        revealed: rail.classList.contains('is-revealed'),
+        headOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-head')).opacity),
+        firstOpacity: parseFloat(getComputedStyle(rail.querySelector('.rail-track .catalog-card, .home-cms-grid .catalog-card')).opacity),
+        top: Math.round(box.top),
+        bottom: Math.round(box.bottom),
+        viewportHeight: window.innerHeight,
+      }
     })
     check(
       'mobile-first-rail-revealed',
-      '手机滚到首条轨道后揭示为最终态',
-      Boolean(firstRailMobile?.revealed && firstRailMobile.headOpacity === 1 && firstRailMobile.firstOpacity === 1),
+      '手机 390×844 首屏直接揭示首条轨道，卡片与轨道标题非透明（无需先滚动）',
+      Boolean(
+        firstRailMobile?.revealed &&
+          firstRailMobile.headOpacity === 1 &&
+          firstRailMobile.firstOpacity === 1 &&
+          firstRailMobile.top < firstRailMobile.viewportHeight &&
+          firstRailMobile.bottom > 0,
+      ),
       JSON.stringify(firstRailMobile),
     )
     check(
-      'mobile-dots-clear',
-      '手机圆点进度不压「换一部」/标题/提示，且完整留在视口内',
-      Boolean(
-        mobile.dotsDisplay !== 'none' &&
-          mobile.dots &&
-          mobile.dots.width > 0 &&
-          mobile.dotsInViewport &&
-          !mobile.dotsOverRound &&
-          !mobile.dotsOverActions &&
-          !mobile.dotsOverTitle &&
-          !mobile.dotsOverKicker,
-      ),
-      JSON.stringify({
-        display: mobile.dotsDisplay,
-        inViewport: mobile.dotsInViewport,
-        overlap: {
-          round: mobile.dotsOverRound,
-          actions: mobile.dotsOverActions,
-          title: mobile.dotsOverTitle,
-          kicker: mobile.dotsOverKicker,
-        },
-        dots: mobile.dots,
-        round: mobile.round,
-      }),
+      'mobile-no-dots',
+      '手机 Hero 不再渲染圆点指示器（无 .hero-dots / .hero-dot）',
+      mobile.dotCount === 0,
+      `dotCount=${mobile.dotCount}`,
     )
+    await page.locator('.home-rail').first().scrollIntoViewIfNeeded()
+    await sleep(700)
     const allowedScaleMobile = [12, 14, 16, 20, 24, 30, 36, 60]
     const mobileHasRating = (await page.locator('.catalog-rating').count()) > 0
     const badMobileSizes = Object.entries(mobile.typeSizes).filter(([, v]) => v != null && v > 0 && !allowedScaleMobile.includes(v))
@@ -939,15 +917,13 @@ try {
           mobile.round.width >= 72 &&
           !mobile.roundOverflow &&
           mobile.controls.heroPlay === mobile.controls.heroRound &&
-          mobile.dotsCentered &&
-          mobile.dotsMaxHeight <= 12,
+          mobile.dotCount === 0,
       ),
       JSON.stringify({
         round: mobile.round,
         overflow: mobile.roundOverflow,
         controls: mobile.controls,
-        dotsCentered: mobile.dotsCentered,
-        dotsMaxHeight: mobile.dotsMaxHeight,
+        dotCount: mobile.dotCount,
       }),
     )
 
@@ -1211,12 +1187,10 @@ try {
   {
     const carouselState = page => page.evaluate(() => {
       const hero = document.querySelector('.hero')
-      const dots = [...document.querySelectorAll('.hero-dot')]
       return {
         title: (document.querySelector('.hero-title')?.textContent || '').trim(),
-        active: dots.findIndex(dot => dot.classList.contains('is-active')),
         paused: Boolean(hero?.classList.contains('is-paused')),
-        progress: Boolean(document.querySelector('.hero-dot.is-active.is-progress .hero-dot-fill')),
+        noDots: document.querySelectorAll('.hero-dots, .hero-dot').length === 0,
       }
     })
 
@@ -1236,18 +1210,17 @@ try {
     try {
       const { page, pageErrors } = await openHome(desktop)
       await sleep(1100)
-      const heroDot = page.locator('.hero-dot').nth(1)
-      await heroDot.scrollIntoViewIfNeeded()
-      await heroDot.click({ timeout: 8000 })
+      const before = await carouselState(page)
+      await page.locator('.hero-round').click({ timeout: 8000 })
       await page.mouse.move(20, 600)
-      const jumped = await waitForSwap(page, state => state.active === 1)
+      const jumped = await waitForSwap(page, state => state.title !== before.title && !state.paused)
       await sleep(8100)
       const resumed = await carouselState(page)
       check(
         'carousel-desktop-resume',
-        '桌面点圆点换片后移出 Hero，7 秒后继续自动切下一部',
-        jumped.active === 1 && !jumped.paused && resumed.active !== jumped.active && resumed.active >= 0,
-        JSON.stringify({ jumped, resumed }),
+        '桌面点「换一部」切换后移出 Hero，7 秒后继续自动切下一部（无圆点指示器）',
+        jumped.title !== before.title && !jumped.paused && resumed.title !== jumped.title && jumped.noDots,
+        JSON.stringify({ before, jumped, resumed }),
       )
       check('carousel-desktop-no-js-errors', '桌面轮播交互无页面 JS 报错', pageErrors.length === 0, pageErrors.slice(0, 2).join(' | ') || 'clean')
     } finally {
@@ -1265,14 +1238,14 @@ try {
       await sleep(1100)
       const beforeTap = await carouselState(page)
       await page.locator('.hero-round').tap()
-      const jumped = await waitForSwap(page, state => state.active !== beforeTap.active && !state.paused)
+      const jumped = await waitForSwap(page, state => state.title !== beforeTap.title && !state.paused)
       await sleep(8100)
       const resumed = await carouselState(page)
       check(
         'carousel-mobile-tap-resume',
-        '手机点「换一部」后不因残留焦点暂停，7 秒后继续自动切下一部',
-        jumped.active >= 0 && jumped.active !== 0 && !jumped.paused && resumed.active !== jumped.active && resumed.active >= 0,
-        JSON.stringify({ jumped, resumed }),
+        '手机点「换一部」后不因残留焦点暂停，7 秒后继续自动切下一部（无圆点指示器）',
+        jumped.title !== beforeTap.title && !jumped.paused && resumed.title !== jumped.title && jumped.noDots,
+        JSON.stringify({ beforeTap, jumped, resumed }),
       )
       check('carousel-mobile-no-js-errors', '手机轮播交互无页面 JS 报错', pageErrors.length === 0, pageErrors.slice(0, 2).join(' | ') || 'clean')
     } finally {
