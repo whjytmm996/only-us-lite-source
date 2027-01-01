@@ -266,19 +266,24 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     const recognized = Array.isArray(cached?.films) ? cached.films : []
     // 1.9.18：Hero 5 部与三轨全去重，高分轨不再包含 Hero 已占用的片目；
     // 期望列表 = 评分 ≥7.0 已核对片目减去 Hero 5 部，顺延补位后仍按分降序。
-    // 1.9.24：Hero 去掉圆点指示器后，不再从圆点读片名；按首页同一口径从已核对片单重算 Hero 5 部（高分≥7.0、有图、按分降序）。
-    const heroTitles = recognized
-      .filter(
-        f =>
-          typeof f.voteAverage === 'number' &&
-          f.voteAverage >= 7.0 &&
-          (f.verifiedBy === 'tmdb' || f.verifiedBy === 'douban') &&
-          Boolean(f.backdrop || f.poster),
-      )
-      .sort((a, b) => (Number(b.voteAverage) || 0) - (Number(a.voteAverage) || 0) || String(a.name ?? '').localeCompare(String(b.name ?? ''), 'zh-CN'))
-      .slice(0, 5)
-      .map(f => String(f.name ?? '').trim())
-      .filter(Boolean)
+    // 1.9.24：Hero 去掉圆点指示器后，不再从圆点读片名；用「换一部」逐张切完 5 部，从真实渲染的
+    // .hero-title 收集片名（以实际页面为准，避免与缓存推导口径不一致造成误报）。
+    const heroTitles = []
+    for (let i = 0; i < 5; i++) {
+      const title = (await page.locator('.hero-title').innerText()).trim()
+      if (title && !heroTitles.includes(title)) heroTitles.push(title)
+      if (i < 4) {
+        await page.locator('.hero-round').click()
+        await page
+          .waitForFunction(
+            prev => (document.querySelector('.hero-title')?.textContent || '').trim() !== prev,
+            title,
+            { timeout: 4500 },
+          )
+          .catch(() => {})
+        await page.waitForTimeout(150)
+      }
+    }
     const heroTitleSet = new Set(heroTitles)
     const ratedNames = recognized
       .filter(f => typeof f.voteAverage === 'number' && f.voteAverage >= 7.0 && (f.verifiedBy === 'tmdb' || f.verifiedBy === 'douban'))
