@@ -9374,6 +9374,69 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
   margin-top: var(--s-4);
   padding-top: var(--s-4);
 }
+/* 1.9.25 题材筛选不再藏在屏幕外：桌面单列全宽一排全露，手机题材横滑带渐隐与显式更多按钮。 */
+@media (min-width: 641px) {
+  .discover-panel .home-filters {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-2);
+  }
+  .discover-panel .home-filters .home-filter-row {
+    height: auto;
+    min-height: 36px;
+  }
+  .discover-panel .home-filters .genre-chips {
+    flex-wrap: wrap;
+    overflow: visible;
+    row-gap: var(--s-2);
+    margin-top: 0;
+    padding-bottom: 0;
+  }
+  .discover-panel .home-filters .genre-chip {
+    height: 36px;
+    min-height: 36px;
+    padding: 0 var(--s-3);
+  }
+  .discover-panel .home-rails {
+    padding-top: var(--s-3);
+  }
+  .discover-panel .home-rails .home-cms-grid {
+    margin-top: var(--s-3);
+  }
+}
+
+@media (max-width: 640px) {
+  .discover-panel .home-filters .home-filter-row[aria-label="一级类型"] {
+    gap: var(--s-2);
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label="一级类型"] .genre-chips {
+    gap: var(--s-2);
+    overflow: visible;
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label="一级类型"] .genre-chip {
+    padding: 0 var(--s-3);
+  }
+  .discover-panel .home-filters .home-filter-row[aria-label="题材"] .genre-chips {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .discover-panel .home-filters .home-genre-more {
+    flex: 0 0 auto;
+    height: 40px;
+    padding: 0 var(--s-3);
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--r-full);
+    background: var(--bg-2);
+    color: var(--ink-1);
+    font: inherit;
+    font-size: var(--text-xs);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .discover-panel .home-filters .home-genre-more:active {
+    background: var(--bg-3);
+  }
+}
+
 /* 1.9.24：设置品牌条右侧版本号；头部不再重复 ONLY US 品牌字样。 */
 .settings-sheet .set-about-version {
   margin-left: auto;

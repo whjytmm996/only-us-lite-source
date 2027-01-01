@@ -2484,11 +2484,14 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
   const [suggestPendingKey, setSuggestPendingKey] = useState<string | null>(null)
   const [suggestEmptyReady, setSuggestEmptyReady] = useState(false)
   const [chipFade, setChipFade] = useState<'none' | 'left' | 'right' | 'both'>('none')
+  const [genreChipFade, setGenreChipFade] = useState<'none' | 'left' | 'right' | 'both'>('none')
+  const [genreOverflow, setGenreOverflow] = useState(false)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const suggestCacheRef = useRef(new Map<string, { at: number; items: CatalogFilm[] }>())
   const suggestAbortRef = useRef<AbortController | null>(null)
   const suggestRequestIdRef = useRef(0)
   const chipsRef = useRef<HTMLDivElement | null>(null)
+  const genreChipsRef = useRef<HTMLDivElement | null>(null)
   const joinInputRef = useRef<HTMLInputElement | null>(null)
   const detailReturnFocus = useRef<HTMLElement | null>(null)
   const pendingFocusRef = useRef<HTMLElement | null>(null)
@@ -3906,6 +3909,21 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
     const next = left && right ? 'both' : left ? 'left' : right ? 'right' : 'none'
     setChipFade(previous => (previous === next ? previous : next))
   }, [])
+  const syncGenreChipFade = useCallback(() => {
+    const rail = genreChipsRef.current
+    if (!rail) return
+    const maxScroll = Math.max(0, rail.scrollWidth - rail.clientWidth)
+    const overflow = maxScroll > 2
+    setGenreOverflow(previous => (previous === overflow ? previous : overflow))
+    if (!overflow) {
+      setGenreChipFade(previous => (previous === 'none' ? previous : 'none'))
+      return
+    }
+    const left = rail.scrollLeft > 2
+    const right = rail.scrollLeft < maxScroll - 2
+    const next = left && right ? 'both' : left ? 'left' : right ? 'right' : 'none'
+    setGenreChipFade(previous => (previous === next ? previous : next))
+  }, [])
   useEffect(() => {
     if (mode !== 'idle') return
     const rail = chipsRef.current
@@ -3918,7 +3936,22 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
       observer?.disconnect()
       window.removeEventListener('resize', syncChipFade)
     }
-  }, [mode, activeGenre, isNarrow, syncChipFade])
+  }, [mode, activeGenre, isNarrow, useCmsHome, syncChipFade])
+  useEffect(() => {
+    if (mode !== 'idle') return
+    const rail = genreChipsRef.current
+    if (!rail) return
+    syncGenreChipFade()
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncGenreChipFade) : null
+    observer?.observe(rail)
+    rail.addEventListener('scroll', syncGenreChipFade, { passive: true })
+    window.addEventListener('resize', syncGenreChipFade)
+    return () => {
+      observer?.disconnect()
+      rail.removeEventListener('scroll', syncGenreChipFade)
+      window.removeEventListener('resize', syncGenreChipFade)
+    }
+  }, [mode, activeGenre, isNarrow, useCmsHome, homeGenreOptions.length, syncGenreChipFade])
   const closeDetail = () => {
     // 正在退场的 200ms 里再按一次 Esc / 点遮罩不重复触发。
     if (detailCloseTimerRef.current !== null) return
@@ -4183,7 +4216,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
         <div className="home-filters" id="home-filter-results" aria-label="选片筛选">
           <div className="home-filter-row" role="group" aria-label="一级类型">
             <span className="home-filter-label">类型</span>
-            <div className="genre-chips" data-fade={chipFade} onScroll={syncChipFade}>
+            <div className="genre-chips" ref={chipsRef} data-fade={chipFade} onScroll={syncChipFade}>
               {HOME_CATEGORIES.map(cat => {
                 const count = homeFacetCounts.categories[cat] ?? 0
                 const disabled = cat !== '全部' && count < 8
@@ -4206,7 +4239,7 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
 
           <div className="home-filter-row" role="group" aria-label="题材">
             <span className="home-filter-label">题材</span>
-            <div className="genre-chips">
+            <div className="genre-chips" ref={genreChipsRef} data-fade={genreChipFade} onScroll={syncGenreChipFade}>
               <button
                 type="button"
                 className={`genre-chip${activeGenre === '全部' ? ' is-active' : ''}`}
@@ -4233,6 +4266,26 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
                 )
               })}
             </div>
+            {genreOverflow && (
+              <button
+                type="button"
+                className="home-genre-more"
+                aria-label="题材还有更多，点击或左右滑动查看"
+                onClick={() => {
+                  const rail = genreChipsRef.current
+                  if (!rail) return
+                  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+                  const atEnd = rail.scrollLeft + rail.clientWidth >= rail.scrollWidth - 4
+                  if (atEnd) {
+                    rail.scrollTo({ left: 0, behavior: reduceMotion ? 'auto' : 'smooth' })
+                  } else {
+                    rail.scrollBy({ left: Math.round(rail.clientWidth * 0.65), behavior: reduceMotion ? 'auto' : 'smooth' })
+                  }
+                }}
+              >
+                {genreChipFade === 'left' ? '‹ 回开头' : '更多题材 ›'}
+              </button>
+            )}
           </div>
 
           {hasHomeFilter && (
