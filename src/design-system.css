@@ -9884,7 +9884,7 @@ html:has(.shell-wide) body {
   box-shadow: var(--ou27-filter-shadow);
 }
 .discover-panel .home-filters .home-filter-row {
-  height: 38px;
+  height: auto;
   min-height: 38px;
   gap: var(--s-3);
 }
@@ -9900,7 +9900,7 @@ html:has(.shell-wide) body {
 .discover-panel .home-filters .genre-chip {
   height: 38px;
   min-height: 38px;
-  padding: 0 var(--s-4);
+  padding: 0 calc(var(--s-3) + var(--s-1));
   border: 1px solid var(--hairline-strong);
   border-radius: var(--r-md);
   background: var(--ou27-chip-bg);
