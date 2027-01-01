@@ -771,6 +771,8 @@ export function Player({
   const [stage, setStage] = useState('')
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
   const [failoverNotice, setFailoverNotice] = useState('')
+  /** 自动换线提示要保留满 5 秒；播放成功只清旧失败横幅，不把“已自动换到 X”秒清掉。 */
+  const swapNoticeActiveRef = useRef(false)
   const [swapNote, setSwapNote] = useState<{ filmId: string; text: string } | null>(null)
   const [remoteSeekNotice, setRemoteSeekNotice] = useState('')
   const remoteSeekTimerRef = useRef<number | null>(null)
@@ -798,13 +800,16 @@ export function Player({
       window.clearTimeout(failoverNoticeTimerRef.current)
       failoverNoticeTimerRef.current = null
     }
+    swapNoticeActiveRef.current = false
     setFailoverNotice('')
   }
   const showFailoverNotice = (message: string, ms = 5000) => {
     setFailoverNotice(message)
+    swapNoticeActiveRef.current = /已自动换到|已切到该线|已切到备用源/.test(message)
     if (failoverNoticeTimerRef.current !== null) window.clearTimeout(failoverNoticeTimerRef.current)
     failoverNoticeTimerRef.current = window.setTimeout(() => {
       failoverNoticeTimerRef.current = null
+      swapNoticeActiveRef.current = false
       setFailoverNotice('')
     }, ms)
   }
@@ -3346,8 +3351,8 @@ export function Player({
           }
         }}
         onPlaying={() => {
-          // 真正播起来 = 换源成功：只保留换源当下的短提示，播放成功立即清掉旧失败横幅与报错浮层。
-          clearFailoverNotice()
+          // 真正播起来 = 换源成功：旧失败横幅与报错浮层清掉；自动换线提示保留到 5 秒自然到期。
+          if (!swapNoticeActiveRef.current) clearFailoverNotice()
           setLoadError('')
           setDiagnostics([])
           setFinalAttempts([])
