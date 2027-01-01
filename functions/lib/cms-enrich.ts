@@ -1,5 +1,6 @@
 import type { CatalogEnv } from './tmdb'
 import { getDoubanSubject, suggestDoubanStrict } from './douban'
+import { isReliableRating } from '../../shared/playback-rules'
 
 /**
  * 首页采集条目 → TMDB / 豆瓣身份识别。

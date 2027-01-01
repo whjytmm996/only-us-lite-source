@@ -178,7 +178,9 @@ const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-san
     { id: 'line-ok', sourceName: '好线', url: 'https://media.example.com/trust/ok.m3u8' },
   ])
   const detail = { id: 'tmdb-tv-990101', provider: 'tmdb', tmdbId: 990101, mediaType: 'tv', title: film.name, year: 2025, poster, overview: '测试', genres: ['剧情'], voteAverage: 8.4 }
-  const h = await setupPage(browser, { film, detail, cleanLines: ['line-hang'] })
+  const nowHang = Date.now()
+  // 预置本片该线已有 5 秒成功，跳过详情冷启动拨测，确保统计的请求只来自进房后的真实起播/换源。
+  const h = await setupPage(browser, { film, detail, cleanLines: ['line-hang'], seedTrust: { 'hangfilm::line-hang': { attempts: [{ at: nowHang - 10000, ok: true, ms: 300 }], verifiedAt: nowHang - 10000, firstFrameAt: nowHang - 10000, consecutiveFailures: 0 } } })
   await h.page.addInitScript(() => {
     window.__noticeSeen = ''
     const tick = () => {
