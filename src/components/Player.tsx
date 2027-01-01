@@ -755,6 +755,8 @@ export function Player({
   const autoAttemptsRef = useRef<AutoAttempt[]>([])
   /** 首线等首帧时提前探活成功的备用线：8 秒换线直接用，不再盲选。 */
   const warmVerifiedRef = useRef<Set<string>>(new Set())
+  /** 2 秒预热阶段已经用隐藏 video 真拿到首帧的候选；8 秒换线时可直接切过去，不再额外等预检。 */
+  const warmFirstFrameRef = useRef<Set<string>>(new Set())
   const warmProbeAbortRef = useRef<AbortController | null>(null)
   /** 起播换线前的首帧预检控制器：换线加载/手动换片/卸载时立即取消，避免多余网络与幽灵回调。 */
   const preflightAbortRef = useRef<AbortController | null>(null)
@@ -1386,6 +1388,7 @@ export function Player({
     warmProbeAbortRef.current?.abort()
     warmProbeAbortRef.current = null
     warmVerifiedRef.current.clear()
+    warmFirstFrameRef.current.clear()
     setSourcePhase('loading')
     setLoadError('')
     setSourcingSeconds(0)
@@ -1485,6 +1488,12 @@ export function Player({
         ? pickPreflightCandidates(source, list, triedSourceIdsRef.current, filmKey, remainingSlots)
         : []
     if (preflightCandidates.length > 0) {
+      // 2 秒预热阶段已经拿到真实首帧的候选：8 秒到点直接切，不额外消耗 4 秒预检窗口。
+      const warmWinner = preflightCandidates.find(candidate => warmFirstFrameRef.current.has(candidate.id))
+      if (warmWinner) {
+        applyFailoverNext(source, warmWinner, diagnostic, resumeTime, shouldPlay)
+        return
+      }
       startPreflightFailover(source, preflightCandidates, diagnostic, resumeTime, shouldPlay)
       return
     }
@@ -1646,6 +1655,7 @@ export function Player({
     warmProbeAbortRef.current?.abort()
     warmProbeAbortRef.current = null
     warmVerifiedRef.current.clear()
+    warmFirstFrameRef.current.clear()
     failureDoneRef.current = false
     reportedHealthRef.current = ''
     loadStartedAtRef.current = Date.now()
@@ -1771,6 +1781,8 @@ export function Player({
     triedSourceIdsRef.current.clear()
     autoSwappedLinesRef.current.clear()
     autoAttemptsRef.current = []
+    warmFirstFrameRef.current.clear()
+    warmVerifiedRef.current.clear()
     setFinalAttempts([])
   }, [state.filmId, episodeLabel])
 
@@ -2766,12 +2778,19 @@ export function Player({
       warmController = new AbortController()
       warmProbeAbortRef.current = warmController
       for (const candidate of candidates) {
-        const target = sourceProbeTarget(candidate)
-        if (!target) continue
-        void probeLine(`warm:${candidate.id}:${candidate.url}`, target, 2500, warmController.signal)
+        const lineId = cmsLineIdOf(candidate.id)
+        if (!lineId) continue
+        void probeCmsFirstFrame(
+          filmKey || liveStateRef.current.filmId,
+          lineId,
+          { name: candidate.name, url: candidate.url, direct: true },
+          warmController.signal,
+          3500,
+        )
           .then(result => {
             if (warmController?.signal.aborted || !result.ok) return
             warmVerifiedRef.current.add(candidate.id)
+            warmFirstFrameRef.current.add(candidate.id)
           })
           .catch(() => undefined)
       }
