@@ -5,10 +5,10 @@
   Permissions-Policy: camera=(), microphone=(), geolocation=()
 
 /
-  Cache-Control: no-cache
+  Cache-Control: public, max-age=0, s-maxage=60, must-revalidate
 
 /index.html
-  Cache-Control: no-cache
+  Cache-Control: public, max-age=0, s-maxage=60, must-revalidate
 
 /sw.js
   Cache-Control: no-cache
