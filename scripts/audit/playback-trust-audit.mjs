@@ -444,7 +444,7 @@ console.log(`\nSUMMARY ${results.length - failed.length}/${results.length} passe
 const outIdx = process.argv.indexOf('--out')
 if (outIdx >= 0 && process.argv[outIdx + 1]) {
   writeFileSync(process.argv[outIdx + 1], JSON.stringify({
-    version: '1.9.21',
+    version: '1.9.22',
     generatedAt: new Date().toISOString(),
     base: BASE,
     passed: results.length - failed.length,
