@@ -37,6 +37,8 @@ import {
   writeDoubanSubject,
 } from '../lib/douban-merge'
 import { DoubanPanel } from './DoubanPanel'
+import { DuoMark } from './DuoMark'
+import { heroFocalStyle } from '../lib/hero-focal'
 import { isCmsApi, parseHttpUrl } from '../lib/sources'
 import { lastLineOf } from '../lib/last-line'
 import { warmSourceHosts } from '../lib/preconnect'
@@ -603,8 +605,9 @@ function HeroCarousel({
     >
       {(() => {
         const image = current.backdrop ?? current.poster
-        const fallbackImage = current.poster ?? current.backdrop
-        // 模糊占位优先用海报小图（w342/w500）：比原图 backdrop 早几秒到，先出画面再等高清背景覆盖。
+        // 模糊占位优先用同一张 backdrop：背景右移后左侧会露出占位层，同图才能无缝补位。
+        const fallbackImage = current.backdrop ?? current.poster
+        // 模糊占位用 w342 小图：比原图 backdrop 早几秒到，先出画面再等高清背景覆盖。
         const fallbackUrl = fallbackImage ? posterSrc(fallbackImage, 'w342') : ''
         return (
           <>
@@ -631,6 +634,7 @@ function HeroCarousel({
               loading="eager"
               fetchPriority="high"
               decoding="async"
+              style={heroFocalStyle(current.title)}
               onError={event => {
                 event.currentTarget.style.opacity = '0'
                 event.currentTarget.style.visibility = 'hidden'
@@ -747,6 +751,7 @@ function CatalogResultCard({
   // 新片常常只有剧照没有竖版海报（复仇者联盟5 就是），拿剧照兜底比一块黑卡体面。
   const cover = item.poster ?? item.backdrop
   const [posterBroken, setPosterBroken] = useState(false)
+  const [posterLow, setPosterLow] = useState(false)
   const [posterLoaded, setPosterLoaded] = useState(false)
   const coverRef = useRef<HTMLButtonElement>(null)
   // 聚光灯跟指针走：只改两个 CSS 变量，不触发 React 重渲染。
@@ -775,7 +780,7 @@ function CatalogResultCard({
         onPointerDown={onPrefetch}
         aria-label={`查看 ${item.title}${isAdult ? ' 的 18+ 在线片源' : ''}`}
       >
-        {cover && !posterBroken ? (
+        {cover && !posterBroken && !posterLow ? (
           <img
             src={posterSrc(cover)}
             srcSet={posterSrcSet(cover, ['w342', 'w500', 'w780'])}
@@ -786,7 +791,14 @@ function CatalogResultCard({
             loading={priority && index < 3 ? 'eager' : 'lazy'}
             fetchPriority={priority && index < 2 ? 'high' : undefined}
             decoding="async"
-            onLoad={() => setPosterLoaded(true)}
+            onLoad={event => {
+              const img = event.currentTarget
+              setPosterLoaded(true)
+              // 低清糊图不硬撑大图：自然宽高不足 2:3 海报底线就降级为占位卡（见 .catalog-cover-fallback）。
+              if (img.naturalWidth > 0 && (img.naturalWidth < 200 || img.naturalHeight < 280 || img.naturalWidth / img.naturalHeight < 0.52)) {
+                setPosterLow(true)
+              }
+            }}
             onError={() => setPosterBroken(true)}
           />
         ) : (
@@ -799,6 +811,18 @@ function CatalogResultCard({
         )}
         <span className="catalog-cover-shade" aria-hidden="true" />
         {isAdult && <span className="cms-adult-badge" aria-hidden="true">18+</span>}
+        {item.overview && (
+          <span className="catalog-hover" aria-hidden="true">
+            <em>{item.overview}</em>
+          </span>
+        )}
+        <span className="catalog-cover-cta" aria-hidden="true">{local ? '选源' : '查看'}</span>
+      </button>
+      {/* 评分角标移到海报下方标题行：不压海报自带片名/credit；标题仍不进 Tab 序，一张卡只留封面一个焦点。 */}
+      <div className="catalog-meta-row">
+        <button className="catalog-title" type="button" tabIndex={-1} onClick={event => onOpen(event.currentTarget)}>
+          {item.title}
+        </button>
         {rating ? (
           <span className="catalog-rating" aria-label={`${ratingSource ? `${ratingSource} ` : ''}评分 ${rating}`}>
             {ratingSource && <em className="catalog-rating-source">{ratingSource}</em>}
@@ -807,17 +831,7 @@ function CatalogResultCard({
         ) : (
           <span className="catalog-rating is-empty">暂无评分</span>
         )}
-        {item.overview && (
-          <span className="catalog-hover" aria-hidden="true">
-            <em>{item.overview}</em>
-          </span>
-        )}
-        <span className="catalog-cover-cta" aria-hidden="true">{local ? '选源' : '查看'}</span>
-      </button>
-      {/* 标题保留鼠标可点，但不进 Tab 序：一张卡只留封面一个焦点，键盘 20 张就够，不用按 40 次 */}
-      <button className="catalog-title" type="button" tabIndex={-1} onClick={event => onOpen(event.currentTarget)}>
-        {item.title}
-      </button>
+      </div>
       <p className="catalog-sub">{metaLine}</p>
     </article>
   )
@@ -4117,11 +4131,15 @@ export function DiscoverPanel({ films, progress = [], onPlay, onPlaySolo, onSave
                 >
                   取消
                 </button>
-                <span id="join-code-help" className="join-help">6 位字母数字，在 TA 发来的邀请链接或消息里；输错或房间过期都会提示。</span>
+                <span id="join-code-help" className="join-help">
+                  <DuoMark size={14} className="join-help-mark" />
+                  6 位字母数字，在 TA 发来的邀请链接或消息里；输错或房间过期都会提示。
+                </span>
                 {joinError ? <span id="join-code-error" className="join-error" role="alert">{joinError}</span> : null}
               </form>
             ) : (
               <button className="join-entry" type="button" onClick={() => setJoinOpen(true)}>
+                <DuoMark size={18} className="join-duo-mark" />
                 <span className="join-entry-label">TA 给了房码？</span>
                 <em>直接进房</em>
               </button>

@@ -2,6 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { Bell, Database, Film, MonitorPlay, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { CHANGELOG } from '../lib/changelog'
+import { DuoMark } from './DuoMark'
 import { usePreferences, type AppPreferences } from '../lib/prefs'
 
 type Props = {
@@ -52,7 +53,7 @@ export function SettingsSheet({ open, onClose, version }: Props) {
           </header>
           <div className="settings-body">
             <section className="set-about" aria-label="Only Us">
-              <span className="set-app-icon" aria-hidden="true"><Film size={26} /></span>
+              <span className="set-app-icon" aria-hidden="true"><DuoMark size={30} /></span>
               <div className="set-about-text">
                 <strong>Only Us</strong>
                 <span>两个人的私人影院</span>
@@ -119,38 +120,49 @@ export function SettingsSheet({ open, onClose, version }: Props) {
             </p>
 
             {latest && (
-              <section className="set-updates" aria-labelledby="set-updates-title">
-                <h3 className="set-section-title" id="set-updates-title">最近更新</h3>
-                <article className="set-release">
-                  <header>
-                    <strong>V{latest.version}</strong>
-                    {latest.date ? <time dateTime={latest.date}>{formatDate(latest.date)}</time> : null}
-                  </header>
-                  <ul>
-                    {latest.items.map(item => <li key={item}>{item}</li>)}
-                  </ul>
-                </article>
-                {older.length > 0 && (
-                  <details className="set-history">
-                    <summary>
-                      <span>历史版本</span>
-                      <i className="set-history-caret" aria-hidden="true" />
-                    </summary>
-                    <div className="set-history-inner">
-                      {older.map(entry => (
-                        <article className="set-release is-old" key={entry.version}>
-                          <header>
-                            <strong>V{entry.version}</strong>
-                            {entry.date ? <time dateTime={entry.date}>{formatDate(entry.date)}</time> : null}
-                          </header>
-                          <ul>
-                            {entry.items.map(item => <li key={item}>{item}</li>)}
-                          </ul>
-                        </article>
-                      ))}
-                    </div>
-                  </details>
-                )}
+              <section className="set-updates" aria-label="更新日志">
+                {/* 更新日志整段默认折叠：不展开时只占一行，不再吃掉设置弹窗接近一半的高度。 */}
+                <details className="set-history set-updates-fold">
+                  <summary>
+                    <span className="set-updates-summary">
+                      <span>更新日志</span>
+                      <em>当前 V{latest.version}</em>
+                    </span>
+                    <i className="set-history-caret" aria-hidden="true" />
+                  </summary>
+                  <div className="set-history-inner">
+                    <article className="set-release">
+                      <header>
+                        <strong>V{latest.version}</strong>
+                        {latest.date ? <time dateTime={latest.date}>{formatDate(latest.date)}</time> : null}
+                      </header>
+                      <ul>
+                        {latest.items.map(item => <li key={item}>{item}</li>)}
+                      </ul>
+                    </article>
+                    {older.length > 0 && (
+                      <details className="set-history">
+                        <summary>
+                          <span>历史版本</span>
+                          <i className="set-history-caret" aria-hidden="true" />
+                        </summary>
+                        <div className="set-history-inner">
+                          {older.map(entry => (
+                            <article className="set-release is-old" key={entry.version}>
+                              <header>
+                                <strong>V{entry.version}</strong>
+                                {entry.date ? <time dateTime={entry.date}>{formatDate(entry.date)}</time> : null}
+                              </header>
+                              <ul>
+                                {entry.items.map(item => <li key={item}>{item}</li>)}
+                              </ul>
+                            </article>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                  </div>
+                </details>
               </section>
             )}
 

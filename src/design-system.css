@@ -9364,3 +9364,234 @@ html.reduce-motion .discover-panel :is(.catalog-grid, .rail-track, .home-rails) 
     margin-top: 0;
   }
 }
+
+/* ==========================================================================
+   1.9.23 审美整改：P0 裁切 / P1 Hero 焦点与海报 / P2 去模板味
+   ========================================================================== */
+
+/* P0-1 Hero 简介：彻底去掉 1.9.14 遗留的黑条背景与内边距，自动行高、最多两行 */
+.discover-panel .hero .hero-overview {
+  display: -webkit-box;
+  max-width: 560px;
+  height: auto;
+  margin: var(--s-2) 0 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  text-shadow: 0 1px 2px var(--scrim-a88), 0 0 14px var(--scrim-a56);
+}
+.discover-panel .hero .hero-title {
+  text-shadow: 0 2px 22px var(--scrim-a88), 0 1px 2px var(--scrim-a64);
+}
+
+/* P1-3 Hero 每片焦点：纵向 object-position + 左侧对齐缩放/右移，右侧留给主体，标题避让 */
+.discover-panel .hero > .hero-bg {
+  right: auto;
+  left: var(--hero-shift-x, 0%);
+  width: calc(100% * var(--hero-zoom, 1));
+  max-width: none;
+  object-position: 50% var(--hero-focal-y, 28%);
+  /* 右移后的左边缘渐隐到同图模糊层，避免出现一条竖直接缝 */
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, var(--ink-1) 12%);
+  mask-image: linear-gradient(90deg, transparent 0, var(--ink-1) 12%);
+}
+@media (max-width: 640px) {
+  .discover-panel .hero > .hero-bg {
+    left: 0;
+    width: 100%;
+    object-position: 50% 50%;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+/* 1440 笔记本首屏：略收 Hero 高度，保证第一行卡片连同标题/年份完整露出且不贴底 */
+@media (min-width: 900px) and (max-width: 1600px) {
+  .discover-panel .hero {
+    height: clamp(300px, 34vh, 360px);
+  }
+}
+
+/* 手机 Hero：简介恢复两行后内容整体变高 21px，底部对齐会把标题顶到圆点热区下；把底部内边距收到 4px 让内容回落 8px */
+@media (max-width: 640px) {
+  .discover-panel .hero .hero-inner {
+    padding-bottom: var(--s-1);
+  }
+}
+
+/* P1-4 海报卡：封面统一压暗 10%，评分角标移到标题行，不压海报自带文字 */
+.discover-panel :is(.catalog-grid, .rail-track, .home-rails) .catalog-card .catalog-cover.catalog-open img {
+  filter: brightness(0.9);
+}
+.discover-panel .catalog-card .catalog-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  width: 100%;
+  min-width: 0;
+  margin-top: var(--s-3);
+}
+.discover-panel :is(.catalog-grid, .rail-track, .home-rails) .catalog-card .catalog-meta-row .catalog-title {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+.discover-panel :is(.catalog-grid, .rail-track, .home-rails) .catalog-card .catalog-meta-row .catalog-rating {
+  position: static;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  z-index: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-1);
+  height: 20px;
+  min-width: 0;
+  max-width: none;
+  padding: 0 var(--s-2);
+  border: 1px solid var(--surface-a12);
+  border-radius: var(--r-xs);
+  background: var(--surface-a8);
+  color: var(--gold);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  line-height: 1;
+  text-shadow: none;
+  opacity: 1;
+  white-space: nowrap;
+}
+.discover-panel :is(.catalog-grid, .rail-track, .home-rails) .catalog-card .catalog-meta-row .catalog-rating.is-empty {
+  max-width: none;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-3);
+  font-weight: 500;
+  opacity: 0.62;
+}
+.discover-panel .catalog-card .catalog-meta-row .catalog-rating-source {
+  font-style: normal;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  opacity: 0.82;
+}
+
+/* P0-2 设置：品牌条 64px 不再切两行字；更新日志整段默认折叠；开关改中性灰；去掉「仅展示」 */
+.settings-sheet .settings-body .set-about {
+  height: var(--s-10);
+  min-height: var(--s-10);
+  padding: 0 var(--s-5);
+  gap: var(--s-4);
+  overflow: hidden;
+}
+.settings-sheet .set-about-text {
+  gap: var(--s-1);
+  line-height: 1.25;
+}
+.settings-sheet .set-about-text strong {
+  font-size: var(--text-lg);
+  line-height: 1.25;
+}
+.settings-sheet .set-about-text span {
+  font-size: var(--text-xs);
+  line-height: 1.35;
+}
+.settings-sheet .set-app-icon {
+  width: var(--s-9);
+  height: var(--s-9);
+  border: 1px solid var(--surface-a12);
+  background: var(--surface-a12);
+  color: var(--ink-1);
+}
+.settings-sheet .set-updates {
+  margin-top: var(--s-5);
+}
+.settings-sheet .set-updates-fold {
+  margin-top: 0;
+}
+.set-updates-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-width: 0;
+}
+.set-updates-summary em {
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+  font-style: normal;
+  font-weight: 500;
+}
+.settings-sheet .set-switch.is-on {
+  border-color: var(--surface-a40);
+  background: color-mix(in srgb, var(--ink-1) 30%, transparent);
+}
+.settings-sheet .set-switch.is-on .set-switch-thumb {
+  background: var(--ink-1);
+}
+.settings-sheet .set-switch:hover:not(:disabled) {
+  border-color: var(--surface-a40);
+  background: var(--surface-a12);
+}
+.settings-sheet .set-switch.is-on:hover:not(:disabled) {
+  border-color: var(--surface-a56);
+  background: color-mix(in srgb, var(--ink-1) 38%, transparent);
+}
+.settings-sheet .set-switch:focus-visible {
+  outline: 2px solid var(--surface-a72);
+  outline-offset: 2px;
+}
+.settings-sheet .set-row.is-static {
+  opacity: 1;
+}
+.settings-sheet .set-row.is-static dd {
+  color: var(--ink-2);
+}
+.settings-sheet .set-row.is-static dd::before {
+  content: none;
+  display: none;
+}
+
+/* P2 双人符号：进房入口与帮助文字沿用品牌同款图标尺寸 */
+.discover-panel .join-entry .join-duo-mark {
+  flex: none;
+  color: currentColor;
+}
+.discover-panel .join-form .join-help {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.discover-panel .join-form .join-help-mark {
+  flex: none;
+  color: currentColor;
+  opacity: 0.8;
+}
+
+/* 设置弹层移动端：translate 兼容值，避免弹层按桌面 -50% 偏移跑出屏幕 */
+@media (max-width: 640px) {
+  /* Radix Portal 下 .settings-sheet 是 .settings-backdrop 的兄弟节点，必须直接命中；
+     lightningcss 会把上一条同值 translate: 0 0 当作默认值裁掉，导致仍按桌面 -50% -50% 偏移。 */
+  .settings-sheet {
+    position: fixed;
+    top: auto !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    translate: var(--settings-sheet-x, 0px) var(--settings-sheet-y, 0px) !important;
+    transform: none !important;
+  }
+}
