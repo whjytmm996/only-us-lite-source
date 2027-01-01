@@ -218,6 +218,22 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
   const topRatedResponse = await topRatedResponsePromise
   const cmsHomeResponse = await cmsHomeResponsePromise
   await page.waitForSelector('.home-rails:not(.home-rails-skeleton) .home-cms-grid', { timeout: 60000 }).catch(() => {})
+  // 1.9.26：首包快照会让 .home-cms-grid 立即可见，但后台 /cms/home + recognize 刷新尚未结束时
+  // 本巡检验证的是「刷新后的完整片单」，需等应用写出当日缓存再取样，避免用首包半成品误判排序。
+  await page
+    .waitForFunction(
+      () => {
+        try {
+          const cached = JSON.parse(localStorage.getItem('only-us-cms-home-v12') || 'null')?.value
+          return Array.isArray(cached?.films) && cached.films.length > 0 && Boolean(cached.recognizedAt)
+        } catch {
+          return false
+        }
+      },
+      null,
+      { timeout: 20000 },
+    )
+    .catch(() => {})
   await page.waitForTimeout(800)
 
   console.log(`\n=== ${label} ${viewport.width}×${viewport.height} ===`)
