@@ -76,7 +76,7 @@ export async function probeCmsFirstFrame(
         finish({ ok: false, reason: '解码失败', ms: Math.round(performance.now() - started) })
       })
       timer = window.setTimeout(() => {
-        finish({ ok: false, reason: '7 秒未出首帧', ms: Math.round(performance.now() - started) })
+        finish({ ok: false, reason: `${Math.max(1, Math.round(timeoutMs / 1000))} 秒未出首帧`, ms: Math.round(performance.now() - started) })
       }, timeoutMs)
       void (async () => {
         try {

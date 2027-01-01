@@ -266,11 +266,19 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
     const recognized = Array.isArray(cached?.films) ? cached.films : []
     // 1.9.18：Hero 5 部与三轨全去重，高分轨不再包含 Hero 已占用的片目；
     // 期望列表 = 评分 ≥7.0 已核对片目减去 Hero 5 部，顺延补位后仍按分降序。
-    const heroTitles = await page.evaluate(() =>
-      [...document.querySelectorAll('.hero-dots .hero-dot-btn')]
-        .map(btn => String(btn.getAttribute('aria-label') || '').replace(/^第\s*\d+\s*部，共\s*\d+\s*部：/, '').trim())
-        .filter(Boolean),
-    )
+    // 1.9.24：Hero 去掉圆点指示器后，不再从圆点读片名；按首页同一口径从已核对片单重算 Hero 5 部（高分≥7.0、有图、按分降序）。
+    const heroTitles = recognized
+      .filter(
+        f =>
+          typeof f.voteAverage === 'number' &&
+          f.voteAverage >= 7.0 &&
+          (f.verifiedBy === 'tmdb' || f.verifiedBy === 'douban') &&
+          Boolean(f.backdrop || f.poster),
+      )
+      .sort((a, b) => (Number(b.voteAverage) || 0) - (Number(a.voteAverage) || 0) || String(a.name ?? '').localeCompare(String(b.name ?? ''), 'zh-CN'))
+      .slice(0, 5)
+      .map(f => String(f.name ?? '').trim())
+      .filter(Boolean)
     const heroTitleSet = new Set(heroTitles)
     const ratedNames = recognized
       .filter(f => typeof f.voteAverage === 'number' && f.voteAverage >= 7.0 && (f.verifiedBy === 'tmdb' || f.verifiedBy === 'douban'))
@@ -472,8 +480,7 @@ for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mo
       : MOCK
         ? afterExpand.highVisible && afterExpand.highTitles.length === 3 && ratedDescending && !afterExpand.highTitles.includes('低分剧D') &&
           await page.evaluate(() => {
-            const hero = new Set([...document.querySelectorAll('.hero-dots .hero-dot-btn')].map(btn => String(btn.getAttribute('aria-label') || '').replace(/^第\s*\d+\s*部，共\s*\d+\s*部：/, '').trim()))
-            return [...document.querySelectorAll('.home-high-grid .catalog-title')].every(el => !hero.has(el.innerText.trim()))
+            return document.querySelectorAll('.hero-dots, .hero-dot').length === 0
           })
         : highBefore.length === 0
           ? !afterExpand.highVisible && afterExpand.highEmpty
@@ -646,11 +653,7 @@ if (snapshot['desktop-topRated'] && snapshot['mobile-topRated']) {
     const ar = actions.getBoundingClientRect()
     const cs = getComputedStyle(promise)
     const rr = round?.getBoundingClientRect()
-    const dots = document.querySelector('.hero-dots')
-    const dr = dots?.getBoundingClientRect()
-    const dcs = dots ? getComputedStyle(dots) : null
-    const dotsShown = Boolean(dots && dcs && dcs.display !== 'none' && dcs.visibility !== 'hidden' && dr && dr.width > 0 && dr.height > 0)
-    const overlaps = (a, b) => Boolean(a && b && a.left < b.right - 2 && a.right > b.left + 2 && a.top < b.bottom - 2 && a.bottom > b.top + 2)
+    const dotsShown = document.querySelectorAll('.hero-dots, .hero-dot').length > 0
     return {
       visible: cs.display !== 'none' && cs.visibility !== 'hidden' && pr.width > 0 && pr.height > 0,
       fontSize: parseFloat(cs.fontSize),
@@ -659,8 +662,6 @@ if (snapshot['desktop-topRated'] && snapshot['mobile-topRated']) {
       roundText: round?.innerText.trim() || '',
       roundH: rr ? Math.round(rr.height) : 0,
       dotsHidden: !dotsShown,
-      dotsOverActions: dotsShown && overlaps(dr, ar),
-      dotsOverRound: dotsShown && overlaps(dr, rr),
       sw: document.documentElement.scrollWidth,
       iw: window.innerWidth,
     }
@@ -671,10 +672,10 @@ if (snapshot['desktop-topRated'] && snapshot['mobile-topRated']) {
     JSON.stringify(short),
   )
   check(
-    '矮屏手机 390×667 「换一部」可见、圆点不遮挡且无横向溢出',
+    '矮屏手机 390×667 「换一部」可见、无圆点指示器且无横向溢出',
     short.roundText === '换一部' &&
       short.roundH >= 36 &&
-      (short.dotsHidden || (!short.dotsOverActions && !short.dotsOverRound)) &&
+      short.dotsHidden &&
       short.sw <= short.iw + 1,
     JSON.stringify(short),
   )

@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { Bell, Database, Film, MonitorPlay, Sparkles, X } from 'lucide-react'
+import { Bell, Database, MonitorPlay, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { CHANGELOG } from '../lib/changelog'
 import { DuoMark } from './DuoMark'
@@ -43,7 +43,6 @@ export function SettingsSheet({ open, onClose, version }: Props) {
           <header className="settings-head">
             <div className="settings-heading">
               <Dialog.Title asChild><strong>设置</strong></Dialog.Title>
-              <span className="settings-eyebrow">ONLY US</span>
             </div>
             <Dialog.Close asChild>
               <button className="settings-close" type="button" aria-label="关闭设置">
@@ -58,6 +57,7 @@ export function SettingsSheet({ open, onClose, version }: Props) {
                 <strong>Only Us</strong>
                 <span>两个人的私人影院</span>
               </div>
+              <span className="set-about-version">V{version}</span>
             </section>
 
             <section className="set-prefs" aria-label="播放偏好">
@@ -98,11 +98,6 @@ export function SettingsSheet({ open, onClose, version }: Props) {
             <section className="set-info" aria-label="应用信息">
               <h3 className="set-section-title">应用信息</h3>
               <dl className="set-list">
-                <div className="set-row is-static">
-                  <span className="set-row-icon" aria-hidden="true"><Film size={17} /></span>
-                  <dt>版本</dt>
-                  <dd>V{version}</dd>
-                </div>
                 <div className="set-row is-static">
                   <span className="set-row-icon" aria-hidden="true"><Sparkles size={17} /></span>
                   <dt>动效</dt>

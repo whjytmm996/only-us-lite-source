@@ -9,6 +9,7 @@ import {
   hasRecentPlaybackSuccess,
   isLineBad,
   isLineLocked,
+  isLineWatermarked,
   lineHealthOf,
   linePreferenceScore,
   noteLineHardFail,
@@ -28,7 +29,9 @@ import {
   hasFreshFirstFrameProbe,
   hasVerifiedFilmLine,
   recordFilmLineAttempt,
+  recordFilmLineFirstFrame,
 } from '../lib/playback-trust'
+import { probeCmsFirstFrame } from '../lib/first-frame-probe'
 import { MAX_STARTUP_LINES, PLAYBACK_SUCCESS_CONFIRM_MS } from '../../shared/playback-rules'
 import type { FilmSource } from '../lib/library'
 import type { ReactionKind, ReactionPayload, RoomState, SyncEvent } from '../lib/types'
@@ -521,6 +524,58 @@ function pickFallbackSource(
   return ranked.find(item => hostOf(item.url) !== host) ?? ranked[0]
 }
 
+/**
+ * 起播失败后的候选预检池：按线路原始顺序取最多 `limit` 条，跳过当前已失败、已试过、
+ * 熔断/冷却/硬锁/脏站的线路；优先不同源站域名，避免在同一个挂掉出口上重复耗 8 秒。
+ * 真正换线前会用隐藏 video 并发拉到首帧才放行，不再盲选一条等 8 秒。
+ */
+function pickPreflightCandidates(
+  source: FilmSource,
+  list: FilmSource[],
+  tried: Set<string> | undefined,
+  filmKey: string | undefined,
+  limit: number,
+): FilmSource[] {
+  if (limit <= 0 || list.length < 2) return []
+  const index = list.findIndex(item => item.id === source.id)
+  const ordered = index >= 0 ? [...list.slice(index + 1), ...list.slice(0, index)] : [...list]
+  const blocked = new Set<string>([source.id])
+  if (tried) for (const id of tried) blocked.add(id)
+  const eligible = ordered.filter(item => {
+    if (blocked.has(item.id)) return false
+    const lineId = cmsLineIdOf(item.id)
+    if (!lineId) return false
+    if (isLineWatermarked(lineId) || isLineLocked(lineId) || isLineBad(lineId)) return false
+    if (filmKey) {
+      if (!filmLineCanAttempt(filmKey, lineId)) return false
+      if (filmLineTrustOf(filmKey, lineId).state === 'failing') return false
+    }
+    return true
+  })
+  if (!eligible.length) return []
+  const sourceHost = hostOf(source.url)
+  const distinct = eligible.filter(item => !sourceHost || hostOf(item.url) !== sourceHost)
+  const same = eligible.filter(item => sourceHost && hostOf(item.url) === sourceHost)
+  const pool = distinct.length >= limit ? distinct : [...distinct, ...same]
+  const picked: FilmSource[] = []
+  const hosts = new Set<string>()
+  for (const item of pool) {
+    const h = hostOf(item.url)
+    if (h && hosts.has(h)) continue
+    picked.push(item)
+    if (h) hosts.add(h)
+    if (picked.length >= limit) break
+  }
+  if (picked.length < limit) {
+    for (const item of pool) {
+      if (picked.some(pick => pick.id === item.id)) continue
+      picked.push(item)
+      if (picked.length >= limit) break
+    }
+  }
+  return picked
+}
+
 function resolveSource(sources: FilmSource[], state: RoomState): FilmSource | null {
   if (!state.url) return null
   const list = sources.toSorted((a, b) => a.priority - b.priority)
@@ -701,6 +756,8 @@ export function Player({
   /** 首线等首帧时提前探活成功的备用线：8 秒换线直接用，不再盲选。 */
   const warmVerifiedRef = useRef<Set<string>>(new Set())
   const warmProbeAbortRef = useRef<AbortController | null>(null)
+  /** 起播换线前的首帧预检控制器：换线加载/手动换片/卸载时立即取消，避免多余网络与幽灵回调。 */
+  const preflightAbortRef = useRef<AbortController | null>(null)
   // 换线回调放进 ref：它每次渲染都是新函数，直接当 effect 依赖会让 12 秒计时反复重置。
   const onSwapSourceRef = useRef(onSwapSource)
   useEffect(() => {
@@ -1268,6 +1325,121 @@ export function Player({
     onAllSourcesFailedRef.current?.(summary, attempts)
   }
 
+  /** 真正切到备用线路：唯一消耗自动换线预算并触发 loadSource / 房间换源的入口。 */
+  const applyFailoverNext = (
+    source: FilmSource,
+    next: FilmSource,
+    diagnostic: Diagnostic,
+    resumeTime: number,
+    shouldPlay: boolean,
+  ) => {
+    if (!takeAutoSwapBudget(source)) {
+      finalizeAllFailures(source, '自动换线次数已用完')
+      return
+    }
+    // 人刚点过切线路：如果新线路只在这台设备不通，别偷偷留在老线路上。
+    // 让房间一起切到备用源，两端继续看同一条；否则 TA 在新线路、你在老线路，
+    // 表现就是「对方切了、我这边没切」。
+    if (state.event === 'sourceChange' && onSourceFallbackRef.current) {
+      setSourcePhase('loading')
+      setLoadError('')
+      setSwapNote({ filmId: state.filmId, text: describeSwap(source, next) })
+      showFailoverNotice(`当前线路没加载成功，已切到备用源「${lineName(next)}」；原因：你这台设备加载失败`, 7000)
+      onSourceFallbackRef.current(next)
+      return
+    }
+    setSourcePhase('loading')
+    setLoadError('')
+    setSwapNote({ filmId: state.filmId, text: describeSwap(source, next) })
+    const timeoutSwap = diagnostic.stage === '首帧超时' || /8 秒未出首帧/.test(diagnostic.reason || '')
+    showFailoverNotice(
+      timeoutSwap
+        ? `「${lineName(source)}」8 秒没出帧，已自动换到「${lineName(next)}」；原因：${diagnostic.reason || '首帧超时'}`
+        : `当前线路没加载成功，已切到备用源「${lineName(next)}」；原因：${diagnostic.reason || '加载失败'}`,
+      5000,
+    )
+    pendingTimeRef.current = Math.max(0, resumeTime)
+    pendingSetAtRef.current = Date.now()
+    pendingPlayRef.current = shouldPlay
+    failureDoneRef.current = false
+    void loadSourceRef.current(next, { resumeTime, play: shouldPlay, override: true })
+  }
+
+  /**
+   * 1.9.24 起播换线预检：目标线失败后，不再盲选下一条再干等 8 秒。
+   * 对预算内剩余候选（最多 2 条，保持整轮最多 3 条线路）并发挂 1px 隐藏 video 拉真实首帧，
+   * 谁先出帧就取消其余探测并加载谁；全部拿不到首帧时把预检结果并入尝试清单，明确报全失败。
+   */
+  const startPreflightFailover = (
+    source: FilmSource,
+    candidates: FilmSource[],
+    diagnostic: Diagnostic,
+    resumeTime: number,
+    shouldPlay: boolean,
+  ) => {
+    preflightAbortRef.current?.abort()
+    const controller = new AbortController()
+    preflightAbortRef.current = controller
+    const tokenAtStart = loadTokenRef.current
+    clearRetry()
+    destroyHls()
+    warmProbeAbortRef.current?.abort()
+    warmProbeAbortRef.current = null
+    warmVerifiedRef.current.clear()
+    setSourcePhase('loading')
+    setLoadError('')
+    setSourcingSeconds(0)
+    setStage(`并发预检备用线路（${candidates.length} 条）`)
+    setSwapNote({ filmId: state.filmId, text: `当前线路失败，正在预检 ${candidates.length} 条备用线路…` })
+    setLoadEpoch(value => value + 1)
+    const probeFilmKey = cmsFilmKeyOf(liveStateRef.current.filmId) || state.filmId
+    void (async () => {
+      let winner: FilmSource | undefined
+      const probeResults = await Promise.all(
+        candidates.map(async candidate => {
+          const lineId = cmsLineIdOf(candidate.id) || candidate.id
+          const result = await probeCmsFirstFrame(
+            probeFilmKey,
+            lineId,
+            { name: candidate.name, url: candidate.url, direct: true },
+            controller.signal,
+            4000,
+          ).catch(() => ({ ok: false as const, reason: '探测组件异常', ms: 0 }))
+          if (result.ok && !winner && !controller.signal.aborted) {
+            winner = candidate
+            const realFilmKey = cmsFilmKeyOf(liveStateRef.current.filmId)
+            if (realFilmKey) {
+              try {
+                recordFilmLineFirstFrame(realFilmKey, lineId, result.ms)
+              } catch {
+                // 首帧证据只是优化，本地存储失败不阻断换线
+              }
+            }
+            controller.abort()
+          }
+          return { candidate, result }
+        }),
+      )
+      if (preflightAbortRef.current === controller) preflightAbortRef.current = null
+      if (!winner && controller.signal.aborted) return
+      if (loadTokenRef.current !== tokenAtStart) return
+      if (winner) {
+        applyFailoverNext(source, winner, diagnostic, resumeTime, shouldPlay)
+        return
+      }
+      for (const item of probeResults) {
+        if (autoAttemptsRef.current.some(entry => entry.sourceId === item.candidate.id)) continue
+        const reason = item.result.ok ? '已取消' : item.result.reason || '未出首帧'
+        autoAttemptsRef.current.push({
+          sourceId: item.candidate.id,
+          name: item.candidate.name,
+          reason: `首帧预检未通过：${reason}`,
+        })
+      }
+      finalizeAllFailures(source, diagnostic.reason || '线路加载失败')
+    })()
+  }
+
   const failover = (source: FilmSource, diagnostic: Diagnostic) => {
     if (failureDoneRef.current) return
     failureDoneRef.current = true
@@ -1306,40 +1478,24 @@ export function Player({
     }
     const resumeTime = pendingTimeRef.current ?? (video?.currentTime ?? state.time)
     const shouldPlay = pendingPlayRef.current || Boolean(video && !video.paused)
+    const startupFailure = !startupReportedRef.current && !(video && video.currentTime > 0.5)
+    const remainingSlots = Math.max(0, AUTO_SWAP_LIMIT - autoAttemptsRef.current.length)
+    const preflightCandidates =
+      next && startupFailure && remainingSlots > 0
+        ? pickPreflightCandidates(source, list, triedSourceIdsRef.current, filmKey, remainingSlots)
+        : []
+    if (preflightCandidates.length > 0) {
+      startPreflightFailover(source, preflightCandidates, diagnostic, resumeTime, shouldPlay)
+      return
+    }
 
-    if (next && takeAutoSwapBudget(source)) {
-      // 人刚点过切线路：如果新线路只在这台设备不通，别偷偷留在老线路上。
-      // 让房间一起切到备用源，两端继续看同一条；否则 TA 在新线路、你在老线路，
-      // 表现就是「对方切了、我这边没切」。
-      if (state.event === 'sourceChange' && onSourceFallbackRef.current) {
-        setSourcePhase('loading')
-        setLoadError('')
-        setSwapNote({ filmId: state.filmId, text: describeSwap(source, next) })
-        showFailoverNotice(`当前线路没加载成功，已切到备用源「${lineName(next)}」；原因：你这台设备加载失败`, 7000)
-        onSourceFallbackRef.current(next)
-        return
-      }
-      setSourcePhase('loading')
-      setLoadError('')
-      setSwapNote({ filmId: state.filmId, text: describeSwap(source, next) })
-      const timeoutSwap = diagnostic.stage === '首帧超时' || /8 秒未出首帧/.test(diagnostic.reason || '')
-      showFailoverNotice(
-        timeoutSwap
-          ? `「${lineName(source)}」8 秒没出帧，已自动换到「${lineName(next)}」；原因：${diagnostic.reason || '首帧超时'}`
-          : `当前线路没加载成功，已切到备用源「${lineName(next)}」；原因：${diagnostic.reason || '加载失败'}`,
-        5000,
-      )
-      pendingTimeRef.current = Math.max(0, resumeTime)
-      pendingSetAtRef.current = Date.now()
-      pendingPlayRef.current = shouldPlay
-      failureDoneRef.current = false
-      void loadSourceRef.current(next, { resumeTime, play: shouldPlay, override: true })
+    if (next) {
+      applyFailoverNext(source, next, diagnostic, resumeTime, shouldPlay)
       return
     }
 
     // 只剩一条线，或者自动换线尝试 3 条都失败：错误卡逐条列明每条原因。
-    const exhausted = Boolean(next)
-    finalizeAllFailures(source, exhausted ? '自动换线次数已用完' : diagnostic.reason || '线路加载失败')
+    finalizeAllFailures(source, diagnostic.reason || '线路加载失败')
   }
 
   const scheduleRetry = (source: FilmSource, diagnostic: Diagnostic) => {
@@ -1485,6 +1641,8 @@ export function Player({
     if (!video) return
     clearRetry()
     destroyHls()
+    preflightAbortRef.current?.abort()
+    preflightAbortRef.current = null
     warmProbeAbortRef.current?.abort()
     warmProbeAbortRef.current = null
     warmVerifiedRef.current.clear()
@@ -1615,6 +1773,14 @@ export function Player({
     autoAttemptsRef.current = []
     setFinalAttempts([])
   }, [state.filmId, episodeLabel])
+
+  useEffect(
+    () => () => {
+      preflightAbortRef.current?.abort()
+      preflightAbortRef.current = null
+    },
+    [],
+  )
 
   // 只要本机在放，就每 4 秒发一次进度心跳。
   // 早先只有「上一次状态的发起方」才许发心跳：发起方一旦被切后台停住，两边就都没人报了，
