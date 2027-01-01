@@ -1,4 +1,10 @@
 import type { RoomEnv } from './room'
+import {
+  LINE_CIRCUIT_COOLDOWN_MS,
+  LINE_CIRCUIT_FAIL_THRESHOLD,
+  PLAYABLE_TAG_TTL_MS,
+  PLAYBACK_HEALTH_WINDOW_MS,
+} from '../../shared/playback-rules'
 
 /**
  * 播放遥测（轻量、无身份）：
@@ -15,6 +21,7 @@ const SOURCE_RE = /^[\p{L}\p{N}_.:\- ]{1,140}$/u
 const VERSION_RE = /^[0-9A-Za-z._-]{1,20}$/
 const RETENTION_MS = 30 * 24 * 3600 * 1000
 const MAX_BODY = 2048
+const FILM_KEY_RE = /^[a-z0-9]{1,40}$/
 
 export class PlaybackError extends Error {
   status: number
@@ -24,6 +31,54 @@ export class PlaybackError extends Error {
     this.status = status
     this.code = code
   }
+}
+
+let playbackSchemaReady: Promise<void> | null = null
+
+/** 表兼容旧 1.8/1.9 生产库：缺列就地 ALTER，不需要人工先跑迁移；失败下次请求重试。 */
+async function ensurePlaybackSchema(env: RoomEnv): Promise<void> {
+  if (!env.ROOM_DB) return
+  if (!playbackSchemaReady) {
+    playbackSchemaReady = (async () => {
+      await env.ROOM_DB!.prepare(
+        `CREATE TABLE IF NOT EXISTS playback_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          at INTEGER NOT NULL,
+          line_id TEXT NOT NULL,
+          source_id TEXT NOT NULL DEFAULT '',
+          kind TEXT NOT NULL,
+          ok INTEGER NOT NULL DEFAULT 0,
+          path TEXT NOT NULL DEFAULT '',
+          ms INTEGER NOT NULL DEFAULT 0,
+          reason TEXT NOT NULL DEFAULT '',
+          http_status INTEGER NOT NULL DEFAULT 0,
+          version TEXT NOT NULL DEFAULT '',
+          film_key TEXT NOT NULL DEFAULT '',
+          confirmed INTEGER NOT NULL DEFAULT 0
+        )`,
+      ).run()
+      for (const sql of [
+        "ALTER TABLE playback_events ADD COLUMN film_key TEXT NOT NULL DEFAULT ''",
+        'ALTER TABLE playback_events ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0',
+      ]) {
+        try {
+          await env.ROOM_DB!.prepare(sql).run()
+        } catch {
+          // 列已存在
+        }
+      }
+      await env.ROOM_DB!.prepare(
+        'CREATE INDEX IF NOT EXISTS idx_playback_events_film_at ON playback_events (film_key, at DESC)',
+      ).run()
+      await env.ROOM_DB!.prepare(
+        'CREATE INDEX IF NOT EXISTS idx_playback_events_line_at ON playback_events (line_id, at DESC)',
+      ).run()
+    })().catch(error => {
+      playbackSchemaReady = null
+      throw error
+    })
+  }
+  await playbackSchemaReady
 }
 
 function cleanReason(value: unknown): string {
@@ -73,18 +128,23 @@ export async function recordPlaybackEvent(
   const reason = cleanReason(body.reason)
   const versionRaw = typeof body.version === 'string' ? body.version.trim() : ''
   const version = VERSION_RE.test(versionRaw) ? versionRaw : ''
+  const filmKeyRaw = typeof body.filmKey === 'string' ? body.filmKey.trim().toLowerCase() : ''
+  const filmKey = FILM_KEY_RE.test(filmKeyRaw) ? filmKeyRaw : ''
+  // 硬定义：只有客户端明确确认「首帧 + 连续播放 5 秒」的成功才允许 confirmed=1。
+  const confirmed = kind === 'startup' && ok === 1 && body.confirmed === true ? 1 : 0
 
   if (!env.ROOM_DB) return { ok: true, recorded: false }
   try {
+    await ensurePlaybackSchema(env)
     await env.ROOM_DB.prepare(
-      `INSERT INTO playback_events (at, line_id, source_id, kind, ok, path, ms, reason, http_status, version)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO playback_events (at, line_id, source_id, kind, ok, path, ms, reason, http_status, version, film_key, confirmed)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-      .bind(Date.now(), lineId, sourceId, kind, ok, path, ms, reason, httpStatus, version)
+      .bind(Date.now(), lineId, sourceId, kind, ok, path, ms, reason, httpStatus, version, filmKey, confirmed)
       .run()
     return { ok: true, recorded: true }
   } catch {
-    // 表还没建 / D1 抖动：静默丢弃，播放端不感知。
+    // D1 抖动：静默丢弃，播放端不感知。
     return { ok: true, recorded: false }
   }
 }
@@ -245,5 +305,129 @@ export async function getPlaybackStats(env: RoomEnv, daysInput = 7): Promise<Pla
       ...base,
       unavailable: error instanceof Error ? error.message : '遥测表读取失败',
     }
+  }
+}
+
+export type FilmPlaybackLineHealth = {
+  lineId: string
+  sourceId: string
+  attempts24h: number
+  successes24h: number
+  failures24h: number
+  successRate: number | null
+  consecutiveFailures: number
+  lastSuccessAt: number
+  lastFailureAt: number
+  lastFailureReason: string
+  circuit: 'closed' | 'open' | 'half_open'
+  circuitOpenUntil: number
+  playable: boolean
+  expiresAt: number
+}
+
+export type FilmPlaybackHealth = {
+  filmKey: string
+  windowHours: 24
+  generatedAt: number
+  lines: FilmPlaybackLineHealth[]
+}
+
+type FilmEventRow = {
+  line_id: string
+  source_id: string
+  kind: string
+  ok: number
+  confirmed: number
+  path: string | null
+  ms: number
+  reason: string | null
+  http_status: number | null
+  at: number
+}
+
+/** 按「影片 × 线路」聚合最近 24h 真实成功硬口径，并计算熔断/冷却状态。 */
+export async function getFilmPlaybackHealth(env: RoomEnv, filmKeyInput: string): Promise<FilmPlaybackHealth> {
+  const filmKey = String(filmKeyInput || '').trim().toLowerCase()
+  const now = Date.now()
+  const base: FilmPlaybackHealth = { filmKey, windowHours: 24, generatedAt: now, lines: [] }
+  if (!FILM_KEY_RE.test(filmKey) || !env.ROOM_DB) return base
+  try {
+    await ensurePlaybackSchema(env)
+    // 24h 窗口算成功率；可播标签 TTL 最长 72h，所以读取 72h 内的最近成功/失败。
+    const since = now - Math.max(PLAYBACK_HEALTH_WINDOW_MS, PLAYABLE_TAG_TTL_MS)
+    const rateSince = now - PLAYBACK_HEALTH_WINDOW_MS
+    const { results } = await env.ROOM_DB.prepare(
+      `SELECT line_id, source_id, kind, ok, confirmed, path, ms, reason, http_status, at
+       FROM playback_events WHERE film_key = ? AND at >= ? ORDER BY at DESC LIMIT 1000`,
+    )
+      .bind(filmKey, since)
+      .all<FilmEventRow>()
+    const rows = results ?? []
+    const buckets = new Map<string, FilmEventRow[]>()
+    for (const row of rows) {
+      const bucket = buckets.get(row.line_id)
+      if (bucket) bucket.push(row)
+      else buckets.set(row.line_id, [row])
+    }
+    const lines: FilmPlaybackLineHealth[] = [...buckets.entries()].map(([lineId, list]) => {
+      const sorted = [...list].sort((a, b) => b.at - a.at)
+      let attempts = 0
+      let successes = 0
+      let failures = 0
+      let consecutiveFailures = 0
+      let countedSinceSuccess = false
+      let lastSuccessAt = 0
+      let lastFailureAt = 0
+      let lastFailureReason = ''
+      let sourceId = ''
+      for (const row of sorted) {
+        if (!sourceId && row.source_id) sourceId = row.source_id
+        const isConfirmedSuccess = row.kind === 'startup' && row.ok === 1 && row.confirmed === 1
+        const isFailure = (row.kind === 'startup' || row.kind === 'fatal') && row.ok === 0
+        if (isConfirmedSuccess) {
+          if (row.at >= rateSince) attempts += 1
+          if (row.at >= rateSince) successes += 1
+          if (row.at > lastSuccessAt) lastSuccessAt = row.at
+          countedSinceSuccess = true
+        } else if (isFailure) {
+          if (row.at >= rateSince) attempts += 1
+          if (row.at >= rateSince) failures += 1
+          if (row.at > lastFailureAt) {
+            lastFailureAt = row.at
+            lastFailureReason = cleanReason(row.reason) || `HTTP ${row.http_status ?? '未知'}`
+          }
+          if (!countedSinceSuccess) consecutiveFailures += 1
+        }
+      }
+      const circuitOpenUntil = consecutiveFailures >= LINE_CIRCUIT_FAIL_THRESHOLD && lastFailureAt
+        ? lastFailureAt + LINE_CIRCUIT_COOLDOWN_MS
+        : 0
+      const circuit: FilmPlaybackLineHealth['circuit'] = consecutiveFailures >= LINE_CIRCUIT_FAIL_THRESHOLD
+        ? now < circuitOpenUntil
+          ? 'open'
+          : 'half_open'
+        : 'closed'
+      const playable = lastSuccessAt > 0 && lastSuccessAt > lastFailureAt && now - lastSuccessAt <= PLAYABLE_TAG_TTL_MS
+      return {
+        lineId,
+        sourceId,
+        attempts24h: attempts,
+        successes24h: successes,
+        failures24h: failures,
+        successRate: attempts > 0 ? Math.round((successes / attempts) * 1000) / 10 : null,
+        consecutiveFailures,
+        lastSuccessAt,
+        lastFailureAt,
+        lastFailureReason,
+        circuit,
+        circuitOpenUntil,
+        playable,
+        expiresAt: lastSuccessAt > 0 ? lastSuccessAt + PLAYABLE_TAG_TTL_MS : 0,
+      }
+    })
+    lines.sort((a, b) => b.attempts24h - a.attempts24h || a.lineId.localeCompare(b.lineId))
+    return { ...base, lines }
+  } catch {
+    return { ...base, lines: [] }
   }
 }

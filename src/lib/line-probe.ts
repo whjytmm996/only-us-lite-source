@@ -351,6 +351,7 @@ export async function probeLine(
 }
 
 import { LINE_HEALTH_LABELS } from '../../shared/line-vocabulary'
+import { filmLineTrustOf } from './playback-trust'
 
 export function speedFailText(speed: LineSpeed | undefined): string {
   if (!speed) return '检测中'
@@ -396,8 +397,19 @@ function speedLabelFromMs(ms: number, slow = 0): LineSpeedLabel {
  *
  * 优先级：锁定 > 最近真实失败 > 坏线阈值 > 最近成功速度 > 仅慢线。
  */
-export function lineSpeedLabel(lineId: string): LineSpeedLabel | null {
+export function lineSpeedLabel(lineId: string, filmKey?: string): LineSpeedLabel | null {
   if (!lineId) return null
+  // 有影片上下文时，「可播」只认该片 × 该线最近 72h 内真实 5 秒确认成功；过期/无记录一律「待验证」。
+  // 线路级的跨片失败/锁定不覆盖本片账本，避免 A 片把 B 片能播的线一起锁死。
+  if (filmKey) {
+    const trust = filmLineTrustOf(filmKey, lineId)
+    if (trust.state === 'playable') {
+      return { text: trust.tag, tone: trust.tag === LINE_HEALTH_LABELS.fast ? 'fast' : 'ok' }
+    }
+    if (trust.state === 'circuit_open') return { text: LINE_HEALTH_LABELS.locked, tone: 'locked' }
+    if (trust.state === 'failing') return { text: lineFailReasonText(trust.reason), tone: 'bad' }
+    return { text: LINE_HEALTH_LABELS.pending, tone: 'checking' }
+  }
   if (isLineLocked(lineId)) return { text: LINE_HEALTH_LABELS.locked, tone: 'locked' }
   const health = lineHealthOf(lineId)
   if (!health) return null

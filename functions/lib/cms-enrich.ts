@@ -420,11 +420,13 @@ async function writeRatingPool(env: { ROOM_DB?: unknown }, entries: RatedPoolEnt
 }
 
 function cacheRecordToPoolEntry(cacheKey: string, record: CacheRecord, now: number): RatedPoolEntry | null {
-  const tmdb = record.tmdb && Number(record.tmdb.voteAverage) > 0 ? record.tmdb : null
-  const douban = record.douban && Number(record.douban.voteAverage) > 0 ? record.douban : null
-  // 1.9.19 统一权威分：有豆瓣用豆瓣，没有再回退 TMDB；同片全站只认这一套优先级，避免 8.3/5.9 并存。
-  const enrichment = douban
-    ? tmdb
+  // 1.9.20 固定主源：TMDB 主档有可靠评分时只用 TMDB，豆瓣只在 TMDB 没有可靠评分时回退并标 douban。
+  const tmdbHasRating = Boolean(record.tmdb && isReliableRating(record.tmdb.voteAverage, record.tmdb.voteCount))
+  const douban = record.douban && isReliableRating(record.douban.voteAverage, record.douban.voteCount) ? record.douban : null
+  const tmdb = record.tmdb ?? null
+  const enrichment = tmdbHasRating && tmdb
+    ? { ...tmdb, source: 'tmdb' as const }
+    : tmdb && douban
       ? {
           ...tmdb,
           ...douban,
@@ -433,10 +435,11 @@ function cacheRecordToPoolEntry(cacheKey: string, record: CacheRecord, now: numb
           tmdbMediaType: tmdb.tmdbMediaType ?? douban.tmdbMediaType,
           poster: douban.poster || tmdb.poster,
           overview: douban.overview || tmdb.overview,
+          title: tmdb.title || douban.title,
+          year: tmdb.year || douban.year,
         }
-      : douban
-    : tmdb
-  if (!enrichment) return null
+      : douban ?? tmdb
+  if (!enrichment || !isReliableRating(enrichment.voteAverage, enrichment.voteCount)) return null
   const year = String(enrichment.year || normYear(cacheKey.split('|')[1] || '') || '').trim()
   const displayName = (enrichment.title || '').trim()
   if (!displayName) return null
@@ -446,7 +449,8 @@ function cacheRecordToPoolEntry(cacheKey: string, record: CacheRecord, now: numb
     name: displayName,
     sourceName,
     year: year || normYear(cacheKey.split('|')[1] ?? ''),
-    episodeCount: enrichment.tmdbMediaType === 'tv' ? 2 : 1,
+    // 评分池缓存没有采集站线路，不编造集数；0 表示「未知」，由卡片省略集数槽位、详情实时片源回填。
+    episodeCount: 0,
     lineCount: 1,
     siteCount: 1,
     enrichment: {
@@ -735,19 +739,9 @@ export async function refreshRatingPool(
           const subject = await getDoubanSubject(picked.item.id, 0)
           const douban = toDoubanEnrichment(picked.item, subject)
           if (!(Number(douban.voteAverage) > 0)) continue
+          // 不把豆瓣分写进 TMDB 主档：保留 TMDB 原始身份，评分回退由统一主源规则在读取时决定。
           const nextRecord: CacheRecord = record.tmdb
-            ? {
-                ...record,
-                tmdb: {
-                  ...record.tmdb,
-                  voteAverage: douban.voteAverage,
-                  voteCount: douban.voteCount,
-                  ...(record.tmdb.poster ? {} : douban.poster ? { poster: douban.poster } : {}),
-                  ...(record.tmdb.overview ? {} : douban.overview ? { overview: douban.overview } : {}),
-                },
-                douban,
-                doubanChecked: true,
-              }
+            ? { ...record, douban, doubanChecked: true }
             : { ...record, douban, doubanChecked: true }
           const entry = cacheRecordToPoolEntry(cacheKey, nextRecord, startedAt)
           if (!entry) continue
@@ -1085,8 +1079,8 @@ export async function classifyCmsFilms(
     if (enrichment) {
       // TMDB 命中但票数不足没有可靠评分时，不把 doubanChecked 置 true：下一阶段用豆瓣补评分，
       // 补到就合并进 TMDB 主档并写入评分池，解决「今晚可看」绝大多数无分的供给缺口。
-      const hasRating = Number(enrichment.voteAverage) > 0
-      entry.record = { ...entry.record, tmdbChecked: true, tmdb: enrichment, doubanChecked: hasRating, douban: null }
+      const hasRating = isReliableRating(enrichment.voteAverage, enrichment.voteCount)
+      entry.record = { ...entry.record, tmdbChecked: true, tmdb: hasRating ? { ...enrichment, source: 'tmdb' } : enrichment, doubanChecked: hasRating, douban: null }
       entry.tmdbChecked = true
       entry.doubanChecked = hasRating
       matches[entry.film.key] = enrichment
@@ -1101,7 +1095,7 @@ export async function classifyCmsFilms(
 
   // 第二阶段：TMDB 没命中，或命中但没有可靠评分的，再查豆瓣（最多 16 条建议 + 8 条详情）。
   const needsDoubanRating = (record: CacheRecord): boolean =>
-    !record.tmdb || !(Number(record.tmdb.voteAverage) > 0)
+    !record.tmdb || !isReliableRating(record.tmdb.voteAverage, record.tmdb.voteCount)
   const needDouban = active
     .filter(entry => entry.tmdbChecked && needsDoubanRating(entry.record) && !entry.doubanChecked)
     .slice(0, DOUBAN_BATCH_LIMIT)
@@ -1133,13 +1127,16 @@ export async function classifyCmsFilms(
 
   const mergeDoubanRating = (base: CmsEnrichment | null | undefined, douban: CmsEnrichment): CmsEnrichment => {
     if (!base) return douban
-    if (!(Number(douban.voteAverage) > 0)) return base
+    // 固定主源：TMDB 已有可靠评分就不让豆瓣覆盖分数与来源；只有 TMDB 缺可靠评分时才用豆瓣回退并标 douban。
+    if (isReliableRating(base.voteAverage, base.voteCount)) {
+      return { ...base, source: 'tmdb', ...(douban.doubanId ? { doubanId: douban.doubanId } : {}) }
+    }
+    if (!isReliableRating(douban.voteAverage, douban.voteCount)) return base
     return {
       ...base,
       ...(douban.doubanId ? { doubanId: douban.doubanId } : {}),
       voteAverage: douban.voteAverage,
       voteCount: douban.voteCount,
-      // 评分来源跟着权威分一起切到豆瓣，不能继续挂着 tmdb 的 source 却显示豆瓣分。
       source: 'douban',
       ...(base.poster ? {} : douban.poster ? { poster: douban.poster } : {}),
       ...(base.overview ? {} : douban.overview ? { overview: douban.overview } : {}),

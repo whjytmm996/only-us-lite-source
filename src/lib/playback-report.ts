@@ -11,6 +11,9 @@ export type PlaybackReportEvent = {
   ok: boolean
   lineId: string
   sourceId: string
+  filmKey?: string
+  /** 硬定义确认：仅 startup 成功且首帧 + 连续播放 >= 5 秒后传 true。 */
+  confirmed?: boolean
   path?: LinePath
   ms?: number
   reason?: string
@@ -42,6 +45,8 @@ export function reportPlaybackEvent(event: PlaybackReportEvent): void {
     ok: event.ok,
     lineId: event.lineId.slice(0, 100),
     sourceId: event.sourceId.slice(0, 140),
+    filmKey: event.filmKey ? event.filmKey.toLowerCase().slice(0, 40) : undefined,
+    confirmed: event.confirmed === true,
     path: event.path,
     ms: typeof event.ms === 'number' && Number.isFinite(event.ms) ? Math.max(0, Math.round(event.ms)) : undefined,
     reason: event.reason ? event.reason.slice(0, 120) : undefined,

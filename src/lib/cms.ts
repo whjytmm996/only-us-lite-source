@@ -7,6 +7,7 @@
 } from './library'
 import type { LinePath } from './line-probe'
 import { buildLineEpisodeMeta } from './episodes'
+import { canonicalRatingFrom } from '../../shared/playback-rules'
 
 /**
  * 苹果CMS（MacCMS v10）采集接口共享模型。
@@ -213,7 +214,7 @@ export async function browseCms(query: string, signal?: AbortSignal): Promise<Cm
 }
 
 /** 首页可播片单缓存：按上海自然日固定一份快照，刷新不重拉、不覆盖当天已识别的片单。 */
-const HOME_CACHE_KEY = 'only-us-cms-home-v11'
+const HOME_CACHE_KEY = 'only-us-cms-home-v12'
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 function shanghaiDayKey(now = Date.now()): string {
   return new Date(now + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10)
@@ -311,6 +312,11 @@ export function applyCmsRecognition(film: CmsBrowseFilm, match: CmsRecognition):
           : '剧集'
   const { score: _rawScore, ...rest } = film
   void _rawScore
+  const rating = canonicalRatingFrom({
+    voteAverage: match.voteAverage,
+    voteSource: match.source,
+    voteCount: match.voteCount,
+  })
   return {
     ...rest,
     sourceTitle: film.sourceTitle || film.name,
@@ -322,8 +328,8 @@ export function applyCmsRecognition(film: CmsBrowseFilm, match: CmsRecognition):
     genres: genres.length > 0 ? genres : film.genres,
     category,
     ...(match.runtime ? { runtime: match.runtime } : {}),
-    ...(typeof match.voteAverage === 'number' && match.voteAverage > 0
-      ? { voteAverage: match.voteAverage, voteSource: match.source }
+    ...(rating
+      ? { voteAverage: rating.value, voteSource: rating.source }
       : { voteSource: 'none' as const }),
     verifiedBy: match.source,
     ...(match.tmdbId ? { tmdbId: match.tmdbId } : {}),

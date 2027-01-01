@@ -21,6 +21,7 @@
  *  14) node scripts/audit/copy-prod-smoke.mjs （生产文案契约，10 项）
  *  15) node scripts/audit/solo-viewing-audit.mjs（单人观看 B 方案回归，43 项）
  *  16) node scripts/audit/p1-episode-line-gate.mjs（多集默认选集 + 默认线路干净/稳定 + 续播询问回归，19 项）
+ *  17) node scripts/audit/playback-trust-audit.mjs（5秒确认/标签动态化/冷启动首帧/换源收口/熔断恢复/数据同源 22 项）
  *   任一步失败 → 退出码非 0，不得宣称发布成功。
  *
  * 只做实测、不部署：
@@ -377,9 +378,19 @@ runStep(
 )
 
 runStep(
-  '多集默认选集与未抽检线路确认回归（P1 12 项）',
+  '多集默认选集与未抽检线路确认回归（P1 19 项）',
   process.execPath,
   [join(REPO, 'scripts', 'audit', 'p1-episode-line-gate.mjs')],
+  {
+    env: { ...childEnv, BASE },
+    timeout: 240000,
+  },
+)
+
+runStep(
+  '起播可靠性与数据同源回归（信任 22 项）',
+  process.execPath,
+  [join(REPO, 'scripts', 'audit', 'playback-trust-audit.mjs'), '--out', join(REPORT_DIR, 'playback-trust.json')],
   {
     env: { ...childEnv, BASE },
     timeout: 240000,

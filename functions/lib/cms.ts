@@ -12,6 +12,7 @@ import { createSigner, type HlsEnv, type HlsSigner } from './hls'
 import { readRatedPool, type CmsEnrichment, type RatedPoolEntry } from './cms-enrich'
 import type { RoomEnv } from './room'
 import cmsSources from './cms-sources.json'
+import { seriesPlayableEpisodeCount } from '../../src/lib/episodes'
 
 /**
  * 苹果CMS 采集站聚合（Pages Functions 侧）。
@@ -229,31 +230,6 @@ function parseEpisodeRef(name: string): { number: number; part: string | null } 
 
 function episodeNumber(name: string): number | null {
   return parseEpisodeRef(name)?.number ?? null
-}
-
-function canonicalEpisodeStats(episodes: CmsEpisode[]): { mainCount: number; maxNumber: number } {
-  // 分段按「期号#分P」去重；期数 mainCount 再按纯期号去重，同一期的上/下只算一期。
-  const seenKeys = new Set<string>()
-  const periodNumbers = new Set<number>()
-  const explicit: number[] = []
-  let unnumbered = 0
-  for (const episode of episodes) {
-    const name = episode.name || ''
-    if (/(预告|花絮|特辑|彩蛋|解说|片段|幕后|抢先看)/.test(name)) continue
-    const ref = parseEpisodeRef(name)
-    if (ref === null) {
-      unnumbered += 1
-      continue
-    }
-    const key = `${ref.number}#${ref.part ?? ''}`
-    if (seenKeys.has(key)) continue
-    seenKeys.add(key)
-    periodNumbers.add(ref.number)
-    explicit.push(ref.number)
-  }
-  const mainCount = periodNumbers.size + unnumbered
-  const maxNumber = explicit.length ? Math.max(...explicit) : mainCount
-  return { mainCount, maxNumber }
 }
 
 /**
@@ -549,7 +525,8 @@ function moodsOf(genres: string[]): string[] {
 }
 
 function toBrowseFilm(film: CollectedFilm, options: { includeRawScore?: boolean } = {}): CmsBrowseFilm {
-  const episodes = film.lines.reduce((max, line) => Math.max(max, canonicalEpisodeStats(line.episodes).maxNumber), 0)
+  // 卡片/详情/选集/播放器共用「实际可播集数」：跨线路按真实集号取并集，缺集不拿最大集号凑数。
+  const episodes = seriesPlayableEpisodeCount(film.lines)
   const enrich = film.enrich
   const genres = enrich ? standardGenres(film) : genreKeywordInCmsType(film.type)
   const category = enrich || genres.length > 0 ? categoryOf(film, genres, episodes) : undefined
@@ -601,7 +578,7 @@ function poolEntryToBrowseFilm(entry: RatedPoolEntry): CmsBrowseFilm | null {
   if (isAdultMeta(name, type) || isAdultMeta(sourceName, type)) return null
   if (isLiveEventFilm({ name: sourceName, type } as CollectedFilm)) return null
   const genres = standardGenres({ type, enrich })
-  const episodes = Math.max(1, Number(entry.episodeCount) || 1)
+  const episodes = Math.max(0, Number(entry.episodeCount) || 0)
   const category = categoryOf({ type, enrich }, genres, episodes)
   const runtime = enrich.runtime
   return {

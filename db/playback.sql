@@ -12,8 +12,11 @@ CREATE TABLE IF NOT EXISTS playback_events (
   ms          INTEGER NOT NULL DEFAULT 0,
   reason      TEXT NOT NULL DEFAULT '',
   http_status INTEGER NOT NULL DEFAULT 0,
-  version     TEXT NOT NULL DEFAULT ''
+  version     TEXT NOT NULL DEFAULT '',
+  film_key    TEXT NOT NULL DEFAULT '',     -- 影片键（哈希 key，不存片名）
+  confirmed   INTEGER NOT NULL DEFAULT 0    -- 1 = 已确认首帧 + 连续播放 5 秒
 );
 
 CREATE INDEX IF NOT EXISTS idx_playback_events_at ON playback_events (at DESC);
 CREATE INDEX IF NOT EXISTS idx_playback_events_line ON playback_events (line_id, at DESC);
+CREATE INDEX IF NOT EXISTS idx_playback_events_film_at ON playback_events (film_key, at DESC);

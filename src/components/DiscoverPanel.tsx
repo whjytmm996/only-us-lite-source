@@ -40,6 +40,7 @@ import { DoubanPanel } from './DoubanPanel'
 import { isCmsApi, parseHttpUrl } from '../lib/sources'
 import { lastLineOf } from '../lib/last-line'
 import { warmSourceHosts } from '../lib/preconnect'
+import { canonicalRatingFrom } from '../../shared/playback-rules'
 import { CmsSources } from './CmsSources'
 import { LineGateDialog } from './LineGateDialog'
 import { ackLinePlay, cmsLinePlayRisk, isLinePlayAcked, type LinePlayRisk } from '../lib/line-gate'
@@ -49,6 +50,7 @@ import {
   browseCmsHome,
   readCachedCmsHome,
   parseCmsSourceId,
+  parseCmsFilmId,
   recognizeCmsFilms,
   writeCachedCmsHome,
   type CmsBrowseFilm,
@@ -234,9 +236,10 @@ function heroReasonFor(item: CatalogFilm): string {
 function localSourceLineLabels(source: PlaybackSource, titleName?: string): { trust: '已验证' | '未抽检' | '已标水印'; speed: LineSpeedLabel } {
   const lineId = parseCmsSourceId(source.id)?.lineId
   if (lineId) {
+    const filmKey = source.filmId ? parseCmsFilmId(source.filmId)?.key : undefined
     return {
       trust: lineTrustLabel(lineId, source.name, titleName),
-      speed: lineSpeedLabel(lineId) ?? { text: '检测中', tone: 'checking' },
+      speed: lineSpeedLabel(lineId, filmKey) ?? { text: '检测中', tone: 'checking' },
     }
   }
   // 本机手填片源没有后台三点抽检，不能冒称“已验证”；可用性只按本机最近一次检查结果。
@@ -988,24 +991,17 @@ function DoubanReview({ review }: { review: DoubanSubject['reviews'][number] }) 
 }
 
 function DoubanDetailBlock({ douban, hasOverview }: { douban: DoubanSubject; hasOverview: boolean }) {
-  const rating = typeof douban.rating === 'number' && douban.rating > 0 ? douban.rating : null
   const reviews = douban.reviews.slice(0, 3)
   const introOnly = !hasOverview && Boolean(douban.intro)
-  if (!rating && reviews.length === 0 && !introOnly) return null
+  if (reviews.length === 0 && !introOnly) return null
 
   return (
-    <section className="dt-douban" aria-label="豆瓣评分与短评">
+    <section className="dt-douban" aria-label="豆瓣短评与资料">
       <div className="dt-douban-head">
         <div>
-          <h3>豆瓣</h3>
-          <p>评分与短评来自豆瓣，只补资料，不改变上面的片源。</p>
+          <h3>豆瓣短评</h3>
+          <p>短评与资料来自豆瓣，只补资料；评分以页面顶部的主源与来源为准。</p>
         </div>
-        {rating && (
-          <div className="dt-douban-score">
-            <strong>{rating.toFixed(1)}</strong>
-            <em>{douban.ratingCount ? `${(douban.ratingCount / 10000).toFixed(1)} 万人评` : '豆瓣评分'}</em>
-          </div>
-        )}
       </div>
 
       {introOnly && <p className="dt-douban-intro">{douban.intro}</p>}
@@ -1316,18 +1312,12 @@ function CatalogDetailPanel({
     },
     [],
   )
-  const score = typeof detail.voteAverage === 'number' && detail.voteAverage > 0 ? detail.voteAverage : 0
-  const doubanScore = douban && typeof douban.rating === 'number' && douban.rating > 0 ? douban.rating : 0
-  const doubanVotes = douban?.ratingCount ?? 0
-  // 满分/接近满分但票数少或来源单一：不展示失真数字，只给「暂无可靠评分」。
-  const doubanReliable = doubanScore > 0 && (doubanScore < 9.9 || doubanVotes >= 5000)
-  const tmdbReliable = score > 0 && (score < 9.9 || (doubanScore >= 9.9 && doubanVotes >= 5000))
-  // 全站一个权威分：有可靠豆瓣分就只展示豆瓣，否则 TMDB；不再同页并排两个数字。
-  const primaryRating = doubanReliable
-    ? { source: '豆瓣', value: doubanScore.toFixed(1) }
-    : tmdbReliable
-      ? { source: 'TMDB', value: score.toFixed(1) }
-      : null
+  // 全站一个权威分：直接读聚合实体上的主源（TMDB 主档，TMDB 无可靠分才回退豆瓣并标来源）。
+  // 不再用详情页异步补拉的豆瓣资料覆盖，避免卡片 TMDB 8.4 / 详情豆瓣 7.9 同片不同分。
+  const canonicalRating = canonicalRatingFrom(detail)
+  const primaryRating = canonicalRating
+    ? { source: canonicalRating.label, value: canonicalRating.value.toFixed(1) }
+    : null
   const seasonEpisodeCount = (detail.seasons ?? []).reduce(
     (max, season) => Math.max(max, season.episodeCount || 0),
     0,
@@ -2055,11 +2045,13 @@ function cmsBrowseToCatalog(film: CmsBrowseFilm): CatalogFilm {
     genres: film.genres && film.genres.length > 0 ? film.genres.map(item => fixCopyText(item)) : undefined,
     overview: film.overview || undefined,
     runtime: film.runtime || undefined,
-    // 只展示 TMDB / 豆瓣可信评分；采集站 vod_score 只用于内部排序，绝不冒名推荐分。
-    // 来源一律跟着评分走：旧缓存缺 voteSource 时回退 verifiedBy，不能再出现「有分没来源」。
-    ...(typeof film.voteAverage === 'number' && film.voteAverage > 0
-      ? { voteAverage: film.voteAverage, voteSource: film.voteSource && film.voteSource !== 'none' ? film.voteSource : film.verifiedBy ?? 'none' }
-      : { voteSource: 'none' as const }),
+    // 只展示聚合实体的固定主源评分（TMDB 优先，缺可靠 TMDB 分时回退豆瓣并标来源）。
+    ...(() => {
+      const rating = canonicalRatingFrom(film)
+      return rating
+        ? { voteAverage: rating.value, voteSource: rating.source }
+        : { voteSource: 'none' as const }
+    })(),
     ...(film.verifiedBy ? { verifiedBy: film.verifiedBy } : {}),
     ...(film.region ? { region: film.region } : {}),
     rawType: film.type ? fixCopyText(film.type) : undefined,
