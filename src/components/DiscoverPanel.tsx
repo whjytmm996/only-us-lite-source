@@ -794,10 +794,15 @@ function CatalogResultCard({
             onLoad={event => {
               const img = event.currentTarget
               setPosterLoaded(true)
-              // 低清糊图不硬撑大图：自然宽高不足 2:3 海报底线就降级为占位卡（见 .catalog-cover-fallback）。
-              if (img.naturalWidth > 0 && (img.naturalWidth < 200 || img.naturalHeight < 280 || img.naturalWidth / img.naturalHeight < 0.52)) {
-                setPosterLow(true)
+              // 低清糊图不硬撑大图：用无 srcset 的探针图读取真实位图尺寸（srcset 下 img.naturalWidth 会被密度换算成布局宽，不能当像素宽），
+              // 低于 140×200 或比例明显不是海报才降级占位（见 .catalog-cover-fallback）；179×270 的正常老海报保留。
+              const probe = new Image()
+              probe.onload = () => {
+                if (probe.naturalWidth > 0 && (probe.naturalWidth < 140 || probe.naturalHeight < 200 || probe.naturalWidth / probe.naturalHeight < 0.5)) {
+                  setPosterLow(true)
+                }
               }
+              probe.src = img.currentSrc || img.src
             }}
             onError={() => setPosterBroken(true)}
           />
