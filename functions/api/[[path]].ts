@@ -23,7 +23,7 @@ import {
   recordBlockedHit,
   type RateClass,
 } from '../lib/access'
-import { cleanupPlaybackEvents, PlaybackError, recordPlaybackEvent } from '../lib/playback'
+import { cleanupPlaybackEvents, getFilmPlaybackHealth, PlaybackError, recordPlaybackEvent } from '../lib/playback'
 
 type Ctx = {
   request: Request
@@ -451,6 +451,7 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
     const isLibraryItem = /^\/library\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(path)
     const isAdmin = path === '/admin' || path.startsWith('/admin/')
     const isPlaybackReport = path === '/playback/report'
+    const isPlaybackHealth = path === '/playback/health'
     const isFeedback = path === '/feedback'
     const isCmsRecognize = path === '/cms/recognize'
     if (method !== 'GET' && method !== 'HEAD' && !isRoom && !isLibraryRoot && !isLibraryItem && !isAdmin && !isPlaybackReport && !isFeedback && !isCmsRecognize) {
@@ -528,7 +529,7 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
       } else if (path.startsWith('/room/') || isLibraryRoot || isLibraryItem) {
         cls = 'room'
         limit = Number(cfg.rl_room_per_min) || 120
-      } else if (isPlaybackReport) {
+      } else if (isPlaybackReport || isPlaybackHealth) {
         cls = 'telemetry'
         limit = 120
       }
@@ -564,6 +565,16 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
       }
     }
 
+    // 影片 × 线路的 24h 真实播放成功率 / 连续失败熔断 / 可播有效期内状态；只读聚合，不暴露原始事件。
+    if (isPlaybackHealth) {
+      const filmKey = (url.searchParams.get('film') ?? '').trim().toLowerCase()
+      if (!/^[a-z0-9]{1,40}$/.test(filmKey)) {
+        return json({ error: '缺少有效的影片标识', code: 'invalid_film' }, { status: 400 })
+      }
+      const health = await getFilmPlaybackHealth(ctx.env, filmKey)
+      return json(health, { headers: { 'cache-control': 'no-store' } })
+    }
+
     if (path === '/feedback' && method === 'POST') {
       try {
         return json(await createFeedbackTicket(ctx.request, ctx.env))
@@ -587,7 +598,7 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
       const shanghaiNow = nowMs + 8 * 60 * 60 * 1000
       const dayKey = new Date(shanghaiNow).toISOString().slice(0, 10)
       const nextShanghaiMidnight = (Math.floor(shanghaiNow / 86_400_000) + 1) * 86_400_000 - 8 * 60 * 60 * 1000
-      cacheUrl.searchParams.set('v', '13')
+      cacheUrl.searchParams.set('v', '14')
       cacheUrl.searchParams.set('day', dayKey)
       const fresh = url.searchParams.get('fresh') === '1'
       return await cachedCmsSearch(ctx, cacheUrl, () => browseCmsHome(ctx.env), fresh, Math.max(60_000, nextShanghaiMidnight - nowMs))
@@ -642,7 +653,7 @@ export async function onRequest(ctx: Ctx): Promise<Response> {
       // 缓存键和业务查询分开：全角/大小写/多余空白都归一，原 query 仍原样交给采集站。
       // 响应结构升级（films + adultFilms 分区）时换缓存代际，避免上线后十分钟内读到旧的混合结果。
       cacheUrl.searchParams.set('wd', upstreamQuery.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim())
-      cacheUrl.searchParams.set('v', '4')
+      cacheUrl.searchParams.set('v', '5')
       const fresh = url.searchParams.get('fresh') === '1'
       cacheUrl.searchParams.delete('fresh')
       return await cachedCmsSearch(

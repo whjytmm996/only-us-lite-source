@@ -22,6 +22,14 @@ import {
   sourceRouteOf,
 } from '../lib/line-probe'
 import { reportPlaybackEvent } from '../lib/playback-report'
+import {
+  filmLineCanAttempt,
+  filmLineTrustOf,
+  hasFreshFirstFrameProbe,
+  hasVerifiedFilmLine,
+  recordFilmLineAttempt,
+} from '../lib/playback-trust'
+import { MAX_STARTUP_LINES, PLAYBACK_SUCCESS_CONFIRM_MS } from '../../shared/playback-rules'
 import type { FilmSource } from '../lib/library'
 import type { ReactionKind, ReactionPayload, RoomState, SyncEvent } from '../lib/types'
 import type { PartnerView } from '../lib/use-room'
@@ -366,6 +374,12 @@ const AUTO_SWAP_LIMIT = 3
 
 type AutoAttempt = { sourceId: string; name: string; reason: string }
 
+/** 从房间/片源里的 cms filmId 取回稳定 filmKey，仅接受短 key（与后端遥测白名单一致）。 */
+function cmsFilmKeyOf(filmId: string | undefined): string {
+  const match = /^cms-([a-z0-9]{1,40})(?:-|$)/.exec(String(filmId || '').trim().toLowerCase())
+  return match?.[1] ?? ''
+}
+
 function hostOf(url: string): string {
   try {
     return new URL(url, 'https://local.invalid').hostname.toLowerCase()
@@ -404,6 +418,7 @@ function pickFallbackSource(
   list: FilmSource[],
   tried?: Set<string>,
   verified?: Set<string>,
+  filmKey?: string,
 ): FilmSource | undefined {
   if (list.length < 2) return undefined
   const index = Math.max(0, list.findIndex(item => item.id === source.id))
@@ -414,14 +429,19 @@ function pickFallbackSource(
   const host = hostOf(source.url)
   const usable = pool.filter(item => {
     const lineId = cmsLineIdOf(item.id)
-    return !lineId || (!isLineBad(lineId) && !isLineLocked(lineId))
+    if (!lineId) return true
+    // 有本片上下文时只认「影片 × 线路」账本；线路级历史失败不跨片连坐。
+    if (filmKey) return filmLineCanAttempt(filmKey, lineId)
+    if (isLineBad(lineId) || isLineLocked(lineId)) return false
+    return true
   })
   // 全被锁时退一步：至少找没锁的（判坏但没锁），再不行才用全部，别把换线彻底堵死。
   const fallbackPool = usable.length
     ? usable
     : pool.filter(item => {
         const lineId = cmsLineIdOf(item.id)
-        return !lineId || !isLineLocked(lineId)
+        if (!lineId) return true
+        return filmKey ? true : !isLineLocked(lineId)
       })
   const healthy = fallbackPool.length ? fallbackPool : pool
   const listOrder = new Map(healthy.map((item, index) => [item.id, index]))
@@ -437,6 +457,38 @@ function pickFallbackSource(
     })
   const fresh = tried && tried.size ? healthy.filter(item => !tried.has(item.id)) : healthy
   if (!fresh.length) return undefined
+  // 1.9.20：优先本片 × 本线 72h 内真实 5 秒确认成功，其次本片主动拨测已出首帧；
+  // 换线同样按真实证据排序，不再只信别的片带来的历史成功。
+  if (filmKey) {
+    const filmVerified = fresh.filter(item => {
+      const lineId = cmsLineIdOf(item.id)
+      return Boolean(lineId && hasVerifiedFilmLine(filmKey, lineId))
+    })
+    if (filmVerified.length) {
+      const ranked = filmVerified.toSorted((a, b) => {
+        const la = cmsLineIdOf(a.id) ?? ''
+        const lb = cmsLineIdOf(b.id) ?? ''
+        const ma = filmLineTrustOf(filmKey, la).ms
+        const mb = filmLineTrustOf(filmKey, lb).ms
+        return ma - mb || linePreferenceScore(lb) - linePreferenceScore(la) || (listOrder.get(a.id) ?? 0) - (listOrder.get(b.id) ?? 0)
+      })
+      return ranked.find(item => hostOf(item.url) !== host) ?? ranked[0]
+    }
+    const filmFirstFrame = fresh.filter(item => {
+      const lineId = cmsLineIdOf(item.id)
+      return Boolean(lineId && hasFreshFirstFrameProbe(filmKey, lineId))
+    })
+    if (filmFirstFrame.length) {
+      const ranked = filmFirstFrame.toSorted((a, b) => {
+        const la = cmsLineIdOf(a.id) ?? ''
+        const lb = cmsLineIdOf(b.id) ?? ''
+        const ta = filmLineTrustOf(filmKey, la).firstFrameAt
+        const tb = filmLineTrustOf(filmKey, lb).firstFrameAt
+        return tb - ta || (listOrder.get(a.id) ?? 0) - (listOrder.get(b.id) ?? 0)
+      })
+      return ranked.find(item => hostOf(item.url) !== host) ?? ranked[0]
+    }
+  }
   // 1.9.19：自动换线先只挑「近期真实播放成功」的线，按成功耗时从快到慢；同源站尽量避开，避免又撞同一个出口。
   const recentSuccess = fresh.filter(item => {
     const lineId = cmsLineIdOf(item.id)
@@ -554,6 +606,9 @@ export function Player({
   /** 本次 loadSource 开始时间 / 是否已上报首帧 / 本次卡顿开始时间（用于真实账本与遥测）。 */
   const loadStartedAtRef = useRef(0)
   const startupReportedRef = useRef(false)
+  const firstFrameAtRef = useRef(0)
+  const confirmStartedAtRef = useRef(0)
+  const confirmTimerRef = useRef<number | null>(null)
   const attemptFailureReportedRef = useRef(false)
   const waitStartedAtRef = useRef(0)
   const failoverNoticeTimerRef = useRef<number | null>(null)
@@ -1027,16 +1082,57 @@ export function Player({
     onHealthRef.current?.({ sourceId: source.id, ok, ...detail })
   }
 
-  /** 出首帧：写本机线路账本 + 上报一条 startup 遥测（每次加载尝试只写一次）。 */
+  const clearPlaybackConfirm = () => {
+    if (confirmTimerRef.current !== null) {
+      window.clearTimeout(confirmTimerRef.current)
+      confirmTimerRef.current = null
+    }
+    confirmStartedAtRef.current = 0
+  }
+
+  /**
+   * 真实播放成功的唯一入口：客户端已经解码首帧，并且连续播放 >= 5 秒且未暂停/卡顿/致命错误。
+   * 5 秒确认前不算成功，任何失败继续按 startup 失败口径记账。
+   */
   const recordStartupOk = (source: FilmSource) => {
     if (startupReportedRef.current) return
     const lineId = cmsLineIdOf(source.id)
     if (!lineId) return
     startupReportedRef.current = true
-    const ms = Math.max(0, Date.now() - loadStartedAtRef.current)
+    clearPlaybackConfirm()
+    const now = Date.now()
+    const ms = Math.max(0, (firstFrameAtRef.current || now) - loadStartedAtRef.current)
     const path = sourceRouteOf(source)
+    const filmKey = cmsFilmKeyOf(liveStateRef.current.filmId)
     noteLinePlaybackOk(lineId, ms, path)
-    reportPlaybackEvent({ kind: 'startup', ok: true, lineId, sourceId: source.id, path, ms })
+    if (filmKey) recordFilmLineAttempt(filmKey, lineId, { ok: true, ms, at: now })
+    reportPlaybackEvent({ kind: 'startup', ok: true, lineId, sourceId: source.id, filmKey, confirmed: true, path, ms })
+    reportHealth(source, true, { stage: 'ready' })
+  }
+
+  /** 播放真正开始后启动 5 秒连续播放确认；暂停/卡顿/seek/换源立即清零重来。 */
+  const armPlaybackConfirm = (source: FilmSource | null) => {
+    if (!source || startupReportedRef.current || failureDoneRef.current) return
+    const video = videoRef.current
+    if (!video || video.paused || video.readyState < 2) return
+    if (confirmStartedAtRef.current) return
+    confirmStartedAtRef.current = Date.now()
+    const token = loadTokenRef.current
+    const tick = () => {
+      confirmTimerRef.current = null
+      if (token !== loadTokenRef.current || failureDoneRef.current) return
+      const live = videoRef.current
+      if (!live || live.paused || live.readyState < 2) {
+        clearPlaybackConfirm()
+        return
+      }
+      if (Date.now() - confirmStartedAtRef.current >= PLAYBACK_SUCCESS_CONFIRM_MS) {
+        recordStartupOk(source)
+        return
+      }
+      confirmTimerRef.current = window.setTimeout(tick, 250)
+    }
+    confirmTimerRef.current = window.setTimeout(tick, PLAYBACK_SUCCESS_CONFIRM_MS)
   }
 
   /**
@@ -1057,12 +1153,16 @@ export function Player({
     else noteLinePlaybackFail(lineId, reason)
     const path = sourceRouteOf(source)
     const startedUp = startupReportedRef.current
-    // 一次尝试只报一次首帧结果；已经出过画的失败改记 fatal，别覆盖成功起播样本。
+    const filmKey = cmsFilmKeyOf(liveStateRef.current.filmId)
+    if (filmKey) recordFilmLineAttempt(filmKey, lineId, { ok: false, reason: reason || '播放失败' })
+    // 一次尝试只报一次首帧结果；已经 5 秒确认过的失败改记 fatal，未确认前一律算 startup 失败。
     reportPlaybackEvent({
       kind: startedUp ? 'fatal' : 'startup',
       ok: false,
       lineId,
       sourceId: source.id,
+      filmKey,
+      confirmed: false,
       path,
       ms: startedUp ? undefined : Math.max(0, Date.now() - loadStartedAtRef.current),
       reason,
@@ -1135,6 +1235,9 @@ export function Player({
   const shouldAskCleanFallback = (_from: FilmSource, _next: FilmSource): boolean => false
 
   const finalizeAllFailures = (source: FilmSource, fallbackReason: string) => {
+    clearPlaybackConfirm()
+    clearStall()
+    clearRetry()
     const attempts: AutoAttempt[] = autoAttemptsRef.current.length
       ? autoAttemptsRef.current.map(item => ({ ...item }))
       : [{ sourceId: source.id, name: source.name, reason: fallbackReason || '线路加载失败' }]
@@ -1188,7 +1291,8 @@ export function Player({
       finalizeAllFailures(source, diagnostic.reason || '线路加载失败（自动换线已关闭）')
       return
     }
-    const next = pickFallbackSource(source, list, triedSourceIdsRef.current, warmVerifiedRef.current)
+    const filmKey = cmsFilmKeyOf(liveStateRef.current.filmId)
+    const next = pickFallbackSource(source, list, triedSourceIdsRef.current, warmVerifiedRef.current, filmKey)
     if (next && shouldAskCleanFallback(source, next)) {
       setSourcePhase('ready')
       setSwapNote({ filmId: state.filmId, text: '没有已验证干净的备用线路：首帧可能含水印，换线还是继续' })
@@ -1214,7 +1318,13 @@ export function Player({
       setSourcePhase('loading')
       setLoadError('')
       setSwapNote({ filmId: state.filmId, text: describeSwap(source, next) })
-      showFailoverNotice(`当前线路没加载成功，已切到备用源「${lineName(next)}」；原因：${diagnostic.reason || '加载失败'}`, 5000)
+      const timeoutSwap = diagnostic.stage === '首帧超时' || /8 秒未出首帧/.test(diagnostic.reason || '')
+      showFailoverNotice(
+        timeoutSwap
+          ? `「${lineName(source)}」8 秒没出帧，已自动换到「${lineName(next)}」；原因：${diagnostic.reason || '首帧超时'}`
+          : `当前线路没加载成功，已切到备用源「${lineName(next)}」；原因：${diagnostic.reason || '加载失败'}`,
+        5000,
+      )
       pendingTimeRef.current = Math.max(0, resumeTime)
       pendingSetAtRef.current = Date.now()
       pendingPlayRef.current = shouldPlay
@@ -1303,16 +1413,10 @@ export function Player({
     const diagnostic = describeHlsError(data)
     pushDiagnostic(source, diagnostic)
 
+    // 解码/编码错误直接收口到统一换源状态机，不在坏线上原地循环 recover。
     if (diagnostic.mediaError) {
-      const hls = hlsRef.current
-      if (hls) {
-        try {
-          hls.recoverMediaError()
-        } catch {
-          failover(source, diagnostic)
-        }
-        return
-      }
+      failover(source, diagnostic)
+      return
     }
 
     const status = diagnostic.httpStatus
@@ -1346,8 +1450,8 @@ export function Player({
         armStallRef.current?.()
         return
       }
-      if (blocked || !diagnostic.retryable) failover(source, diagnostic)
-      else scheduleRetry(source, diagnostic)
+      // 起播阶段分片 fatal 直接统一换源：已失败线路排除，最多 3 条。
+      failover(source, diagnostic)
       return
     }
 
@@ -1361,7 +1465,8 @@ export function Player({
       return
     }
 
-    if (diagnostic.retryable) {
+    // HTTP 错误已由上面的 blocked / 代理回退处理；这里只剩无状态码的纯网络错误，才允许同线短重试。
+    if (diagnostic.retryable && !status) {
       scheduleRetry(source, diagnostic)
       return
     }
@@ -1383,6 +1488,8 @@ export function Player({
     reportedHealthRef.current = ''
     loadStartedAtRef.current = Date.now()
     startupReportedRef.current = false
+    firstFrameAtRef.current = 0
+    clearPlaybackConfirm()
     attemptFailureReportedRef.current = false
     waitStartedAtRef.current = 0
     const token = ++loadTokenRef.current
@@ -1929,7 +2036,7 @@ export function Player({
           !live.paused &&
           !userPausedRef.current &&
           video.paused &&
-          video.readyState >= 1 &&
+          video.readyState >= 2 &&
           Number.isFinite(video.duration)
         ) {
           const rate = Number(live.playbackRate) || 1
@@ -2240,6 +2347,7 @@ export function Player({
         }
       }
       if (failoverNoticeTimerRef.current !== null) window.clearTimeout(failoverNoticeTimerRef.current)
+      clearPlaybackConfirm()
     }
   }, [])
 
@@ -2257,10 +2365,6 @@ export function Player({
     video.playbackRate = rate
     const source = currentSourceRef.current
 
-    if (source) {
-      recordStartupOk(source)
-      reportHealth(source, true, { stage: 'ready' })
-    }
     onPresenceRef.current?.({
       ready: true,
       buffering: false,
@@ -2305,8 +2409,8 @@ export function Player({
     if (!source) return
     const diagnostic = nativeError(video.error?.code)
     pushDiagnostic(source, diagnostic)
-    if (video.error?.code === 2) scheduleRetry(source, diagnostic)
-    else failover(source, diagnostic)
+    // 原生解码/网络/格式错误统一进入换源状态机，不再只在同一条坏线上重试。
+    failover(source, diagnostic)
   }
 
   const retryCurrent = () => {
@@ -2433,7 +2537,7 @@ export function Player({
     }
     const video = videoRef.current
     if (!video) return
-    if (video.readyState >= 1) {
+    if (video.readyState >= 2) {
       setSourcePhase('ready')
       setSourcingSeconds(0)
       return
@@ -2463,15 +2567,15 @@ export function Player({
       setSwapNote(null)
     }
     shortTimer = window.setTimeout(() => {
-      if (video.readyState < 1) setSourcePhase('loading')
+      if (video.readyState < 2) setSourcePhase('loading')
     }, 1500)
     longTimer = window.setTimeout(() => {
-      if (video.readyState < 1) setSourcePhase('stalled')
+      if (video.readyState < 2) setSourcePhase('stalled')
     }, 8000)
     // 首线 2 秒还没出首帧就先探活下一条候选（只拉清单+48KB，不抢首帧）。
     // 8 秒换线时直接落到已确认能出帧的线，把「盲换一条再等 8 秒」的 16 秒压到 10 秒内。
     warmTimer = window.setTimeout(() => {
-      if (video.readyState >= 1) return
+      if (video.readyState >= 2) return
       const cur = currentSourceRef.current
       if (!cur) return
       const list = sourcesRef.current
@@ -2479,10 +2583,11 @@ export function Player({
       const tried = new Set(triedSourceIdsRef.current)
       tried.add(cur.id)
       const candidates: FilmSource[] = []
-      const first = pickFallbackSource(cur, list, tried, undefined)
+      const filmKey = cmsFilmKeyOf(liveStateRef.current.filmId)
+      const first = pickFallbackSource(cur, list, tried, undefined, filmKey)
       if (first) candidates.push(first)
       if (first) {
-        const second = pickFallbackSource(first, list, new Set([...tried, first.id]), undefined)
+        const second = pickFallbackSource(first, list, new Set([...tried, first.id]), undefined, filmKey)
         if (second && second.id !== first.id && second.id !== cur.id) candidates.push(second)
       }
       if (!candidates.length) return
@@ -2500,58 +2605,25 @@ export function Player({
           .catch(() => undefined)
       }
     }, 2000)
-    // 8 秒没首帧就换线：采集站挂住时，8 秒已经够用户判定「坏了」，再等只是白耗人。
-    // 最多换两次（每次都挑不同域名），两条都死就停手——来回跳比不动更难受。
+    // 8 秒没首帧 / 解码失败 / HTTP 错误全部收口到 failover 状态机：排除已失败线、最多 3 条、全失败明确报错。
     const current = currentSourceRef.current
     const lineId = current ? cmsLineIdOf(current.id) : null
     const swapKey = lineId || state.url
-    if (autoSwappedLinesRef.current.size < 3 && !autoSwappedLinesRef.current.has(swapKey)) {
+    if (autoSwappedLinesRef.current.size < MAX_STARTUP_LINES && !autoSwappedLinesRef.current.has(swapKey)) {
       autoTimer = window.setTimeout(() => {
-        if (video.readyState >= 1 || autoSwappedLinesRef.current.size >= 3) return
+        if (video.readyState >= 2 || autoSwappedLinesRef.current.size >= MAX_STARTUP_LINES) return
         if (autoSwappedLinesRef.current.has(swapKey)) return
         const cur = currentSourceRef.current
         if (!cur) return
-        // 三条自动路径共用预算：烧完就停手，别让界面一直「正在切换」。
-        recordAttemptFailure(cur, '8 秒未出首帧')
-        if (deferLineFailoverRef.current && onLineFailureRef.current) {
-          autoSwappedLinesRef.current.add(swapKey)
-          onLineFailureRef.current('8 秒未出首帧', cur.id)
-          setSwapNote({ filmId: liveStateRef.current.filmId, text: '已上报房间，等待两边一起换线…' })
-          showFailoverNotice('这条线路有点慢，正在等房间统一换线', 7000)
-          return
-        }
-        if (!prefsRef.current.autoFailover) {
-          autoSwappedLinesRef.current.add(swapKey)
-          finalizeAllFailures(cur, '8 秒未出首帧（自动换线已关闭）')
-          return
-        }
-        const canSwap = takeAutoSwapBudget(cur)
-        if (!canSwap) {
-          autoSwappedLinesRef.current.add(swapKey)
-          finalizeAllFailures(cur, '8 秒未出首帧')
-          return
-        }
         autoSwappedLinesRef.current.add(swapKey)
         setSourcingSeconds(0)
-        const fallbackSource = pickFallbackSource(cur, sourcesRef.current, triedSourceIdsRef.current, warmVerifiedRef.current)
-        if (!fallbackSource) {
-          finalizeAllFailures(cur, '8 秒未出首帧')
-          return
-        }
         window.clearTimeout(longTimer)
-        setSourcePhase('loading')
-        setLoadError('')
-        setSwapNote({ filmId: liveStateRef.current.filmId, text: describeSwap(cur, fallbackSource) })
-        showFailoverNotice(`「${lineName(cur)}」8 秒没出帧，已自动换到「${lineName(fallbackSource)}」；原因：8 秒未出首帧`, 5000)
-        const resumeTime = pendingTimeRef.current ?? video.currentTime
-        const shouldPlay = pendingPlayRef.current || !video.paused
-        pendingTimeRef.current = Math.max(0, resumeTime)
-        pendingSetAtRef.current = Date.now()
-        pendingPlayRef.current = shouldPlay
-        void loadSourceRef.current(fallbackSource, { resumeTime, play: shouldPlay, override: true })
+        // 统一走 failover：预算、已试线路、房间联动、全失败提示都只有这一处。
+        failover(cur, { stage: '首帧超时', reason: '8 秒未出首帧', at: Date.now() })
       }, 8000)
     }
     video.addEventListener('loadedmetadata', markReady)
+    video.addEventListener('loadeddata', markReady)
     video.addEventListener('canplay', markReady)
     return () => {
       window.clearTimeout(shortTimer)
@@ -2561,8 +2633,11 @@ export function Player({
       warmController?.abort()
       window.clearInterval(ticker)
       video.removeEventListener('loadedmetadata', markReady)
+      video.removeEventListener('loadeddata', markReady)
       video.removeEventListener('canplay', markReady)
     }
+    // failover 走当前渲染闭包；依赖只跟片源 URL/代际走，避免每次渲染重挂播放器。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.url, loadEpoch])
 
   // 竖屏全屏：画面尺寸不会变大，只有黑边变大。给 3 秒提示，别让用户以为全屏坏了。
@@ -2950,7 +3025,8 @@ export function Player({
       if (!v || v.paused || v.readyState >= 3) return
       const current = currentSourceRef.current
       if (!current || stallSwapsRef.current >= 2) return
-      const next = pickFallbackSource(current, sourcesRef.current, triedSourceIdsRef.current, undefined)
+      const filmKey = cmsFilmKeyOf(liveStateRef.current.filmId)
+      const next = pickFallbackSource(current, sourcesRef.current, triedSourceIdsRef.current, undefined, filmKey)
       if (!next) return
       // 次数由 failover 里的 takeAutoSwapBudget 统一扣，避免两条路径各记一套把人算糊涂。
       failover(current, {
@@ -3025,6 +3101,10 @@ export function Player({
         preload="metadata"
         poster={poster}
         onLoadedMetadata={handleLoadedMetadata}
+        onLoadedData={() => {
+          if (!firstFrameAtRef.current) firstFrameAtRef.current = Date.now()
+          setStage('首帧已解码')
+        }}
         onPlay={() => {
           setPlaying(true)
           setEpisodeEnded(false)
@@ -3032,12 +3112,17 @@ export function Player({
         }}
         onPause={() => {
           setPlaying(false)
+          clearPlaybackConfirm()
           waitStartedAtRef.current = 0
           clearStall()
           reportPosition(true)
         }}
+        onSeeking={() => {
+          if (!startupReportedRef.current) clearPlaybackConfirm()
+        }}
         onWaiting={() => {
           setBuffering(true)
+          if (!startupReportedRef.current) clearPlaybackConfirm()
           // 已经出过画、播放中再次卡住才开始计卡顿时长；起播/seek/暂停里的 waiting 不算。
           const liveVideo = videoRef.current
           if (
@@ -3073,6 +3158,8 @@ export function Player({
         onPlaying={() => {
           // 真正播起来 = 换源成功：只保留换源当下的短提示，播放成功立即清掉失败横幅。
           clearFailoverNotice()
+          if (!firstFrameAtRef.current) firstFrameAtRef.current = Date.now()
+          armPlaybackConfirm(currentSourceRef.current)
           setBuffering(false)
           finishStallReport()
           clearStall()
@@ -3095,6 +3182,10 @@ export function Player({
           // 拖回正片后把「本集播完」卡片收起，别挡着人重看。
           if (episodeEnded && event.currentTarget.currentTime < (event.currentTarget.duration || 0) - 2) {
             setEpisodeEnded(false)
+          }
+          const livePlayer = videoRef.current
+          if (livePlayer && !livePlayer.paused && livePlayer.readyState >= 2 && !startupReportedRef.current) {
+            armPlaybackConfirm(currentSourceRef.current)
           }
           handleTimeUpdate()
         }}

@@ -14,6 +14,7 @@ export const LINE_HEALTH_LABELS = {
   fast: '快',
   ok: '可播',
   slow: '慢',
+  pending: '待验证',
   locked: '已锁定',
   timeout: '超时',
   blocked: '源站拒',
@@ -36,5 +37,5 @@ export const SOURCE_CLEANLINESS_LABELS = {
 /** 后台只读口径说明用：直接列同一套词，避免文档/面板各写各的。 */
 export const LINE_VOCABULARY_LINES = [
   `抽检状态：${LINE_TRUST_LABELS.clean} / ${LINE_TRUST_LABELS.unknown} / ${LINE_TRUST_LABELS.dirty}（后台另有「${SOURCE_CLEANLINESS_LABELS.blocked}」）`,
-  `速度/可用性：${LINE_HEALTH_LABELS.fast} / ${LINE_HEALTH_LABELS.ok} / ${LINE_HEALTH_LABELS.slow} / ${LINE_HEALTH_LABELS.timeout} / ${LINE_HEALTH_LABELS.blocked} / ${LINE_HEALTH_LABELS.cors} / ${LINE_HEALTH_LABELS.network} / ${LINE_HEALTH_LABELS.empty} / ${LINE_HEALTH_LABELS.unstable} / ${LINE_HEALTH_LABELS.locked}`,
+  `速度/可用性：${LINE_HEALTH_LABELS.fast} / ${LINE_HEALTH_LABELS.ok} / ${LINE_HEALTH_LABELS.pending} / ${LINE_HEALTH_LABELS.slow} / ${LINE_HEALTH_LABELS.timeout} / ${LINE_HEALTH_LABELS.blocked} / ${LINE_HEALTH_LABELS.cors} / ${LINE_HEALTH_LABELS.network} / ${LINE_HEALTH_LABELS.empty} / ${LINE_HEALTH_LABELS.unstable} / ${LINE_HEALTH_LABELS.locked}`,
 ] as const

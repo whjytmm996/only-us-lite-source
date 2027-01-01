@@ -162,6 +162,25 @@ export function seriesEpisodeTotal(lines: Array<{ episodes?: CmsEpisodeRef[] }>)
   return max
 }
 
+/** 全剧实际可播正片集数：按真实集号跨线路取并集，只算有播放地址的正片；不再拿元数据声称的集数凑数。 */
+export function seriesPlayableEpisodeCount(lines: Array<{ episodes?: CmsEpisodeRef[] }>): number {
+  const explicitNumbers = new Set<number>()
+  const unnumberedKeys = new Set<string>()
+  let hasAnyPlayable = false
+  for (const line of lines) {
+    const meta = buildLineEpisodeMeta(line)
+    for (const row of meta.mainRows) {
+      if (!row.episode?.url) continue
+      hasAnyPlayable = true
+      if (row.explicit) explicitNumbers.add(row.number)
+      else unnumberedKeys.add(row.episode.name.trim() || `#${row.index}`)
+    }
+  }
+  if (explicitNumbers.size === 0) return hasAnyPlayable ? Math.max(1, unnumberedKeys.size) : 0
+  // 有明确集号时，正片集数 = 实际存在 URL 的不同集号；无集号附加段按名称去重后计入。
+  return explicitNumbers.size + unnumberedKeys.size
+}
+
 /** 缺集对照全剧最大集号计算；只有整条线所有正片都有明确集号时才计算。 */
 export function missingNumbersForMeta(meta: LineEpisodeMeta, seriesMax: number): number[] {
   const ceiling = Math.max(meta.maxNumber, seriesMax, 0)

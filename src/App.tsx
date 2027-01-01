@@ -12,13 +12,11 @@ import { DEMO_FILMS, defaultSource, filmUrl, sourcesOf, type Film, type FilmSour
 import { prefetchHls } from './lib/hls-prefetch'
 import {
   cmsLineIdOf,
-  hasRecentPlaybackSuccess,
   isLineBad,
   isLineLocked,
   isLineWatermarked,
   lineHealthOf,
   lineSpeedLabel,
-  recentPlaybackSuccessMs,
   type LineSpeedLabel,
   linePreferenceScore,
   setLineWatermarked,
@@ -42,7 +40,8 @@ import {
 } from './lib/db'
 import type { RoomTakeover, SyncEvent } from './lib/types'
 import { guestTakeoverDecision, takeoverNoticeText, type GuestTakeoverReason } from './lib/takeover'
-import { buildLineEpisodeMeta, seriesEpisodeTotal, EMPTY_LINE_META } from './lib/episodes'
+import { buildLineEpisodeMeta, seriesPlayableEpisodeCount, EMPTY_LINE_META } from './lib/episodes'
+import { filmLineCanAttempt, filmLineTrustOf, hasFreshFirstFrameProbe, hasVerifiedFilmLine } from './lib/playback-trust'
 import {
   buildCmsPlayable,
   cmsLineOptions,
@@ -223,9 +222,9 @@ function continueFilmKey(film: Film): string {
   return `title:${title}`
 }
 
-/** 房间侧栏线路标签：与详情/本机片源共用 lineSpeedLabel，只读本机账本，不额外发探测。 */
-function roomLineHealthTag(lineId: string): LineSpeedLabel | null {
-  return lineSpeedLabel(lineId)
+/** 房间侧栏线路标签：与详情/本机片源共用 lineSpeedLabel，按影片 × 线路读真实可播账本，不额外发探测。 */
+function roomLineHealthTag(lineId: string, filmKey?: string): LineSpeedLabel | null {
+  return lineSpeedLabel(lineId, filmKey)
 }
 
 /** 房间侧栏默认只露当前线路 + 健康度前 2；其余线路收进「更多线路（N）」。 */
@@ -1197,7 +1196,7 @@ function App() {
   const cmsRoomEpisodeMeta = cmsRoomLine
     ? (cmsRoomLineMetaById.get(cmsRoomLine.id) ?? buildLineEpisodeMeta(cmsRoomLine))
     : EMPTY_LINE_META
-  const cmsRoomEpisodeTotal = cmsIndex ? seriesEpisodeTotal(cmsIndex.lines) : cmsRoomEpisodeMeta.maxNumber
+  const cmsRoomEpisodeTotal = cmsIndex ? seriesPlayableEpisodeCount(cmsIndex.lines) : cmsRoomEpisodeMeta.maxNumber
 
   const switchCmsLine = (
     nextLineId: string,
@@ -1301,25 +1300,33 @@ function App() {
     }, ms)
   }
 
-  // 自动换线候选：未封禁/未锁/未判坏，脏线放最后；同层按健康账本与测速结果排。CMS 水印常态，不再因未抽检/脏线拦下自动换线。
+  // 自动换线候选：未封禁/未锁/未判坏/不在本片熔断期，脏线放最后；同层按本片真实成功 > 主动首帧 > 健康账本排。
   const pickNextRoomLineId = (exclude: string[]): string | undefined => {
+    const filmKey = cmsIndex?.key ?? ''
     const candidates = cmsOptions.filter(
       option =>
         !exclude.includes(option.line.id) &&
         !isLineBlocked(option.line.id) &&
-        !isLineLocked(option.line.id) &&
-        !isLineBad(option.line.id),
+        !(filmKey
+          ? !filmLineCanAttempt(filmKey, option.line.id)
+          : isLineLocked(option.line.id) || isLineBad(option.line.id)),
     )
-    // 1.9.19：自动换线先只选近期真实播放成功过的线，按成功耗时从快到慢；
-    // 冷设备没有任何成功样本时才退回健康账本/测速排序，避免把换线彻底堵死。
-    const recentSuccess = candidates.filter(option => !isRoomLineDirty(option.line.id) && hasRecentPlaybackSuccess(option.line.id))
-    const pool = recentSuccess.length > 0 ? recentSuccess : candidates
+    const recentSuccess = filmKey
+      ? candidates.filter(option => !isRoomLineDirty(option.line.id) && hasVerifiedFilmLine(filmKey, option.line.id))
+      : []
+    const firstFrame = !recentSuccess.length && filmKey
+      ? candidates.filter(option => !isRoomLineDirty(option.line.id) && hasFreshFirstFrameProbe(filmKey, option.line.id))
+      : []
+    const pool = recentSuccess.length > 0 ? recentSuccess : firstFrame.length > 0 ? firstFrame : candidates
     const ranked = pool.sort((a, b) => {
       const dirtyA = isRoomLineDirty(a.line.id) ? 1 : 0
       const dirtyB = isRoomLineDirty(b.line.id) ? 1 : 0
       if (dirtyA !== dirtyB) return dirtyA - dirtyB
-      if (recentSuccess.length > 0) {
-        return recentPlaybackSuccessMs(a.line.id) - recentPlaybackSuccessMs(b.line.id)
+      if (filmKey && recentSuccess.length > 0) {
+        return filmLineTrustOf(filmKey, a.line.id).ms - filmLineTrustOf(filmKey, b.line.id).ms
+      }
+      if (filmKey && firstFrame.length > 0) {
+        return filmLineTrustOf(filmKey, b.line.id).firstFrameAt - filmLineTrustOf(filmKey, a.line.id).firstFrameAt
       }
       return linePreferenceScore(b.line.id) - linePreferenceScore(a.line.id)
     })
@@ -2526,7 +2533,7 @@ function App() {
                       <div className="line-picker">
                         <div className="line-chips" id={roomLineListId} role="group" aria-label="切换线路">
                           {(roomLinesExpanded ? cmsOptions : cmsLinePreview.visible).map(option => {
-                            const tag = roomLineHealthTag(option.line.id)
+                            const tag = roomLineHealthTag(option.line.id, cmsIndex?.key)
                             const dirty = isRoomLineDirty(option.line.id)
                             return (
                               <button
@@ -2603,7 +2610,7 @@ function App() {
                         {(roomLinesExpanded ? (active.sources ?? []) : fallbackLinePreview.visible).map(source => {
                           const current = fallbackCurrentSourceId === source.id
                           const lineId = fallbackLineIdOf(source)
-                          const tag = roomLineHealthTag(cmsLineIdOf(source.id) ?? '')
+                          const tag = roomLineHealthTag(cmsLineIdOf(source.id) ?? '', active?.cms?.key)
                           const dirty = isRoomLineDirty(lineId)
                           return (
                             <button

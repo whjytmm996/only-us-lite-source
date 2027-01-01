@@ -4,14 +4,11 @@ import { buildCmsPlayable, cmsFilmId, searchCms, type CmsFilm, type CmsLine, typ
 import type { PlaybackProgress } from '../lib/db'
 import {
   episodeProbeTarget,
-  hasRecentPlaybackFailure,
-  hasRecentPlaybackSuccess,
   isLineBad,
   isLineLocked,
   isLineWatermarked,
   lineHealthOf,
   noteLineResult,
-  recentPlaybackSuccessMs,
   unlockLine,
   probeLine,
   setLineWatermarked,
@@ -32,7 +29,19 @@ import { warmSourceHosts } from '../lib/preconnect'
 import { isLineBlocked, lineCleanlinessOf, lineTrustLabel, refreshLineCleanliness, registerLineSource, sourceKeyOfLineId, type LineCleanliness } from '../lib/line-cleanliness'
 import { submitFeedback } from '../lib/feedback'
 import { friendlyStorageError } from '../lib/user-error'
-import { DERIVED_EPISODE_RE, EMPTY_LINE_META, buildLineEpisodeMeta, formatEpisodeNumber, formatMissingNumbers, missingNumbersForMeta, seriesEpisodeTotal, type LineEpisodeMeta } from '../lib/episodes'
+import { DERIVED_EPISODE_RE, EMPTY_LINE_META, buildLineEpisodeMeta, formatEpisodeNumber, formatMissingNumbers, missingNumbersForMeta, seriesEpisodeTotal, seriesPlayableEpisodeCount, type LineEpisodeMeta } from '../lib/episodes'
+import {
+  claimFilmLineProbe,
+  filmLineTrustOf,
+  hasFreshFirstFrameProbe,
+  hasVerifiedFilmLine,
+  isFilmLineCircuitBlocked,
+  recordFilmLineFirstFrame,
+  releaseFilmLineProbe,
+  subscribeFilmTrust,
+  syncFilmPlaybackHealth,
+} from '../lib/playback-trust'
+import { abortFirstFrameProbes, probeCmsFirstFrame } from '../lib/first-frame-probe'
 
 type Props = {
   /** 详情页片名；聚合接口按这个名字查。 */
@@ -117,6 +126,9 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
   // 1.3.51：用户点开播就中断后台测速队列——冷门片 20-30 条线路，队列跑得比开播还久，
   // 会跟播放抢连接。已测出的结果照常记账，正在跑的直接放弃（不记失败）。
   const probeAbortRef = useRef<AbortController | null>(null)
+  const [, setTrustTick] = useState(0)
+
+  useEffect(() => subscribeFilmTrust(() => setTrustTick(value => value + 1)), [])
 
   useEffect(() => {
     let cancelled = false
@@ -223,9 +235,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
         item =>
           !isLineBlocked(item.id) &&
           !watermarkedIds.has(item.id) &&
-          !isLineLocked(item.id) &&
-          !isLineBad(item.id) &&
-          !hasRecentPlaybackFailure(item.id) &&
+          !(film && isFilmLineCircuitBlocked(film.key, item.id)) &&
           lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'clean',
       )
     : []
@@ -235,12 +245,27 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
   const baseSelectableLines = film ? film.lines.filter(item => !isLineBlocked(item.id)) : []
   const originalOrder = new Map(baseSelectableLines.map((item, index) => [item.id, index]))
   const safePool = baseSelectableLines.filter(
-    item => !isLineLocked(item.id) && !isLineBad(item.id) && !hasRecentPlaybackFailure(item.id) && !isDirtyLine(item),
+    item =>
+      !isDirtyLine(item) &&
+      !(film && isFilmLineCircuitBlocked(film.key, item.id)),
   )
   const byOriginalOrder = (a: CmsLine, b: CmsLine) => (originalOrder.get(a.id) ?? 0) - (originalOrder.get(b.id) ?? 0)
-  const recentSuccessful = safePool
-    .filter(item => hasRecentPlaybackSuccess(item.id))
-    .sort((a, b) => recentPlaybackSuccessMs(a.id) - recentPlaybackSuccessMs(b.id) || byOriginalOrder(a, b))
+  // 1.9.20 可播标签/默认线只认真实证据：本片 × 本线 72h 内 5 秒确认成功 > 本片冷启动主动拨测已出首帧。
+  // 都还没有时仍保留固定回退（干净度 + 原始顺序），但标签显示「待验证」，不冒充可播。
+  const filmVerifiedLines = film
+    ? safePool
+        .filter(item => hasVerifiedFilmLine(film.key, item.id))
+        .sort((a, b) => {
+          const ta = filmLineTrustOf(film.key, a.id)
+          const tb = filmLineTrustOf(film.key, b.id)
+          return ta.ms - tb.ms || byOriginalOrder(a, b)
+        })
+    : []
+  const filmFirstFrameLines = film
+    ? safePool
+        .filter(item => hasFreshFirstFrameProbe(film.key, item.id))
+        .sort((a, b) => filmLineTrustOf(film.key, a.id).firstFrameAt - filmLineTrustOf(film.key, b.id).firstFrameAt || byOriginalOrder(a, b))
+    : []
   // 冷设备：等本轮测速全部落定才采用「最快成功线」，避免测速回包过程中推荐位/选中线来回跳；
   // 用户手动选线（lineId 已写）始终优先，不受这里影响。
   const probeCandidates = baseSelectableLines.filter(item => Boolean(item.episodes[0]?.url)).length
@@ -252,7 +277,8 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
     : []
   const verifiedCleanLine = verifiedCleanLines[0]
   const preferredLine =
-    recentSuccessful[0] ??
+    filmVerifiedLines[0] ??
+    filmFirstFrameLines[0] ??
     measuredFastest[0] ??
     verifiedCleanLine ??
     safePool[0] ??
@@ -273,11 +299,13 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
     if (film) for (const item of film.lines) map.set(item.id, buildLineEpisodeMeta(item))
     return map
   }, [film])
-  const seriesEpisodeCount = useMemo(() => (film ? seriesEpisodeTotal(film.lines) : 0), [film])
+  const seriesEpisodeMax = useMemo(() => (film ? seriesEpisodeTotal(film.lines) : 0), [film])
+  // 卡片/详情/选集/播放器统一读这一份「实际可播集数」：跨线路按真实集号取并集，缺集不算全量。
+  const seriesEpisodeCount = useMemo(() => (film ? seriesPlayableEpisodeCount(film.lines) : 0), [film])
   const selectedMeta = line ? lineMetaById.get(line.id) ?? buildLineEpisodeMeta(line) : EMPTY_LINE_META
   const mainRows = selectedMeta.mainRows
-  const selectedMissingNumbers = missingNumbersForMeta(selectedMeta, seriesEpisodeCount)
-  const episodeCeiling = Math.max(1, selectedMeta.maxNumber, seriesEpisodeCount)
+  const selectedMissingNumbers = missingNumbersForMeta(selectedMeta, seriesEpisodeMax)
+  const episodeCeiling = Math.max(1, selectedMeta.maxNumber, seriesEpisodeMax)
   const mainEpisodeIndices = mainRows.map(row => row.index)
   const extraEpisodeIndices = selectedMeta.extraRows.map(row => row.index)
   const firstEpisodeIndex = mainEpisodeIndices[0] ?? extraEpisodeIndices[0] ?? 0
@@ -426,7 +454,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
   const trailerOnly = Boolean(film && isCmsTrailerName(film.name))
   // 详情头部用跨线路统一的最大集号，不随选中线路 64/65/66 来回变。
   const episodeCount = seriesEpisodeCount
-  const updateStatus = seriesEpisodeCount > 1 ? `全 ${seriesEpisodeCount} 集` : ''
+  const updateStatus = seriesEpisodeCount > 1 ? `全 ${seriesEpisodeCount} 集可播` : ''
   useEffect(() => {
     // 没有同名条目时上层要能说清「这里只有相近结果」，不然主按钮一直写着「选片源」却点不出东西。
     onCatalogState?.({
@@ -506,6 +534,66 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
       if (probeAbortRef.current === controller) probeAbortRef.current = null
     }
   }, [film])
+
+  // 服务端 24h 聚合回填本机账本：换设备/清缓存后仍能读到真实的成功/熔断记录。
+  useEffect(() => {
+    if (!film?.key) return
+    const controller = new AbortController()
+    void syncFilmPlaybackHealth(film.key, controller.signal)
+    return () => controller.abort()
+  }, [film?.key])
+
+  // 冷启动新片主动拨测首帧：只放行默认线，不写「可播」5 秒成功；用户一点开播/离开详情立即 abort。
+  useEffect(() => {
+    if (!film?.key) return
+    const controller = new AbortController()
+    let cancelled = false
+    const orderedTargets = [...film.lines].sort((a, b) => {
+      const aClean = !isLineBlocked(a.id) && !isLineWatermarked(a.id) && lineCleanlinessOf(a.id, a.sourceName, film.name) === 'clean'
+      const bClean = !isLineBlocked(b.id) && !isLineWatermarked(b.id) && lineCleanlinessOf(b.id, b.sourceName, film.name) === 'clean'
+      if (aClean !== bClean) return aClean ? -1 : 1
+      return 0
+    })
+    const hasAnyEvidence = film.lines.some(
+      item => hasVerifiedFilmLine(film.key, item.id) || hasFreshFirstFrameProbe(film.key, item.id),
+    )
+    if (hasAnyEvidence) return () => controller.abort()
+    const targets = orderedTargets
+      .filter(
+        item =>
+          !isLineBlocked(item.id) &&
+          !isLineWatermarked(item.id) &&
+          !isDirtyLine(item) &&
+          !isFilmLineCircuitBlocked(film.key, item.id) &&
+          Boolean(item.episodes[0]?.url),
+      )
+      .slice(0, 3)
+    if (targets.length === 0) return () => controller.abort()
+    void (async () => {
+      for (const target of targets) {
+        if (cancelled || controller.signal.aborted) break
+        if (!claimFilmLineProbe(film.key, target.id)) continue
+        let keepClaim = false
+        try {
+          const result = await probeCmsFirstFrame(film.key, target.id, target.episodes[0], controller.signal, 7000)
+          if (cancelled || controller.signal.aborted) break
+          if (result.ok) {
+            recordFilmLineFirstFrame(film.key, target.id, result.ms)
+            keepClaim = true
+            break
+          }
+        } finally {
+          if (!keepClaim) releaseFilmLineProbe(film.key, target.id)
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+    // 只跟随影片 key：线路脏净/字面字段变化由同一 key 的重新挂载或本地证据驱动，避免 effect 每次渲染重跑。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [film?.key])
 
   const pickFilm = (key: string) => {
     setFilmKey(key)
@@ -587,6 +675,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
     setError('')
     // 决定开播这一刻起，后台测速就没有意义了：剩下的线路让它排队只会跟首帧抢带宽。
     probeAbortRef.current?.abort()
+    abortFirstFrameProbes(film.key)
     prefetchHls(target.source)
     try {
       const saved = await onSaveFilm(target.film)
@@ -742,22 +831,23 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                       {visible.map((item, index) => {
                         const speed = speeds[item.id]
                         const active = line.id === item.id
-                        const locked = isLineLocked(item.id)
-                        const bad = !locked && isLineBad(item.id)
-                        const speedTag = lineSpeedLabel(item.id) ?? { text: '检测中', tone: 'checking' as const }
+                        const trust = filmLineTrustOf(film.key, item.id)
+                        const locked = trust.state === 'circuit_open'
+                        const bad = !locked && trust.state === 'failing'
+                        const speedTag = lineSpeedLabel(item.id, film.key) ?? { text: '检测中', tone: 'checking' as const }
                         const quality = qualityLabel(film.remarks)
                         const meta = lineMetaById.get(item.id)
                         const itemMainCount = meta?.mainCount ?? buildLineEpisodeMeta(item).mainCount
                         const itemMaxNumber = meta?.maxNumber ?? buildLineEpisodeMeta(item).maxNumber
                         // 线路集数：本线正片集数；与全剧最大集号不同时显示「本线/全剧」（如 64/66 集），避免 64/65/66 三个数字看着像 bug。
                         const episodeLabel = itemMainCount > 1
-                          ? seriesEpisodeCount > itemMainCount
-                            ? `${itemMainCount}/${seriesEpisodeCount} 集`
+                          ? seriesEpisodeMax > itemMainCount
+                            ? `${itemMainCount}/${seriesEpisodeMax} 集`
                             : `${itemMainCount} 集`
                           : ''
-                        const lineMissing = meta ? missingNumbersForMeta(meta, seriesEpisodeCount) : []
+                        const lineMissing = meta ? missingNumbersForMeta(meta, seriesEpisodeMax) : []
                         const lineTitle = itemMainCount > 1
-                          ? `本线路 ${itemMainCount} 集，全剧 ${seriesEpisodeCount || itemMaxNumber} 集${lineMissing.length > 0 ? `；${formatMissingNumbers(lineMissing, meta?.unit ?? '集')}` : ''}`
+                          ? `本线路 ${itemMainCount} 集，全剧 ${seriesEpisodeMax || itemMaxNumber} 集${lineMissing.length > 0 ? `；${formatMissingNumbers(lineMissing, meta?.unit ?? '集')}` : ''}`
                           : undefined
                         const marked = isDirtyLine(item)
                         const recommended = item.id === recommendedLineId && !marked
@@ -855,11 +945,13 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                   {preferredLine ? (
                     <span className={`cms-line-recommend${isDirtyLine(preferredLine) ? ' is-unknown' : ''}`}>
                       {isDirtyLine(preferredLine) ? '暂无干净推荐线' : '推荐线路'} · {sourceGroupName(preferredLine)} · {lineTrustLabel(preferredLine.id, preferredLine.sourceName, film?.name)}
-                      （{recentSuccessful[0]?.id === preferredLine.id
-                        ? '近期真实播放成功且最快'
-                        : measuredFastest[0]?.id === preferredLine.id
-                          ? '本轮测速成功中最快'
-                          : '测速前按干净度与原始顺序'}；列表顺序固定，测速只更新标签）
+                      （{filmVerifiedLines[0]?.id === preferredLine.id
+                        ? '本片近期真实 5 秒播放成功'
+                        : filmFirstFrameLines[0]?.id === preferredLine.id
+                          ? '冷启动主动拨测已出首帧'
+                          : measuredFastest[0]?.id === preferredLine.id
+                            ? '本轮测速成功中最快'
+                            : '测速前按干净度与原始顺序'}；列表顺序固定，测速只更新标签）
                     </span>
                   ) : null}
                   {(watermarkNotice || feedbackNotice) && (
@@ -883,7 +975,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                 <summary>线路信息</summary>
                 <p>
                   {allLineGroups.length} 个站点 · {film.lines.length} 条线路 · 已验证 {allOrderedLines.filter(item => lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'clean').length} 条 · 未抽检 {allOrderedLines.filter(item => lineCleanlinessOf(item.id, item.sourceName, film?.name) === 'unknown').length} 条 ·{' '}
-                  {orderedLines.filter(item => lineSpeedLabel(item.id)?.tone === 'ok' || lineSpeedLabel(item.id)?.tone === 'fast').length} 条可播；列表顺序固定（干净度 &gt; 可播状态 &gt; 原始顺序），测速只显示耗时、不重排；默认线按「近期真实成功 &gt; 本轮测速最快 &gt; 干净度与原始顺序」选取。
+                  {orderedLines.filter(item => lineSpeedLabel(item.id, film.key)?.tone === 'ok' || lineSpeedLabel(item.id, film.key)?.tone === 'fast').length} 条可播；列表顺序固定（干净度 &gt; 可播状态 &gt; 原始顺序），测速只显示耗时、不重排；默认线按「本片真实 5 秒成功 &gt; 主动拨测首帧 &gt; 本轮测速最快 &gt; 干净度与原始顺序」选取。
                 </p>
               </details>
             </div>
@@ -905,7 +997,7 @@ export function CmsSources({ title, year, progress, onPlay, onPlaySolo, onSaveFi
                 </div>
                 {selectedMissingNumbers.length > 0 && (
                   <p className="cms-note cms-episode-missing" role="status">
-                    本线路 {selectedMeta.mainCount} 集 / 全剧 {Math.max(seriesEpisodeCount, selectedMeta.maxNumber)} 集，{formatMissingNumbers(selectedMissingNumbers, selectedMeta.unit)}；换线路可补看
+                    本线路 {selectedMeta.mainCount} 集 / 全剧 {Math.max(seriesEpisodeMax, selectedMeta.maxNumber)} 集，{formatMissingNumbers(selectedMissingNumbers, selectedMeta.unit)}；换线路可补看
                   </p>
                 )}
                 <div className="cms-episode-tools">
